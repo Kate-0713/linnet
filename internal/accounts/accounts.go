@@ -28,6 +28,7 @@ import (
 	"github.com/kate-0713/linnet/internal/accounts/accountsdb"
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth"
+	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -58,9 +59,6 @@ const (
 	KindInvite        = "invite"
 	KindPasswordReset = "password_reset"
 )
-
-// adminGuardKey is the advisory lock serialising last-admin checks.
-const adminGuardKey = 0x6c696e6e65740002
 
 // DB is what the service needs: queries plus transactions.
 type DB interface {
@@ -341,7 +339,7 @@ func (s *Service) ResetMFA(ctx context.Context, actor audit.Actor, userID uuid.U
 func (s *Service) Deactivate(ctx context.Context, actor audit.Actor, userID uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		if err := q.AdminGuardLock(ctx, adminGuardKey); err != nil {
+		if err := q.AdminGuardLock(ctx, rbac.AdminGuardKey); err != nil {
 			return fmt.Errorf("admin guard: %w", err)
 		}
 		u, err := s.lockTarget(ctx, q, actor, userID)

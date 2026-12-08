@@ -46,7 +46,7 @@ type Deps struct {
 func NewHandler(d Deps) http.Handler {
 	sessions := &Sessions{Auth: d.Auth, Secure: d.SecureCookies, Log: d.Log}
 	ah := &authHandlers{auth: d.Auth, sessions: sessions, log: d.Log}
-	uh := &usersHandlers{acc: d.Accounts, log: d.Log}
+	uh := &usersHandlers{acc: d.Accounts, rbac: d.RBAC, log: d.Log}
 	authz := &Authz{Resolver: d.RBAC, User: UserFromSession, Log: d.Log}
 	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
 	th := &ticketsHandlers{svc: d.Tickets, rbac: d.RBAC, log: d.Log}
@@ -92,7 +92,13 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
 	mux.Handle("PUT /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.updateMapping))
 	mux.Handle("DELETE /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.deleteMapping))
-	mux.HandleFunc("GET /api/v1/roles", dh.roles)
+	rh := &rolesHandlers{rbac: d.RBAC, log: d.Log}
+	mux.HandleFunc("GET /api/v1/roles", rh.list)
+	mux.Handle("POST /api/v1/roles", admin(rh.create))
+	mux.Handle("PATCH /api/v1/roles/{id}", admin(rh.update))
+	mux.Handle("DELETE /api/v1/roles/{id}", admin(rh.delete))
+	mux.Handle("PUT /api/v1/users/{id}/global-roles/{role}", admin(rh.setGlobalRole(true)))
+	mux.Handle("DELETE /api/v1/users/{id}/global-roles/{role}", admin(rh.setGlobalRole(false)))
 
 	// Tickets.
 	mux.Handle("POST /api/v1/departments/{dept}/tickets", dept(rbac.TicketCreate, th.create))

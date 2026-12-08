@@ -89,3 +89,39 @@ ORDER BY d.name;
 
 -- name: ListRoles :many
 SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles ORDER BY scope, name;
+
+-- name: InsertCustomRole :exec
+INSERT INTO roles (id, name, scope, permissions, require_mfa)
+VALUES (@id, @name, @scope, @permissions, @require_mfa);
+
+-- name: GetRole :one
+SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles WHERE id = @id;
+
+-- name: LockUserActive :one
+SELECT active FROM users WHERE id = @id FOR UPDATE;
+
+-- name: GrantGlobalRole :execrows
+INSERT INTO user_global_roles (user_id, role_id) VALUES (@user_id, @role_id)
+ON CONFLICT DO NOTHING;
+
+-- name: RevokeGlobalRole :execrows
+DELETE FROM user_global_roles WHERE user_id = @user_id AND role_id = @role_id;
+
+-- name: AdminGuardLock :exec
+-- Serialises every change that could remove the last active system admin
+-- (revoking the role here, deactivating a user in accounts).
+SELECT pg_advisory_xact_lock(@key::bigint);
+
+-- name: CountOtherActiveSystemAdmins :one
+SELECT count(DISTINCT u.id)
+FROM users u
+JOIN user_global_roles g ON g.user_id = u.id
+JOIN roles r ON r.id = g.role_id
+WHERE r.key = 'system.admin' AND u.active AND u.id <> @user_id;
+
+-- name: ListGlobalRoleGrants :many
+SELECT g.user_id, r.id AS role_id, r.key, r.name
+FROM user_global_roles g
+JOIN roles r ON r.id = g.role_id
+WHERE g.user_id = ANY(@user_ids::uuid[])
+ORDER BY r.name;

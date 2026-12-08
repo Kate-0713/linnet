@@ -18,6 +18,7 @@ import (
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/validate"
 )
 
 func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
@@ -450,4 +451,157 @@ func TestRoleChangesAreAudited(t *testing.T) {
 	if got := actions(); !slices.Equal(got, want) {
 		t.Errorf("audit = %v, want %v", got, want)
 	}
+}
+
+func TestCreateRole(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+	if err := store.EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	triage, err := store.CreateRole(ctx, testActor, " Triage ", rbac.ScopeDepartment, []rbac.Permission{rbac.TicketRead, rbac.TicketAssign}, true)
+	if err != nil || triage.Name != "Triage" || triage.BuiltIn || !triage.RequireMFA || len(triage.Permissions) != 2 {
+		t.Fatalf("role = %+v, %v", triage, err)
+	}
+	if _, err := store.CreateRole(ctx, testActor, "Helpdesk lead", rbac.ScopeGlobal, []rbac.Permission{rbac.TicketRead, rbac.TicketReadInternal}, false); err != nil {
+		t.Errorf("global role: %v", err)
+	}
+
+	invalid := []struct {
+		name, field, roleName string
+		scope                 rbac.Scope
+		perms                 []rbac.Permission
+	}{
+		{"name clash with built-in", "name", "technician", rbac.ScopeDepartment, nil},
+		{"blank name", "name", " ", rbac.ScopeDepartment, nil},
+		{"global permission in department role", "permissions", "X", rbac.ScopeDepartment, []rbac.Permission{rbac.SystemAdmin}},
+		{"unknown permission", "permissions", "Y", rbac.ScopeDepartment, []rbac.Permission{"ticket.nuke"}},
+	}
+	for _, tt := range invalid {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := store.CreateRole(ctx, testActor, tt.roleName, tt.scope, tt.perms, false)
+			var fe validate.FieldErrors
+			if !errors.As(err, &fe) || fe[tt.field] == "" {
+				t.Fatalf("err = %v, want field error on %s", err, tt.field)
+			}
+		})
+	}
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'role.created'`).Scan(&n)
+	if n != 2 {
+		t.Errorf("role.created audited %d times, want 2", n)
+	}
+}
+
+func TestGlobalRoleGrants(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+	if err := store.EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	user := func(name string, active bool) uuid.UUID {
+		id := newID()
+		exec(t, pool, `INSERT INTO users (id, username, display_name, active) VALUES ($1, $2, $2, $3)`, id, name, active)
+		return id
+	}
+	admin, sam, gone := user("admin", true), user("sam", true), user("gone", true)
+	adminRole, auditor, tech := roleID(t, pool, rbac.RoleSystemAdmin), roleID(t, pool, rbac.RoleAuditor), roleID(t, pool, rbac.RoleTechnician)
+	root := audit.Actor{UserID: newID(), Username: "root"} // an actor who isn't one of these users
+	if err := store.GrantGlobalRole(ctx, root, admin, adminRole); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("grant auditor", func(t *testing.T) {
+		if err := store.GrantGlobalRole(ctx, root, sam, auditor); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.GrantGlobalRole(ctx, root, sam, auditor); err != nil {
+			t.Fatalf("repeat grant: %v", err)
+		}
+		perms, _ := store.GlobalPermissionsFor(ctx, sam)
+		if !perms.Has(rbac.TicketReadInternal) || perms.Has(rbac.TicketReply) {
+			t.Errorf("auditor perms = %v", perms.List())
+		}
+		grants, _ := store.GlobalRolesFor(ctx, []uuid.UUID{sam, admin})
+		if len(grants[sam]) != 1 || grants[sam][0].Key != rbac.RoleAuditor || len(grants[admin]) != 1 {
+			t.Errorf("grants = %+v", grants)
+		}
+		var n int
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'user.global_role_granted' AND target_id = $1`, sam).Scan(&n)
+		if n != 1 {
+			t.Errorf("grant audited %d times, want 1 (repeat is a no-op)", n)
+		}
+	})
+
+	refusals := []struct {
+		name string
+		do   func() error
+		want error
+	}{
+		{"grant a department role", func() error { return store.GrantGlobalRole(ctx, root, sam, tech) }, validate.FieldErrors{}},
+		{"grant to yourself", func() error { return store.GrantGlobalRole(ctx, audit.Actor{UserID: sam}, sam, adminRole) }, rbac.ErrSelf},
+		{"revoke your own", func() error { return store.RevokeGlobalRole(ctx, audit.Actor{UserID: admin}, admin, adminRole) }, rbac.ErrSelf},
+		{"unknown user", func() error { return store.GrantGlobalRole(ctx, root, newID(), auditor) }, rbac.ErrUserNotFound},
+		{"unknown role", func() error { return store.GrantGlobalRole(ctx, root, sam, newID()) }, rbac.ErrRoleNotFound},
+		{"revoke the last admin", func() error { return store.RevokeGlobalRole(ctx, root, admin, adminRole) }, rbac.ErrLastAdmin},
+	}
+	for _, tt := range refusals {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.do()
+			var fe validate.FieldErrors
+			if errors.As(tt.want, &fe) {
+				if !errors.As(err, &fe) {
+					t.Fatalf("err = %v, want field error", err)
+				}
+				return
+			}
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+
+	t.Run("a deactivated admin doesn't count", func(t *testing.T) {
+		if err := store.GrantGlobalRole(ctx, root, gone, adminRole); err != nil {
+			t.Fatal(err)
+		}
+		exec(t, pool, `UPDATE users SET active = false WHERE id = $1`, gone)
+		if err := store.RevokeGlobalRole(ctx, root, admin, adminRole); !errors.Is(err, rbac.ErrLastAdmin) {
+			t.Fatalf("err = %v", err)
+		}
+		// Revoking it from the inactive one is fine.
+		if err := store.RevokeGlobalRole(ctx, root, gone, adminRole); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("two admins revoking each other at once", func(t *testing.T) {
+		if err := store.GrantGlobalRole(ctx, root, sam, adminRole); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Go(func() { errs[0] = store.RevokeGlobalRole(ctx, audit.Actor{UserID: admin}, sam, adminRole) })
+		wg.Go(func() { errs[1] = store.RevokeGlobalRole(ctx, audit.Actor{UserID: sam}, admin, adminRole) })
+		wg.Wait()
+		ok, last := 0, 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				ok++
+			case errors.Is(err, rbac.ErrLastAdmin):
+				last++
+			default:
+				t.Errorf("unexpected: %v", err)
+			}
+		}
+		if ok != 1 || last != 1 {
+			t.Errorf("succeeded=%d refused=%d, want 1 and 1", ok, last)
+		}
+	})
 }

@@ -132,7 +132,7 @@ func (s *Store) insertBuiltin(ctx context.Context, r BuiltinRole, def []string) 
 		RequireMfa:  r.RequireMFA,
 	}
 	err := s.q.InsertBuiltinRole(ctx, arg)
-	if isUnique(err, "roles_name_key") {
+	if isRoleNameClash(err) {
 		// A custom role already uses the name of a newly added built-in.
 		arg.Name += " (built-in)"
 		err = s.q.InsertBuiltinRole(ctx, arg)
@@ -204,7 +204,7 @@ func (s *Store) UpdateRole(ctx context.Context, actor audit.Actor, id uuid.UUID,
 		}
 		sorted := sortedStrings(perms)
 		err = q.UpdateRole(ctx, rbacdb.UpdateRoleParams{ID: id, Name: name, Permissions: sorted})
-		if isUnique(err, "roles_name_key") {
+		if isRoleNameClash(err) {
 			return ErrRoleNameTaken
 		}
 		if err != nil {
@@ -267,6 +267,10 @@ func (s *Store) DeleteRole(ctx context.Context, actor audit.Actor, id uuid.UUID)
 	default:
 		return ErrRoleNotFound // deleted concurrently
 	}
+}
+
+func isRoleNameClash(err error) bool {
+	return isUnique(err, "roles_name_key") || isUnique(err, "roles_name_lower_key")
 }
 
 func isUnique(err error, constraint string) bool {

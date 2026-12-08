@@ -11,6 +11,32 @@ import (
 	"github.com/google/uuid"
 )
 
+const adminGuardLock = `-- name: AdminGuardLock :exec
+SELECT pg_advisory_xact_lock($1::bigint)
+`
+
+// Serialises every change that could remove the last active system admin
+// (revoking the role here, deactivating a user in accounts).
+func (q *Queries) AdminGuardLock(ctx context.Context, key int64) error {
+	_, err := q.db.Exec(ctx, adminGuardLock, key)
+	return err
+}
+
+const countOtherActiveSystemAdmins = `-- name: CountOtherActiveSystemAdmins :one
+SELECT count(DISTINCT u.id)
+FROM users u
+JOIN user_global_roles g ON g.user_id = u.id
+JOIN roles r ON r.id = g.role_id
+WHERE r.key = 'system.admin' AND u.active AND u.id <> $1
+`
+
+func (q *Queries) CountOtherActiveSystemAdmins(ctx context.Context, userID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countOtherActiveSystemAdmins, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteCustomRole = `-- name: DeleteCustomRole :execrows
 DELETE FROM roles
 WHERE id = $1 AND NOT built_in
@@ -97,6 +123,53 @@ func (q *Queries) GetPermissionInputs(ctx context.Context, arg GetPermissionInpu
 	return i, err
 }
 
+const getRole = `-- name: GetRole :one
+SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles WHERE id = $1
+`
+
+type GetRoleRow struct {
+	ID          uuid.UUID
+	Key         *string
+	Name        string
+	Scope       string
+	Permissions []string
+	BuiltIn     bool
+	RequireMfa  bool
+}
+
+func (q *Queries) GetRole(ctx context.Context, id uuid.UUID) (GetRoleRow, error) {
+	row := q.db.QueryRow(ctx, getRole, id)
+	var i GetRoleRow
+	err := row.Scan(
+		&i.ID,
+		&i.Key,
+		&i.Name,
+		&i.Scope,
+		&i.Permissions,
+		&i.BuiltIn,
+		&i.RequireMfa,
+	)
+	return i, err
+}
+
+const grantGlobalRole = `-- name: GrantGlobalRole :execrows
+INSERT INTO user_global_roles (user_id, role_id) VALUES ($1, $2)
+ON CONFLICT DO NOTHING
+`
+
+type GrantGlobalRoleParams struct {
+	UserID uuid.UUID
+	RoleID uuid.UUID
+}
+
+func (q *Queries) GrantGlobalRole(ctx context.Context, arg GrantGlobalRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, grantGlobalRole, arg.UserID, arg.RoleID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertBuiltinRole = `-- name: InsertBuiltinRole :exec
 INSERT INTO roles (id, key, name, scope, permissions, builtin_baseline, built_in, require_mfa)
 VALUES ($1, $2::text, $3, $4, $5, $5, true, $6)
@@ -118,6 +191,30 @@ func (q *Queries) InsertBuiltinRole(ctx context.Context, arg InsertBuiltinRolePa
 	_, err := q.db.Exec(ctx, insertBuiltinRole,
 		arg.ID,
 		arg.Key,
+		arg.Name,
+		arg.Scope,
+		arg.Permissions,
+		arg.RequireMfa,
+	)
+	return err
+}
+
+const insertCustomRole = `-- name: InsertCustomRole :exec
+INSERT INTO roles (id, name, scope, permissions, require_mfa)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertCustomRoleParams struct {
+	ID          uuid.UUID
+	Name        string
+	Scope       string
+	Permissions []string
+	RequireMfa  bool
+}
+
+func (q *Queries) InsertCustomRole(ctx context.Context, arg InsertCustomRoleParams) error {
+	_, err := q.db.Exec(ctx, insertCustomRole,
+		arg.ID,
 		arg.Name,
 		arg.Scope,
 		arg.Permissions,
@@ -161,6 +258,46 @@ func (q *Queries) ListDepartmentsFor(ctx context.Context, userID uuid.UUID) ([]L
 			&i.Name,
 			&i.Slug,
 			&i.TicketPrefix,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGlobalRoleGrants = `-- name: ListGlobalRoleGrants :many
+SELECT g.user_id, r.id AS role_id, r.key, r.name
+FROM user_global_roles g
+JOIN roles r ON r.id = g.role_id
+WHERE g.user_id = ANY($1::uuid[])
+ORDER BY r.name
+`
+
+type ListGlobalRoleGrantsRow struct {
+	UserID uuid.UUID
+	RoleID uuid.UUID
+	Key    *string
+	Name   string
+}
+
+func (q *Queries) ListGlobalRoleGrants(ctx context.Context, userIds []uuid.UUID) ([]ListGlobalRoleGrantsRow, error) {
+	rows, err := q.db.Query(ctx, listGlobalRoleGrants, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGlobalRoleGrantsRow
+	for rows.Next() {
+		var i ListGlobalRoleGrantsRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.RoleID,
+			&i.Key,
+			&i.Name,
 		); err != nil {
 			return nil, err
 		}
@@ -258,6 +395,34 @@ func (q *Queries) LockRole(ctx context.Context, id uuid.UUID) (LockRoleRow, erro
 		&i.BuiltIn,
 	)
 	return i, err
+}
+
+const lockUserActive = `-- name: LockUserActive :one
+SELECT active FROM users WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockUserActive(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, lockUserActive, id)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
+const revokeGlobalRole = `-- name: RevokeGlobalRole :execrows
+DELETE FROM user_global_roles WHERE user_id = $1 AND role_id = $2
+`
+
+type RevokeGlobalRoleParams struct {
+	UserID uuid.UUID
+	RoleID uuid.UUID
+}
+
+func (q *Queries) RevokeGlobalRole(ctx context.Context, arg RevokeGlobalRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeGlobalRole, arg.UserID, arg.RoleID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const roleIsBuiltin = `-- name: RoleIsBuiltin :one

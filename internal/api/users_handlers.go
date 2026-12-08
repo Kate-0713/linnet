@@ -14,12 +14,41 @@ import (
 
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/audit"
+	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
 type usersHandlers struct {
-	acc *accounts.Service
-	log *slog.Logger
+	acc  *accounts.Service
+	rbac *rbac.Store
+	log  *slog.Logger
+}
+
+type globalRoleJSON struct {
+	ID   string `json:"id"`
+	Key  string `json:"key,omitempty"`
+	Name string `json:"name"`
+}
+
+// withGlobalRoles returns users with their global roles filled in.
+func (h *usersHandlers) withGlobalRoles(r *http.Request, users []adminUserJSON) ([]adminUserJSON, error) {
+	ids := make([]uuid.UUID, 0, len(users))
+	for _, u := range users {
+		ids = append(ids, uuid.MustParse(u.ID))
+	}
+	grants, err := h.rbac.GlobalRolesFor(r.Context(), ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]adminUserJSON, 0, len(users))
+	for _, u := range users {
+		u.GlobalRoles = []globalRoleJSON{}
+		for _, g := range grants[uuid.MustParse(u.ID)] {
+			u.GlobalRoles = append(u.GlobalRoles, globalRoleJSON{ID: g.RoleID.String(), Key: g.Key, Name: g.Name})
+		}
+		out = append(out, u)
+	}
+	return out, nil
 }
 
 type adminUserJSON struct {
@@ -31,6 +60,8 @@ type adminUserJSON struct {
 	Source      string    `json:"source"` // "local" or "external"
 	MFAEnabled  bool      `json:"mfa_enabled"`
 	CreatedAt   time.Time `json:"created_at"`
+	// GlobalRoles (System admin, Auditor, custom global roles).
+	GlobalRoles []globalRoleJSON `json:"global_roles"`
 }
 
 func toAdminUserJSON(u accounts.User) adminUserJSON {
@@ -41,6 +72,7 @@ func toAdminUserJSON(u accounts.User) adminUserJSON {
 	return adminUserJSON{
 		ID: u.ID.String(), Username: u.Username, DisplayName: u.DisplayName, Email: u.Email,
 		Status: string(u.Status), Source: src, MFAEnabled: u.MFAEnabled, CreatedAt: u.CreatedAt.UTC(),
+		GlobalRoles: []globalRoleJSON{},
 	}
 }
 
@@ -136,6 +168,10 @@ func (h *usersHandlers) list(w http.ResponseWriter, r *http.Request) {
 	for i, u := range users {
 		out.Items[i] = toAdminUserJSON(u)
 	}
+	if out.Items, err = h.withGlobalRoles(r, out.Items); err != nil {
+		h.writeError(w, err, "list global roles")
+		return
+	}
 	if next != nil {
 		out.NextCursor = next.String()
 	}
@@ -153,7 +189,12 @@ func (h *usersHandlers) get(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "get user")
 		return
 	}
-	writeJSON(w, http.StatusOK, toAdminUserJSON(u))
+	out, err := h.withGlobalRoles(r, []adminUserJSON{toAdminUserJSON(u)})
+	if err != nil {
+		h.writeError(w, err, "list global roles")
+		return
+	}
+	writeJSON(w, http.StatusOK, out[0])
 }
 
 // POST /api/v1/users  {username, display_name, email?} -> {user, link}

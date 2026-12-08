@@ -1,0 +1,5 @@
+# Keep LF everywhere, including checkouts on Windows.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.woff2 binary

@@ -1,0 +1,19 @@
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+.env
+.env.*
+!.env.example
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Removed until MVP ships at least
+docs/
+
+# Frontend (added with the SvelteKit app)
+node_modules/

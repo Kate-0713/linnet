@@ -1,0 +1,80 @@
+package rbac
+
+// BuiltinRole is a role shipped with Linnet. Built-in roles cannot be
+// deleted. Admins can rename them and edit their permissions, except locked
+// roles (System admin), which always match the code.
+//
+// On upgrade, changes to a definition are merged into the stored role (see
+// mergeBuiltin), so admin edits survive and new permissions still arrive.
+type BuiltinRole struct {
+	Key         string
+	Name        string
+	Scope       Scope
+	Permissions []Permission
+	Locked      bool
+}
+
+// Built-in role keys.
+const (
+	RoleRequester       = "requester"
+	RoleTechnician      = "technician"
+	RoleDepartmentAdmin = "department_admin"
+	RoleSystemAdmin     = "system.admin"
+	RoleAuditor         = "auditor"
+)
+
+// BuiltinRoles returns the built-in roles. Permissions are listed explicitly
+// (not relying on implications) so the tests read as a spec.
+func BuiltinRoles() []BuiltinRole {
+	technician := []Permission{
+		TicketCreate, TicketReadOwn, TicketReplyOwn,
+		TicketRead, TicketReadInternal, TicketReply, TicketNote,
+		TicketUpdate, TicketAssign,
+	}
+	return []BuiltinRole{
+		{
+			Key:         RoleRequester,
+			Name:        "Requester",
+			Scope:       ScopeDepartment,
+			Permissions: []Permission{TicketCreate, TicketReadOwn, TicketReplyOwn},
+		},
+		{
+			Key:         RoleTechnician,
+			Name:        "Technician",
+			Scope:       ScopeDepartment,
+			Permissions: technician,
+		},
+		{
+			Key:         RoleDepartmentAdmin,
+			Name:        "Department admin",
+			Scope:       ScopeDepartment,
+			Permissions: append(append([]Permission{}, technician...), RecurringManage, DeptAdmin),
+		},
+		{
+			Key:         RoleSystemAdmin,
+			Name:        "System admin",
+			Scope:       ScopeGlobal,
+			Permissions: []Permission{SystemAdmin},
+			// Locked so there is always one role that can recover any
+			// misconfiguration.
+			Locked: true,
+		},
+		{
+			// Read-only across all departments, including internal notes.
+			Key:         RoleAuditor,
+			Name:        "Auditor",
+			Scope:       ScopeGlobal,
+			Permissions: []Permission{TicketReadOwn, TicketRead, TicketReadInternal},
+		},
+	}
+}
+
+// lockedRole reports whether the built-in role with this key is locked.
+func lockedRole(key string) bool {
+	for _, r := range BuiltinRoles() {
+		if r.Key == key {
+			return r.Locked
+		}
+	}
+	return false
+}

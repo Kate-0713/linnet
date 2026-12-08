@@ -1,0 +1,350 @@
+package rbac_test
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/kate-0713/linnet/internal/database"
+	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+)
+
+func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+
+func migrated(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := pgtest.New(t)
+	if err := database.Migrate(context.Background(), pool, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+func exec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func perms(t *testing.T, pool *pgxpool.Pool, key string) []string {
+	t.Helper()
+	var p []string
+	if err := pool.QueryRow(context.Background(), `SELECT permissions FROM roles WHERE key = $1`, key).Scan(&p); err != nil {
+		t.Fatalf("role %s: %v", key, err)
+	}
+	return p
+}
+
+func roleID(t *testing.T, pool *pgxpool.Pool, key string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := pool.QueryRow(context.Background(), `SELECT id FROM roles WHERE key = $1`, key).Scan(&id); err != nil {
+		t.Fatalf("role %s: %v", key, err)
+	}
+	return id
+}
+
+func TestPermissionsFor(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+	if err := store.EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		it, fac, archived = newID(), newID(), newID()
+
+		tech, requester, admin, auditor, both, inactive, nobody, rogue = newID(), newID(), newID(), newID(), newID(), newID(), newID(), newID()
+		rogueRole                                                      = newID()
+	)
+	exec(t, pool, `INSERT INTO departments (id, name, slug, ticket_prefix, archived_at) VALUES
+		($1, 'IT', 'it', 'IT', NULL), ($2, 'Facilities', 'facilities', 'FAC', NULL), ($3, 'Old', 'old', 'OLD', now())`, it, fac, archived)
+	for _, u := range []uuid.UUID{tech, requester, admin, auditor, both, nobody, rogue} {
+		exec(t, pool, `INSERT INTO users (id, display_name) VALUES ($1, 'u')`, u)
+	}
+	exec(t, pool, `INSERT INTO users (id, display_name, active) VALUES ($1, 'gone', false)`, inactive)
+	// A custom department role that someone stuffed a global permission into
+	// by hand, bypassing Validate.
+	exec(t, pool, `INSERT INTO roles (id, name, scope, permissions) VALUES ($1, 'Rogue', 'department', '{ticket.read,system.admin}')`, rogueRole)
+
+	techRole, reqRole := roleID(t, pool, rbac.RoleTechnician), roleID(t, pool, rbac.RoleRequester)
+	member := func(u, d, r uuid.UUID) {
+		exec(t, pool, `INSERT INTO memberships (user_id, department_id, role_id) VALUES ($1, $2, $3)`, u, d, r)
+	}
+	member(tech, it, techRole)
+	member(tech, fac, reqRole) // technician in IT, requester in Facilities
+	member(tech, archived, techRole)
+	member(requester, it, reqRole)
+	member(inactive, it, techRole)
+	member(both, it, reqRole)
+	member(rogue, it, rogueRole)
+	exec(t, pool, `INSERT INTO user_global_roles (user_id, role_id) VALUES ($1, $2), ($3, $4), ($5, $4)`,
+		admin, roleID(t, pool, rbac.RoleSystemAdmin), auditor, roleID(t, pool, rbac.RoleAuditor), both)
+
+	effective := func(key string) []rbac.Permission {
+		for _, r := range rbac.BuiltinRoles() {
+			if r.Key == key {
+				return rbac.NewSet(r.Permissions...).List()
+			}
+		}
+		t.Fatalf("no role %s", key)
+		return nil
+	}
+	none := []rbac.Permission{}
+
+	tests := []struct {
+		name    string
+		user    uuid.UUID
+		dept    uuid.UUID
+		want    []rbac.Permission
+		wantErr error
+	}{
+		{"technician in own department", tech, it, effective(rbac.RoleTechnician), nil},
+		{"same user is only a requester in another department", tech, fac, effective(rbac.RoleRequester), nil},
+		{"requester", requester, it, effective(rbac.RoleRequester), nil},
+		{"no membership means nothing", requester, fac, none, nil},
+		{"user with no roles at all", nobody, it, none, nil},
+		{"inactive user gets nothing", inactive, it, none, nil},
+		{"members lose access to archived department", tech, archived, none, nil},
+		{"system admin everywhere", admin, fac, rbac.All(), nil},
+		{"system admin in archived department", admin, archived, rbac.All(), nil},
+		{"auditor reads everywhere", auditor, fac, effective(rbac.RoleAuditor), nil},
+		{"global and department roles combine", both, it, rbac.NewSet(rbac.TicketCreate, rbac.TicketReplyOwn, rbac.TicketReadInternal).List(), nil},
+		{"global perm in department role is ignored", rogue, it, rbac.NewSet(rbac.TicketRead).List(), nil},
+		{"unknown department", tech, newID(), nil, rbac.ErrNotFound},
+		{"unknown user", newID(), it, nil, rbac.ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := store.PermissionsFor(ctx, tt.user, tt.dept)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got.List(), tt.want) {
+				t.Errorf("got  %v\nwant %v", got.List(), tt.want)
+			}
+		})
+	}
+}
+
+func TestEnsureBuiltinRoles(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+
+	t.Run("concurrent first start", func(t *testing.T) {
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+		for range 4 {
+			wg.Go(func() { errs <- store.EnsureBuiltinRoles(ctx) })
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM roles WHERE built_in`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != len(rbac.BuiltinRoles()) {
+			t.Errorf("%d built-in roles, want %d", n, len(rbac.BuiltinRoles()))
+		}
+	})
+
+	t.Run("admin edits survive restart", func(t *testing.T) {
+		exec(t, pool, `UPDATE roles SET permissions = '{ticket.create}' WHERE key = 'requester'`)
+		if err := store.EnsureBuiltinRoles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := perms(t, pool, rbac.RoleRequester); !slices.Equal(got, []string{"ticket.create"}) {
+			t.Errorf("permissions = %v, want admin's edit kept", got)
+		}
+	})
+
+	t.Run("locked system admin is reset", func(t *testing.T) {
+		exec(t, pool, `UPDATE roles SET permissions = '{}' WHERE key = 'system.admin'`)
+		if err := store.EnsureBuiltinRoles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := perms(t, pool, rbac.RoleSystemAdmin); !slices.Equal(got, []string{"system.admin"}) {
+			t.Errorf("permissions = %v", got)
+		}
+	})
+
+	t.Run("renamed built-in keeps admin's name and id", func(t *testing.T) {
+		id := roleID(t, pool, rbac.RoleTechnician)
+		exec(t, pool, `UPDATE roles SET name = 'Engineer' WHERE key = 'technician'`)
+		if err := store.EnsureBuiltinRoles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var name string
+		var gotID uuid.UUID
+		if err := pool.QueryRow(ctx, `SELECT id, name FROM roles WHERE key = 'technician'`).Scan(&gotID, &name); err != nil {
+			t.Fatal(err)
+		}
+		if name != "Engineer" || gotID != id {
+			t.Errorf("got (%s, %s), want (%s, Engineer)", gotID, name, id)
+		}
+	})
+}
+
+func TestEnsureBuiltinRolesNameCollision(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	// An admin made a custom role called "Auditor" before the built-in existed.
+	exec(t, pool, `INSERT INTO roles (id, name, scope) VALUES ($1, 'Auditor', 'department')`, newID())
+
+	if err := rbac.NewStore(pool).EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := pool.QueryRow(ctx, `SELECT name FROM roles WHERE key = 'auditor'`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Auditor (built-in)" {
+		t.Errorf("name = %q", name)
+	}
+}
+
+// An upgrade that changes a built-in definition merges into admin edits.
+func TestEnsureRolesUpgradeMerge(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+
+	v1 := []rbac.BuiltinRole{{Key: "technician", Name: "Technician", Scope: rbac.ScopeDepartment,
+		Permissions: []rbac.Permission{rbac.TicketRead, rbac.TicketReply, rbac.TicketNote}}}
+	if err := store.EnsureRoles(ctx, v1); err != nil {
+		t.Fatal(err)
+	}
+	// The admin takes notes away from technicians and lets them assign.
+	exec(t, pool, `UPDATE roles SET permissions = '{ticket.assign,ticket.read,ticket.reply}' WHERE key = 'technician'`)
+
+	// v2 adds ticket.update and drops ticket.reply.
+	v2 := []rbac.BuiltinRole{{Key: "technician", Name: "Technician", Scope: rbac.ScopeDepartment,
+		Permissions: []rbac.Permission{rbac.TicketRead, rbac.TicketNote, rbac.TicketUpdate}}}
+	if err := store.EnsureRoles(ctx, v2); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := perms(t, pool, "technician"), []string{"ticket.assign", "ticket.read", "ticket.update"}; !slices.Equal(got, want) {
+		t.Errorf("permissions = %v, want %v", got, want)
+	}
+	var baseline []string
+	if err := pool.QueryRow(ctx, `SELECT builtin_baseline FROM roles WHERE key = 'technician'`).Scan(&baseline); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ticket.note", "ticket.read", "ticket.update"}; !slices.Equal(baseline, want) {
+		t.Errorf("baseline = %v, want %v", baseline, want)
+	}
+}
+
+func TestUpdateRole(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+	if err := store.EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	custom := newID()
+	exec(t, pool, `INSERT INTO roles (id, name, scope, permissions) VALUES ($1, 'Triage', 'department', '{ticket.read}')`, custom)
+
+	p := func(ps ...rbac.Permission) []rbac.Permission { return ps }
+	tests := []struct {
+		name    string
+		id      uuid.UUID
+		newName string
+		perms   []rbac.Permission
+		wantErr error
+	}{
+		{"built-in technician is editable", roleID(t, pool, rbac.RoleTechnician), "Engineer", p(rbac.TicketRead, rbac.TicketReply), nil},
+		{"built-in auditor is editable", roleID(t, pool, rbac.RoleAuditor), "Auditor", p(rbac.TicketRead), nil},
+		{"custom role is editable", custom, "Triage desk", p(rbac.TicketRead, rbac.TicketAssign), nil},
+		{"system admin permissions are locked", roleID(t, pool, rbac.RoleSystemAdmin), "System admin", p(), rbac.ErrRoleLocked},
+		{"system admin cannot even be renamed", roleID(t, pool, rbac.RoleSystemAdmin), "Root", p(rbac.SystemAdmin), rbac.ErrRoleLocked},
+		{"unknown permission rejected", custom, "Triage", p("ticket.nuke"), rbac.ErrInvalidPermissions},
+		{"global permission in department role rejected", roleID(t, pool, rbac.RoleTechnician), "Technician", p(rbac.SystemAdmin), rbac.ErrInvalidPermissions},
+		{"name clash rejected", custom, "Requester", p(rbac.TicketRead), rbac.ErrRoleNameTaken},
+		{"unknown role", newID(), "X", p(rbac.TicketRead), rbac.ErrRoleNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := store.UpdateRole(ctx, tt.id, tt.newName, tt.perms)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+
+	t.Run("edits take effect for members", func(t *testing.T) {
+		u, d := newID(), newID()
+		exec(t, pool, `INSERT INTO users (id, display_name) VALUES ($1, 'T')`, u)
+		exec(t, pool, `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT')`, d)
+		exec(t, pool, `INSERT INTO memberships (user_id, department_id, role_id) VALUES ($1, $2, $3)`, u, d, roleID(t, pool, rbac.RoleTechnician))
+		got, err := store.PermissionsFor(ctx, u, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Has(rbac.TicketNote) || got.Has(rbac.TicketReadInternal) || !got.Has(rbac.TicketReply) {
+			t.Errorf("edited technician resolves to %v", got.List())
+		}
+	})
+}
+
+func TestDeleteRole(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+	if err := store.EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	unused, held := newID(), newID()
+	exec(t, pool, `INSERT INTO roles (id, name, scope) VALUES ($1, 'Unused', 'department'), ($2, 'Held', 'department')`, unused, held)
+	u, d := newID(), newID()
+	exec(t, pool, `INSERT INTO users (id, display_name) VALUES ($1, 'T')`, u)
+	exec(t, pool, `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT')`, d)
+	exec(t, pool, `INSERT INTO memberships (user_id, department_id, role_id) VALUES ($1, $2, $3)`, u, d, held)
+
+	tests := []struct {
+		name    string
+		id      uuid.UUID
+		wantErr error
+	}{
+		{"built-in technician", roleID(t, pool, rbac.RoleTechnician), rbac.ErrBuiltinRole},
+		{"built-in system admin", roleID(t, pool, rbac.RoleSystemAdmin), rbac.ErrBuiltinRole},
+		{"custom role still held", held, rbac.ErrRoleInUse},
+		{"unused custom role", unused, nil},
+		{"already deleted", unused, rbac.ErrRoleNotFound},
+		{"unknown", newID(), rbac.ErrRoleNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := store.DeleteRole(ctx, tt.id); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}

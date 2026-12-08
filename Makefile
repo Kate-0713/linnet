@@ -1,10 +1,13 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test test-short lint vuln run
+.PHONY: build generate test test-short lint vuln run
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/linnet ./cmd/linnet
+
+generate:
+	sqlc generate
 
 # Integration tests use Testcontainers, or LINNET_TEST_DATABASE_URL if set.
 test:

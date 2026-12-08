@@ -20,6 +20,16 @@ jobs:
         with:
           version: v2.15
 
+  sqlc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: sqlc-dev/setup-sqlc@v4
+        with:
+          sqlc-version: "1.31.1"
+      # Fails if generated code is stale: run `make generate` and commit.
+      - run: sqlc diff
+
   test:
     runs-on: ubuntu-latest
     steps:

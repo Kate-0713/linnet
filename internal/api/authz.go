@@ -1,0 +1,100 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/kate-0713/linnet/internal/rbac"
+)
+
+// DeptPathValue is the path wildcard that carries the department ID in
+// every department-scoped route, e.g. /api/v1/departments/{dept}/tickets.
+const DeptPathValue = "dept"
+
+// PermissionResolver resolves a user's permissions in a department.
+// *rbac.Store implements it.
+type PermissionResolver interface {
+	PermissionsFor(ctx context.Context, userID, departmentID uuid.UUID) (rbac.Set, error)
+}
+
+// UserFunc returns the authenticated user for a request. The session and
+// API-token middleware will provide it; until then it is injected.
+type UserFunc func(*http.Request) (uuid.UUID, bool)
+
+// Scope is the resolved access for one request in one department.
+// Repositories for department-scoped data take Scope.DepartmentID as a
+// required argument.
+type Scope struct {
+	UserID       uuid.UUID
+	DepartmentID uuid.UUID
+	Perms        rbac.Set
+}
+
+type scopeKey struct{}
+
+// ScopeFrom returns the department scope set by Authz.Department.
+func ScopeFrom(ctx context.Context) (Scope, bool) {
+	s, ok := ctx.Value(scopeKey{}).(Scope)
+	return s, ok
+}
+
+// Authz is the one place department permissions are resolved.
+type Authz struct {
+	Resolver PermissionResolver
+	User     UserFunc
+	Log      *slog.Logger
+}
+
+// Department wraps a department-scoped handler. It resolves the caller's
+// permissions in the {dept} department once, requires perm, and puts the
+// Scope in the request context. Every department route is registered
+// through it, so a route cannot exist without a permission check.
+//
+// Responses:
+//   - 401 if there is no authenticated user;
+//   - 404 if the department does not exist or the caller has no access to
+//     it at all, so department IDs cannot be probed;
+//   - 403 if the caller has some access but lacks perm.
+//
+// Handlers then make finer checks (own ticket versus any ticket) against
+// Scope.Perms.
+func (a *Authz) Department(perm rbac.Permission, next http.Handler) http.Handler {
+	if !perm.Known() || perm.Scope() != rbac.ScopeDepartment {
+		// A typo here must stop the server from starting, not fail open.
+		panic("api: Department needs a known department permission, got " + string(perm))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := a.User(r)
+		if !ok {
+			writeProblem(w, http.StatusUnauthorized, "")
+			return
+		}
+		deptID, err := uuid.Parse(r.PathValue(DeptPathValue))
+		if err != nil {
+			writeProblem(w, http.StatusNotFound, "")
+			return
+		}
+		perms, err := a.Resolver.PermissionsFor(r.Context(), userID, deptID)
+		switch {
+		case errors.Is(err, rbac.ErrNotFound):
+			writeProblem(w, http.StatusNotFound, "")
+			return
+		case err != nil:
+			a.Log.Error("resolve permissions", "err", err, "user_id", userID, "department_id", deptID)
+			writeProblem(w, http.StatusInternalServerError, "")
+			return
+		case perms.Empty():
+			writeProblem(w, http.StatusNotFound, "")
+			return
+		case !perms.Has(perm):
+			writeProblem(w, http.StatusForbidden, "")
+			return
+		}
+		ctx := context.WithValue(r.Context(), scopeKey{}, Scope{UserID: userID, DepartmentID: deptID, Perms: perms})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}

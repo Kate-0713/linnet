@@ -1,12 +1,14 @@
-// Package httpapi wires Linnet's HTTP surface: health probes now, and the
+// Package api wires Linnet's HTTP surface: health probes now, and the
 // /api/v1 REST API and embedded SPA as they land.
-package httpapi
+package api
 
 import (
 	"context"
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/kate-0713/linnet/internal/auth"
 )
 
 // Pinger reports whether a dependency (Postgres) is reachable.
@@ -16,16 +18,37 @@ type Pinger interface {
 
 // Deps are the dependencies the HTTP layer needs.
 type Deps struct {
-	DB  Pinger
-	Log *slog.Logger
+	DB   Pinger
+	Auth *auth.Service
+	// SecureCookies follows the scheme of LINNET_BASE_URL.
+	SecureCookies bool
+	Log           *slog.Logger
 }
 
 // NewHandler returns the root handler.
+//
+// Layers, outermost first: security headers; cross-origin protection
+// (rejects unsafe cross-site browser requests by Sec-Fetch-Site/Origin);
+// session loading plus the per-session CSRF token check.
 func NewHandler(d Deps) http.Handler {
+	sessions := &Sessions{Auth: d.Auth, Secure: d.SecureCookies, Log: d.Log}
+	ah := &authHandlers{auth: d.Auth, sessions: sessions, log: d.Log}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.Handle("GET /readyz", readyz(d.DB, d.Log))
-	return securityHeaders(mux)
+
+	mux.HandleFunc("GET /api/v1/setup", ah.setupStatus)
+	mux.HandleFunc("POST /api/v1/setup", ah.setup)
+	mux.HandleFunc("GET /api/v1/auth/session", ah.session)
+	mux.HandleFunc("POST /api/v1/auth/login", ah.login)
+	mux.HandleFunc("POST /api/v1/auth/logout", ah.logout)
+
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeProblem(w, http.StatusForbidden, "cross-origin request rejected")
+	}))
+	return securityHeaders(cop.Handler(sessions.Middleware(mux)))
 }
 
 // NewServer returns an http.Server with conservative timeouts so slow or

@@ -220,8 +220,16 @@ func TestSchemaConstraints(t *testing.T) {
 		{"global assignment valid", `INSERT INTO user_global_roles (user_id, role_id) VALUES ($1, $2)`, []any{f.user2, f.globalRole}, ok, ""},
 
 		// group mappings
-		{"group mapping cannot use global role", `INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id) VALUES ($1, $2, $3, 'it-admins', $4)`, []any{newID(), f.dept, f.oidc, f.globalRole}, foreignKey, "group_mappings_role_scope_fk"},
-		{"group mapping valid", `INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id) VALUES ($1, $2, $3, 'it-techs', $4)`, []any{newID(), f.dept, f.ldap, f.deptRole}, ok, ""},
+		{"group mapping cannot use global role", `INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence) VALUES ($1, $2, $3, 'it-admins', $4, 1)`, []any{newID(), f.dept, f.oidc, f.globalRole}, foreignKey, "group_mappings_role_scope_fk"},
+		{"group mapping valid", `INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence) VALUES ($1, $2, $3, 'it-techs', $4, 1)`, []any{newID(), f.dept, f.ldap, f.deptRole}, ok, ""},
+		{"group mapping needs precedence", `INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id) VALUES ($1, $2, $3, 'it-techs', $4)`, []any{newID(), f.dept, f.ldap, f.deptRole}, "23502", ""},
+		{"precedence unique per department and provider",
+			`INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence) VALUES ($1, $2, $3, 'a', $4, 5), ($5, $2, $3, 'b', $4, 5)`,
+			[]any{newID(), f.dept, f.ldap, f.deptRole, newID()}, unique, "group_mappings_precedence_key"},
+		{"same precedence on another provider is fine",
+			`INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence) VALUES ($1, $2, $3, 'a', $4, 5), ($5, $2, $6, 'b', $4, 5)`,
+			[]any{newID(), f.dept, f.ldap, f.deptRole, newID(), f.oidc}, ok, ""},
+		{"custom role cannot have a baseline", `INSERT INTO roles (id, name, scope, builtin_baseline) VALUES ($1, 'C', 'department', '{}')`, []any{newID()}, check, "roles_baseline_builtin_only"},
 	}
 
 	for _, tt := range tests {
@@ -272,5 +280,54 @@ func TestUpdatedAtTrigger(t *testing.T) {
 	}
 	if !updated.After(created.Add(23 * time.Hour)) {
 		t.Errorf("updated_at %v not advanced past created_at %v", updated, created)
+	}
+}
+
+// Migration 00002 backfills existing rows before adding NOT NULL and unique
+// constraints.
+func TestMigration2Backfill(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t)
+	ctx := context.Background()
+	p, err := newProvider(pool, Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := p.UpTo(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	dept, prov, role := newID(), newID(), newID()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT')`, []any{dept}},
+		{`INSERT INTO auth_providers (id, kind, name) VALUES ($1, 'ldap', 'Zentyal')`, []any{prov}},
+		{`INSERT INTO roles (id, key, name, scope, permissions, built_in) VALUES ($1, 'technician', 'Technician', 'department', '{ticket.read}', true)`, []any{role}},
+		{`INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id) VALUES ($1, $2, $3, 'a', $4), ($5, $2, $3, 'b', $4)`, []any{newID(), dept, prov, role, newID()}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.Up(ctx); err != nil {
+		t.Fatalf("migrate to latest: %v", err)
+	}
+
+	var baseline []string
+	if err := pool.QueryRow(ctx, `SELECT builtin_baseline FROM roles WHERE id = $1`, role).Scan(&baseline); err != nil {
+		t.Fatal(err)
+	}
+	if len(baseline) != 1 || baseline[0] != "ticket.read" {
+		t.Errorf("baseline = %v, want [ticket.read]", baseline)
+	}
+	var precedences []int32
+	if err := pool.QueryRow(ctx, `SELECT array_agg(precedence ORDER BY group_name) FROM group_mappings`).Scan(&precedences); err != nil {
+		t.Fatal(err)
+	}
+	if len(precedences) != 2 || precedences[0] == precedences[1] {
+		t.Errorf("precedences = %v, want two distinct values", precedences)
 	}
 }

@@ -1,0 +1,240 @@
+package rbac
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/kate-0713/linnet/internal/rbac/rbacdb"
+)
+
+var (
+	// ErrNotFound means the user or the department does not exist.
+	ErrNotFound = errors.New("rbac: user or department not found")
+	// ErrRoleNotFound means no role has the given ID.
+	ErrRoleNotFound = errors.New("rbac: role not found")
+	// ErrRoleLocked means the role is a locked built-in (System admin).
+	ErrRoleLocked = errors.New("rbac: role is locked")
+	// ErrBuiltinRole means the operation is not allowed on built-in roles.
+	ErrBuiltinRole = errors.New("rbac: built-in roles cannot be deleted")
+	// ErrRoleInUse means the role is still held by a member or group mapping.
+	ErrRoleInUse = errors.New("rbac: role is in use")
+	// ErrRoleNameTaken means another role already has the name.
+	ErrRoleNameTaken = errors.New("rbac: role name already in use")
+)
+
+// DB is what the Store needs: queries plus transactions.
+// *pgxpool.Pool and pgx.Tx both satisfy it.
+type DB interface {
+	rbacdb.DBTX
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// Store reads and writes RBAC data in Postgres.
+type Store struct {
+	db DB
+	q  *rbacdb.Queries
+}
+
+// NewStore returns a Store using db.
+func NewStore(db DB) *Store {
+	return &Store{db: db, q: rbacdb.New(db)}
+}
+
+// PermissionsFor resolves what a user may do in a department:
+//
+//   - an inactive user gets nothing;
+//   - otherwise, their department role (if any) plus their global roles;
+//   - in an archived department, only global roles apply.
+//
+// A department role is only ever allowed department permissions, even if a
+// global permission was written into it by hand.
+func (s *Store) PermissionsFor(ctx context.Context, userID, departmentID uuid.UUID) (Set, error) {
+	row, err := s.q.GetPermissionInputs(ctx, rbacdb.GetPermissionInputsParams{
+		UserID:       userID,
+		DepartmentID: departmentID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Set{}, ErrNotFound
+	}
+	if err != nil {
+		return Set{}, fmt.Errorf("resolve permissions: %w", err)
+	}
+	if !row.UserActive {
+		return Set{}, nil
+	}
+	global := NewSet(row.GlobalPermissions...)
+	if row.DepartmentArchived {
+		return global, nil
+	}
+	dept := slices.DeleteFunc(row.DepartmentPermissions, func(p string) bool {
+		return Permission(p).Scope() != ScopeDepartment
+	})
+	return NewSet(dept...).Union(global), nil
+}
+
+// EnsureBuiltinRoles creates missing built-in roles and merges definition
+// changes into existing ones. It runs on every start and is safe to run
+// concurrently from several replicas.
+func (s *Store) EnsureBuiltinRoles(ctx context.Context) error {
+	return s.ensureRoles(ctx, BuiltinRoles())
+}
+
+func (s *Store) ensureRoles(ctx context.Context, defs []BuiltinRole) error {
+	for _, r := range defs {
+		if err := Validate(r.Scope, r.Permissions); err != nil {
+			return fmt.Errorf("built-in role %s: %w", r.Key, err)
+		}
+		def := sortedStrings(r.Permissions)
+		if err := s.insertBuiltin(ctx, r, def); err != nil {
+			return err
+		}
+		if err := s.mergeBuiltinRole(ctx, r, def); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) insertBuiltin(ctx context.Context, r BuiltinRole, def []string) error {
+	arg := rbacdb.InsertBuiltinRoleParams{
+		ID:          uuid.Must(uuid.NewV7()),
+		Key:         r.Key,
+		Name:        r.Name,
+		Scope:       string(r.Scope),
+		Permissions: def,
+	}
+	err := s.q.InsertBuiltinRole(ctx, arg)
+	if isUnique(err, "roles_name_key") {
+		// A custom role already uses the name of a newly added built-in.
+		arg.Name += " (built-in)"
+		err = s.q.InsertBuiltinRole(ctx, arg)
+	}
+	if err != nil {
+		return fmt.Errorf("insert built-in role %s: %w", r.Key, err)
+	}
+	return nil
+}
+
+func (s *Store) mergeBuiltinRole(ctx context.Context, r BuiltinRole, def []string) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		row, err := q.LockBuiltinRole(ctx, r.Key)
+		if err != nil {
+			return fmt.Errorf("lock built-in role %s: %w", r.Key, err)
+		}
+		want := def
+		if !r.Locked {
+			want = mergeBuiltin(row.Permissions, row.BuiltinBaseline, def)
+		}
+		if slices.Equal(want, row.Permissions) && slices.Equal(def, row.BuiltinBaseline) {
+			return nil
+		}
+		return q.SetBuiltinRolePermissions(ctx, rbacdb.SetBuiltinRolePermissionsParams{
+			ID:          row.ID,
+			Permissions: want,
+			Baseline:    def,
+		})
+	})
+}
+
+// mergeBuiltin is a three-way merge of a built-in role's permissions:
+// current is the stored (possibly admin-edited) set, baseline the code's
+// definition when last applied, def the code's definition now.
+//
+// What the code added since baseline is added; what the code removed since
+// baseline is removed; everything else stays as the admin left it.
+func mergeBuiltin(current, baseline, def []string) []string {
+	added := setMinus(def, baseline)
+	removed := setMinus(baseline, def)
+	out := slices.DeleteFunc(slices.Clone(current), func(p string) bool { return slices.Contains(removed, p) })
+	out = append(out, added...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// UpdateRole renames a role and replaces its permissions. Built-in roles
+// can be edited except locked ones; the scope never changes.
+func (s *Store) UpdateRole(ctx context.Context, id uuid.UUID, name string, perms []Permission) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("rbac: role name is required")
+	}
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		role, err := q.LockRole(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRoleNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock role: %w", err)
+		}
+		if role.BuiltIn && role.Key != nil && lockedRole(*role.Key) {
+			return ErrRoleLocked
+		}
+		if err := Validate(Scope(role.Scope), perms); err != nil {
+			return err
+		}
+		err = q.UpdateRole(ctx, rbacdb.UpdateRoleParams{ID: id, Name: name, Permissions: sortedStrings(perms)})
+		if isUnique(err, "roles_name_key") {
+			return ErrRoleNameTaken
+		}
+		return err
+	})
+}
+
+// DeleteRole deletes a custom role that nobody holds.
+func (s *Store) DeleteRole(ctx context.Context, id uuid.UUID) error {
+	n, err := s.q.DeleteCustomRole(ctx, id)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return ErrRoleInUse
+	}
+	if err != nil {
+		return fmt.Errorf("delete role: %w", err)
+	}
+	if n == 1 {
+		return nil
+	}
+	builtIn, err := s.q.RoleIsBuiltin(ctx, id)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrRoleNotFound
+	case err != nil:
+		return fmt.Errorf("delete role: %w", err)
+	case builtIn:
+		return ErrBuiltinRole
+	default:
+		return ErrRoleNotFound // deleted concurrently
+	}
+}
+
+func isUnique(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == constraint
+}
+
+func sortedStrings(perms []Permission) []string {
+	out := make([]string, len(perms))
+	for i, p := range perms {
+		out[i] = string(p)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func setMinus(a, b []string) []string {
+	var out []string
+	for _, x := range a {
+		if !slices.Contains(b, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}

@@ -15,9 +15,10 @@ linters:
     presets:
       - std-error-handling
     rules:
-      # Integration tests build SQL from fixed test strings.
+      # Integration tests build SQL from fixed test strings, and the API
+      # test helper closes response bodies itself.
       - path: _test\.go
-        linters: [gosec]
+        linters: [gosec, bodyclose]
 
 formatters:
   enable:

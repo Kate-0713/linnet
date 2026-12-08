@@ -1,0 +1,43 @@
+version: "2"
+
+# One generated package per domain, all reading the same migrations as the
+# schema. Regenerate with `make generate`; CI fails if the output is stale.
+# Later domains reuse the type overrides with `overrides: *overrides`.
+sql:
+  - engine: postgresql
+    schema: internal/database/migrations
+    queries: internal/rbac/queries.sql
+    gen:
+      go:
+        package: rbacdb
+        out: internal/rbac/rbacdb
+        sql_package: pgx/v5
+        overrides: &overrides
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          - db_type: uuid
+            nullable: true
+            go_type:
+              import: github.com/google/uuid
+              type: NullUUID
+          - db_type: timestamptz
+            go_type: time.Time
+          - db_type: timestamptz
+            nullable: true
+            go_type:
+              type: time.Time
+              pointer: true
+          - db_type: text
+            nullable: true
+            go_type:
+              type: string
+              pointer: true
+  - engine: postgresql
+    schema: internal/database/migrations
+    queries: internal/auth/queries.sql
+    gen:
+      go:
+        package: authdb
+        out: internal/auth/authdb
+        sql_package: pgx/v5
+        overrides: *overrides

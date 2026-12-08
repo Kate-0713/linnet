@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"github.com/kate-0713/linnet/internal/api"
+	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/database"
+	"github.com/kate-0713/linnet/internal/rbac"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -63,11 +65,33 @@ func run(args []string, log *slog.Logger) error {
 	if err := database.Migrate(ctx, pool, log); err != nil {
 		return err
 	}
+	if err := rbac.NewStore(pool).EnsureBuiltinRoles(ctx); err != nil {
+		return err
+	}
 	if cmd == "migrate" {
 		return nil
 	}
 
-	srv := httpapi.NewServer(cfg.ListenAddr, httpapi.NewHandler(httpapi.Deps{DB: pool, Log: log}), log)
+	// Four concurrent hashes at 19 MiB each bounds login memory to ~76 MiB.
+	authSvc := auth.NewService(pool, auth.NewHasher(auth.DefaultArgon2, 4), cfg.SecretKey, auth.Config{})
+
+	needed, err := authSvc.SetupNeeded(ctx)
+	if err != nil {
+		return err
+	}
+	if needed {
+		log.Warn("first-run setup required: open the web UI and enter this setup token",
+			"setup_url", cfg.BaseURL.String()+"/setup", "setup_token", authSvc.SetupToken())
+	}
+
+	go purgeSessions(ctx, authSvc, log)
+
+	srv := api.NewServer(cfg.ListenAddr, api.NewHandler(api.Deps{
+		DB:            pool,
+		Auth:          authSvc,
+		SecureCookies: cfg.SecureCookies(),
+		Log:           log,
+	}), log)
 	errc := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", cfg.ListenAddr, "base_url", cfg.BaseURL.String(), "version", version)
@@ -87,4 +111,26 @@ func run(args []string, log *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// purgeSessions deletes expired and idle sessions hourly. Every replica may
+// run it; the delete is idempotent.
+func purgeSessions(ctx context.Context, svc *auth.Service, log *slog.Logger) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := svc.PurgeSessions(ctx)
+			if err != nil {
+				log.Warn("purge sessions", "err", err)
+				continue
+			}
+			if n > 0 {
+				log.Info("purged sessions", "count", n)
+			}
+		}
+	}
 }

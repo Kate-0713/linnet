@@ -28,6 +28,10 @@ make run
 | `LINNET_SECRET_KEY`   | yes      |         | ≥ 32 bytes; encrypts secrets at rest, so back it up          |
 | `LINNET_LISTEN_ADDR`  | no       | `:8080` |                                                              |
 
+On first start with an empty database, Linnet logs a one-time **setup
+token**. The first-run setup (`POST /api/v1/setup`, and the setup page once
+the UI exists) needs it to create the first admin and department.
+
 Commands: `linnet serve` (default), `linnet migrate`, `linnet version`.
 
 Probes: `/healthz` (liveness) and `/readyz` (database reachable).

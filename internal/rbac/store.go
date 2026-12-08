@@ -314,3 +314,39 @@ func (s *Store) DepartmentsFor(ctx context.Context, userID uuid.UUID) ([]Departm
 	}
 	return out, nil
 }
+
+// Role is a role as admins see it.
+type Role struct {
+	ID          uuid.UUID
+	Key         string // empty for custom roles
+	Name        string
+	Scope       Scope
+	Permissions []Permission
+	BuiltIn     bool
+	Locked      bool
+	RequireMFA  bool
+}
+
+// ListRoles returns every role, department roles first.
+func (s *Store) ListRoles(ctx context.Context) ([]Role, error) {
+	rows, err := s.q.ListRoles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list roles: %w", err)
+	}
+	out := make([]Role, len(rows))
+	for i, r := range rows {
+		key := ""
+		if r.Key != nil {
+			key = *r.Key
+		}
+		perms := make([]Permission, len(r.Permissions))
+		for j, p := range r.Permissions {
+			perms[j] = Permission(p)
+		}
+		out[i] = Role{
+			ID: r.ID, Key: key, Name: r.Name, Scope: Scope(r.Scope), Permissions: perms,
+			BuiltIn: r.BuiltIn, Locked: r.BuiltIn && lockedRole(key), RequireMFA: r.RequireMfa,
+		}
+	}
+	return out, nil
+}

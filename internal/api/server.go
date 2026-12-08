@@ -15,6 +15,7 @@ import (
 
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/auth"
+	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
@@ -26,11 +27,12 @@ type Pinger interface {
 
 // Deps are the dependencies the HTTP layer needs.
 type Deps struct {
-	DB       Pinger
-	Auth     *auth.Service
-	RBAC     *rbac.Store
-	Accounts *accounts.Service
-	Tickets  *tickets.Service
+	DB          Pinger
+	Auth        *auth.Service
+	RBAC        *rbac.Store
+	Accounts    *accounts.Service
+	Tickets     *tickets.Service
+	Departments *departments.Service
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
 	SecureCookies bool
 	Log           *slog.Logger
@@ -48,6 +50,7 @@ func NewHandler(d Deps) http.Handler {
 	authz := &Authz{Resolver: d.RBAC, User: UserFromSession, Log: d.Log}
 	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
 	th := &ticketsHandlers{svc: d.Tickets, rbac: d.RBAC, log: d.Log}
+	dh := &departmentsHandlers{svc: d.Departments, rbac: d.RBAC, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -70,7 +73,28 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/links/inspect", uh.inspectLink)
 	mux.HandleFunc("POST /api/v1/auth/links/redeem", uh.redeemLink)
 
-	mux.HandleFunc("GET /api/v1/departments", th.departments)
+	// Departments. Creating, archiving and renaming are for system admins;
+	// department admins run members, categories, mappings and settings.
+	mux.HandleFunc("GET /api/v1/departments", dh.list)
+	mux.Handle("POST /api/v1/departments", admin(dh.create))
+	mux.Handle("GET /api/v1/departments/{dept}", authz.DepartmentAny(http.HandlerFunc(dh.get)))
+	mux.Handle("PATCH /api/v1/departments/{dept}", dept(rbac.DeptAdmin, dh.update))
+	mux.Handle("POST /api/v1/departments/{dept}/archive", admin(dh.setArchived(true)))
+	mux.Handle("POST /api/v1/departments/{dept}/restore", admin(dh.setArchived(false)))
+	mux.Handle("GET /api/v1/departments/{dept}/members", dept(rbac.DeptAdmin, dh.members))
+	mux.Handle("POST /api/v1/departments/{dept}/members", dept(rbac.DeptAdmin, dh.addMember))
+	mux.Handle("PUT /api/v1/departments/{dept}/members/{user}", dept(rbac.DeptAdmin, dh.setMemberRole))
+	mux.Handle("DELETE /api/v1/departments/{dept}/members/{user}", dept(rbac.DeptAdmin, dh.removeMember))
+	mux.Handle("GET /api/v1/departments/{dept}/categories", authz.DepartmentAny(http.HandlerFunc(dh.categories)))
+	mux.Handle("POST /api/v1/departments/{dept}/categories", dept(rbac.DeptAdmin, dh.createCategory))
+	mux.Handle("PATCH /api/v1/departments/{dept}/categories/{id}", dept(rbac.DeptAdmin, dh.updateCategory))
+	mux.Handle("GET /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.mappings))
+	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
+	mux.Handle("PUT /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.updateMapping))
+	mux.Handle("DELETE /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.deleteMapping))
+	mux.HandleFunc("GET /api/v1/roles", dh.roles)
+
+	// Tickets.
 	mux.Handle("POST /api/v1/departments/{dept}/tickets", dept(rbac.TicketCreate, th.create))
 	mux.Handle("GET /api/v1/departments/{dept}/tickets", dept(rbac.TicketReadOwn, th.list))
 	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}", dept(rbac.TicketReadOwn, th.get))

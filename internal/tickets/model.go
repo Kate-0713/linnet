@@ -136,6 +136,7 @@ type Ticket struct {
 	DescriptionMD      string
 	Requester          Person
 	Assignee           *Person
+	Category           *Category
 	Status             Status
 	Impact             Level
 	Urgency            Level
@@ -150,6 +151,12 @@ type Ticket struct {
 
 func ticketKey(prefix string, number int64) string {
 	return prefix + "-" + strconv.FormatInt(number, 10)
+}
+
+// Category is a ticket's category (per department).
+type Category struct {
+	ID   uuid.UUID
+	Name string
 }
 
 // Visibility says who may see a message or event.
@@ -188,6 +195,7 @@ const (
 	EventPriorityChanged = "priority_changed"
 	EventDueChanged      = "due_changed"
 	EventFieldsChanged   = "fields_changed" // title or description
+	EventCategoryChanged = "category_changed"
 	EventMessageAdded    = "message_added"
 )
 
@@ -206,4 +214,5 @@ var eventVisibility = map[string]Visibility{
 	EventAssigned:        Public,
 	EventPriorityChanged: Public,
 	EventDueChanged:      Public,
+	EventCategoryChanged: Public,
 }

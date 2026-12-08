@@ -35,6 +35,11 @@ func toPersonJSON(p tickets.Person) personJSON {
 	return personJSON{ID: p.ID.String(), Username: p.Username, DisplayName: p.DisplayName}
 }
 
+type catRefJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type ticketJSON struct {
 	ID                 string      `json:"id"`
 	Key                string      `json:"key"`
@@ -51,6 +56,7 @@ type ticketJSON struct {
 	DueAt              *time.Time  `json:"due_at"`
 	Requester          personJSON  `json:"requester"`
 	Assignee           *personJSON `json:"assignee"`
+	Category           *catRefJSON `json:"category"`
 	CreatedAt          time.Time   `json:"created_at"`
 	UpdatedAt          time.Time   `json:"updated_at"`
 	ResolvedAt         *time.Time  `json:"resolved_at"`
@@ -77,6 +83,9 @@ func toTicketJSON(t tickets.Ticket) ticketJSON {
 	if t.Assignee != nil {
 		p := toPersonJSON(*t.Assignee)
 		out.Assignee = &p
+	}
+	if t.Category != nil {
+		out.Category = &catRefJSON{ID: t.Category.ID.String(), Name: t.Category.Name}
 	}
 	return out
 }
@@ -131,34 +140,6 @@ func (h *ticketsHandlers) writeError(w http.ResponseWriter, err error, op string
 	}
 }
 
-// GET /api/v1/departments
-//
-// The departments the caller can open, with names, so the UI and scripts
-// can turn department IDs into something readable.
-func (h *ticketsHandlers) departments(w http.ResponseWriter, r *http.Request) {
-	sess, ok := requireSession(w, r)
-	if !ok {
-		return
-	}
-	ds, err := h.rbac.DepartmentsFor(r.Context(), sess.UserID)
-	if err != nil {
-		h.log.Error("list departments", "err", err)
-		writeProblem(w, http.StatusInternalServerError, "")
-		return
-	}
-	type deptJSON struct {
-		ID           string `json:"id"`
-		Name         string `json:"name"`
-		Slug         string `json:"slug"`
-		TicketPrefix string `json:"ticket_prefix"`
-	}
-	out := make([]deptJSON, len(ds))
-	for i, d := range ds {
-		out[i] = deptJSON{ID: d.ID.String(), Name: d.Name, Slug: d.Slug, TicketPrefix: d.TicketPrefix}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
-}
-
 // POST /api/v1/departments/{dept}/tickets
 func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -170,12 +151,13 @@ func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
 		Urgency     string     `json:"urgency"`
 		Priority    *string    `json:"priority"`
 		DueAt       *time.Time `json:"due_at"`
+		CategoryID  *uuid.UUID `json:"category_id"`
 	}
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
 	ci := tickets.CreateInput{
-		Title: in.Title, Description: in.Description, Requester: in.RequesterID, Assignee: in.AssigneeID,
+		Title: in.Title, Description: in.Description, Requester: in.RequesterID, Assignee: in.AssigneeID, Category: in.CategoryID,
 		Impact: tickets.Level(in.Impact), Urgency: tickets.Level(in.Urgency), DueAt: in.DueAt,
 	}
 	if in.Priority != nil {
@@ -196,6 +178,7 @@ func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
 //	?status=open,waiting_requester  any of these statuses
 //	?assignee=<id>|me|none
 //	?requester=<id>|me
+//	?category=<id>
 //	?cursor=<id>&limit=<n>
 func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 	c := caller(r)
@@ -249,6 +232,14 @@ func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Before = &id
 	}
+	if v := qs.Get("category"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			bad("invalid category")
+			return
+		}
+		f.Category = &id
+	}
 
 	ts, next, err := h.svc.List(r.Context(), c, f)
 	if err != nil {
@@ -284,8 +275,8 @@ func (h *ticketsHandlers) get(w http.ResponseWriter, r *http.Request) {
 
 // PATCH /api/v1/departments/{dept}/tickets/{number}
 //
-// Send only the fields to change. due_at and assignee_id accept null to
-// clear; priority accepts null to return to the impact × urgency matrix.
+// Send only the fields to change. due_at, assignee_id and category_id
+// accept null to clear; priority accepts null to return to the impact × urgency matrix.
 func (h *ticketsHandlers) update(w http.ResponseWriter, r *http.Request) {
 	n, ok := pathNumber(w, r)
 	if !ok {
@@ -300,6 +291,7 @@ func (h *ticketsHandlers) update(w http.ResponseWriter, r *http.Request) {
 		Priority    optional[string]    `json:"priority"`
 		DueAt       optional[time.Time] `json:"due_at"`
 		AssigneeID  optional[uuid.UUID] `json:"assignee_id"`
+		CategoryID  optional[uuid.UUID] `json:"category_id"`
 	}
 	if decodeJSON(w, r, &in) != nil {
 		return
@@ -330,6 +322,9 @@ func (h *ticketsHandlers) update(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.AssigneeID.Set {
 		p.Assignee = tickets.Field[uuid.UUID]{Set: true, Value: in.AssigneeID.ptr()}
+	}
+	if in.CategoryID.Set {
+		p.Category = tickets.Field[uuid.UUID]{Set: true, Value: in.CategoryID.ptr()}
 	}
 	t, err := h.svc.Update(r.Context(), caller(r), n, p)
 	if err != nil {

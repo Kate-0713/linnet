@@ -172,6 +172,48 @@ func (q *Queries) ListDepartmentsFor(ctx context.Context, userID uuid.UUID) ([]L
 	return items, nil
 }
 
+const listRoles = `-- name: ListRoles :many
+SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles ORDER BY scope, name
+`
+
+type ListRolesRow struct {
+	ID          uuid.UUID
+	Key         *string
+	Name        string
+	Scope       string
+	Permissions []string
+	BuiltIn     bool
+	RequireMfa  bool
+}
+
+func (q *Queries) ListRoles(ctx context.Context) ([]ListRolesRow, error) {
+	rows, err := q.db.Query(ctx, listRoles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRolesRow
+	for rows.Next() {
+		var i ListRolesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Key,
+			&i.Name,
+			&i.Scope,
+			&i.Permissions,
+			&i.BuiltIn,
+			&i.RequireMfa,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockBuiltinRole = `-- name: LockBuiltinRole :one
 SELECT id, permissions, builtin_baseline
 FROM roles

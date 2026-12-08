@@ -13,16 +13,14 @@ import (
 )
 
 const closeResolved = `-- name: CloseResolved :many
-UPDATE tickets
+UPDATE tickets t
 SET status = 'closed', closed_at = $1::timestamptz
-WHERE status = 'resolved' AND resolved_at <= $2::timestamptz
-RETURNING id, department_id
+FROM departments d
+WHERE d.id = t.department_id
+  AND t.status = 'resolved'
+  AND t.resolved_at + d.auto_close_days * interval '1 day' <= $1::timestamptz
+RETURNING t.id, t.department_id
 `
-
-type CloseResolvedParams struct {
-	Now    time.Time
-	Cutoff time.Time
-}
 
 type CloseResolvedRow struct {
 	ID           uuid.UUID
@@ -30,9 +28,9 @@ type CloseResolvedRow struct {
 }
 
 // The auto-close job. Runs across departments by design: it acts for the
-// system, not for a caller.
-func (q *Queries) CloseResolved(ctx context.Context, arg CloseResolvedParams) ([]CloseResolvedRow, error) {
-	rows, err := q.db.Query(ctx, closeResolved, arg.Now, arg.Cutoff)
+// system, not for a caller. Each department sets its own period.
+func (q *Queries) CloseResolved(ctx context.Context, now time.Time) ([]CloseResolvedRow, error) {
+	rows, err := q.db.Query(ctx, closeResolved, now)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +47,28 @@ func (q *Queries) CloseResolved(ctx context.Context, arg CloseResolvedParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const getCategory = `-- name: GetCategory :one
+SELECT id, name, archived_at FROM categories WHERE id = $1 AND department_id = $2
+`
+
+type GetCategoryParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type GetCategoryRow struct {
+	ID         uuid.UUID
+	Name       string
+	ArchivedAt *time.Time
+}
+
+func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error) {
+	row := q.db.QueryRow(ctx, getCategory, arg.ID, arg.DepartmentID)
+	var i GetCategoryRow
+	err := row.Scan(&i.ID, &i.Name, &i.ArchivedAt)
+	return i, err
 }
 
 const getPerson = `-- name: GetPerson :one
@@ -69,7 +89,7 @@ func (q *Queries) GetPerson(ctx context.Context, id uuid.UUID) (GetPersonRow, er
 }
 
 const getTicket = `-- name: GetTicket :one
-SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name FROM ticket_details
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name, category_id, category_name FROM ticket_details
 WHERE department_id = $1 AND number = $2
   AND ($3::uuid IS NULL OR requester_id = $3::uuid)
 `
@@ -108,6 +128,8 @@ func (q *Queries) GetTicket(ctx context.Context, arg GetTicketParams) (TicketDet
 		&i.RequesterDisplayName,
 		&i.AssigneeUsername,
 		&i.AssigneeDisplayName,
+		&i.CategoryID,
+		&i.CategoryName,
 	)
 	return i, err
 }
@@ -170,9 +192,9 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) er
 
 const insertTicket = `-- name: InsertTicket :exec
 INSERT INTO tickets (id, department_id, number, title, description_md, requester_id, assignee_id,
-                     status, impact, urgency, priority, priority_overridden, due_at)
+                     status, impact, urgency, priority, priority_overridden, due_at, category_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12, $13)
+        $8, $9, $10, $11, $12, $13, $14)
 `
 
 type InsertTicketParams struct {
@@ -189,6 +211,7 @@ type InsertTicketParams struct {
 	Priority           int16
 	PriorityOverridden bool
 	DueAt              *time.Time
+	CategoryID         uuid.NullUUID
 }
 
 func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) error {
@@ -206,6 +229,7 @@ func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) erro
 		arg.Priority,
 		arg.PriorityOverridden,
 		arg.DueAt,
+		arg.CategoryID,
 	)
 	return err
 }
@@ -325,16 +349,17 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 }
 
 const listTickets = `-- name: ListTickets :many
-SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name FROM ticket_details
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name, category_id, category_name FROM ticket_details
 WHERE department_id = $1
   AND ($2::uuid IS NULL OR requester_id = $2::uuid)
   AND (cardinality($3::text[]) = 0 OR status = ANY($3::text[]))
   AND ($4::uuid IS NULL OR assignee_id = $4::uuid)
   AND (NOT $5::boolean OR assignee_id IS NULL)
   AND ($6::uuid IS NULL OR requester_id = $6::uuid)
-  AND ($7::uuid IS NULL OR id < $7::uuid)
+  AND ($7::uuid IS NULL OR category_id = $7::uuid)
+  AND ($8::uuid IS NULL OR id < $8::uuid)
 ORDER BY id DESC
-LIMIT $8
+LIMIT $9
 `
 
 type ListTicketsParams struct {
@@ -344,6 +369,7 @@ type ListTicketsParams struct {
 	Assignee      uuid.NullUUID
 	Unassigned    bool
 	Requester     uuid.NullUUID
+	Category      uuid.NullUUID
 	Before        uuid.NullUUID
 	MaxRows       int32
 }
@@ -357,6 +383,7 @@ func (q *Queries) ListTickets(ctx context.Context, arg ListTicketsParams) ([]Tic
 		arg.Assignee,
 		arg.Unassigned,
 		arg.Requester,
+		arg.Category,
 		arg.Before,
 		arg.MaxRows,
 	)
@@ -390,6 +417,8 @@ func (q *Queries) ListTickets(ctx context.Context, arg ListTicketsParams) ([]Tic
 			&i.RequesterDisplayName,
 			&i.AssigneeUsername,
 			&i.AssigneeDisplayName,
+			&i.CategoryID,
+			&i.CategoryName,
 		); err != nil {
 			return nil, err
 		}
@@ -402,7 +431,7 @@ func (q *Queries) ListTickets(ctx context.Context, arg ListTicketsParams) ([]Tic
 }
 
 const lockTicket = `-- name: LockTicket :one
-SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at FROM tickets
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, category_id FROM tickets
 WHERE department_id = $1 AND number = $2
   AND ($3::uuid IS NULL OR requester_id = $3::uuid)
 FOR UPDATE
@@ -435,6 +464,7 @@ func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (Ticket,
 		&i.ClosedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CategoryID,
 	)
 	return i, err
 }
@@ -459,8 +489,8 @@ const updateTicket = `-- name: UpdateTicket :exec
 UPDATE tickets
 SET title = $1, description_md = $2, assignee_id = $3, status = $4,
     impact = $5, urgency = $6, priority = $7, priority_overridden = $8,
-    due_at = $9, resolved_at = $10, closed_at = $11
-WHERE id = $12 AND department_id = $13
+    due_at = $9, resolved_at = $10, closed_at = $11, category_id = $12
+WHERE id = $13 AND department_id = $14
 `
 
 type UpdateTicketParams struct {
@@ -475,6 +505,7 @@ type UpdateTicketParams struct {
 	DueAt              *time.Time
 	ResolvedAt         *time.Time
 	ClosedAt           *time.Time
+	CategoryID         uuid.NullUUID
 	ID                 uuid.UUID
 	DepartmentID       uuid.UUID
 }
@@ -492,6 +523,7 @@ func (q *Queries) UpdateTicket(ctx context.Context, arg UpdateTicketParams) erro
 		arg.DueAt,
 		arg.ResolvedAt,
 		arg.ClosedAt,
+		arg.CategoryID,
 		arg.ID,
 		arg.DepartmentID,
 	)

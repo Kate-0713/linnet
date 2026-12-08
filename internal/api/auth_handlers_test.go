@@ -24,6 +24,7 @@ import (
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/database"
+	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/testutil/pgtest"
 	"github.com/kate-0713/linnet/internal/tickets"
@@ -80,7 +81,8 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	acc := accounts.NewService(pool, hasher, base, accounts.Config{Now: now})
 
 	ts := tickets.NewService(pool, store, now)
-	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, Tickets: ts, SecureCookies: tls, Log: log})
+	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
+		Departments: departments.NewService(pool, now), SecureCookies: tls, Log: log})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()

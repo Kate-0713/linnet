@@ -8,9 +8,9 @@ RETURNING last_number;
 
 -- name: InsertTicket :exec
 INSERT INTO tickets (id, department_id, number, title, description_md, requester_id, assignee_id,
-                     status, impact, urgency, priority, priority_overridden, due_at)
+                     status, impact, urgency, priority, priority_overridden, due_at, category_id)
 VALUES (@id, @department_id, @number, @title, @description_md, @requester_id, @assignee_id,
-        @status, @impact, @urgency, @priority, @priority_overridden, @due_at);
+        @status, @impact, @urgency, @priority, @priority_overridden, @due_at, @category_id);
 
 -- name: GetTicket :one
 -- only_requester restricts the lookup to the caller's own tickets for
@@ -34,6 +34,7 @@ WHERE department_id = @department_id
   AND (sqlc.narg(assignee)::uuid IS NULL OR assignee_id = sqlc.narg(assignee)::uuid)
   AND (NOT @unassigned::boolean OR assignee_id IS NULL)
   AND (sqlc.narg(requester)::uuid IS NULL OR requester_id = sqlc.narg(requester)::uuid)
+  AND (sqlc.narg(category)::uuid IS NULL OR category_id = sqlc.narg(category)::uuid)
   AND (sqlc.narg(before)::uuid IS NULL OR id < sqlc.narg(before)::uuid)
 ORDER BY id DESC
 LIMIT @max_rows;
@@ -42,7 +43,7 @@ LIMIT @max_rows;
 UPDATE tickets
 SET title = @title, description_md = @description_md, assignee_id = @assignee_id, status = @status,
     impact = @impact, urgency = @urgency, priority = @priority, priority_overridden = @priority_overridden,
-    due_at = @due_at, resolved_at = @resolved_at, closed_at = @closed_at
+    due_at = @due_at, resolved_at = @resolved_at, closed_at = @closed_at, category_id = @category_id
 WHERE id = @id AND department_id = @department_id;
 
 -- name: InsertMessage :exec
@@ -75,11 +76,17 @@ ORDER BY e.id;
 
 -- name: CloseResolved :many
 -- The auto-close job. Runs across departments by design: it acts for the
--- system, not for a caller.
-UPDATE tickets
+-- system, not for a caller. Each department sets its own period.
+UPDATE tickets t
 SET status = 'closed', closed_at = @now::timestamptz
-WHERE status = 'resolved' AND resolved_at <= @cutoff::timestamptz
-RETURNING id, department_id;
+FROM departments d
+WHERE d.id = t.department_id
+  AND t.status = 'resolved'
+  AND t.resolved_at + d.auto_close_days * interval '1 day' <= @now::timestamptz
+RETURNING t.id, t.department_id;
+
+-- name: GetCategory :one
+SELECT id, name, archived_at FROM categories WHERE id = @id AND department_id = @department_id;
 
 -- name: GetPerson :one
 SELECT id, username, display_name FROM users WHERE id = @id;

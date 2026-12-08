@@ -158,3 +158,29 @@ func TestAuthzGlobal(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthzDepartmentAny(t *testing.T) {
+	user, dept := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	tests := []struct {
+		name  string
+		perms rbac.Set
+		want  int
+	}{
+		{"no access", rbac.Set{}, http.StatusNotFound},
+		{"department admin with no ticket permissions", rbac.NewSet(rbac.DeptAdmin), http.StatusOK},
+		{"requester", rbac.NewSet(rbac.TicketReadOwn), http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &Authz{Resolver: &fakeResolver{perms: tt.perms}, Log: slog.New(slog.DiscardHandler),
+				User: func(*http.Request) (uuid.UUID, bool) { return user, true }}
+			mux := http.NewServeMux()
+			mux.Handle("GET /d/{dept}", a.DepartmentAny(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/d/"+dept.String(), nil))
+			if rec.Code != tt.want {
+				t.Errorf("status = %d, want %d", rec.Code, tt.want)
+			}
+		})
+	}
+}

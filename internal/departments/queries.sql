@@ -1,0 +1,100 @@
+-- name: InsertDepartment :exec
+INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (@id, @name, @slug, @ticket_prefix);
+
+-- name: GetDepartment :one
+SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.created_at,
+       EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id)::boolean AS has_tickets
+FROM departments d
+WHERE d.id = @id;
+
+-- name: LockDepartment :one
+SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at,
+       EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id)::boolean AS has_tickets
+FROM departments d
+WHERE d.id = @id
+FOR UPDATE OF d;
+
+-- name: ListAllDepartments :many
+SELECT id, name, slug, ticket_prefix, auto_close_days, archived_at, created_at
+FROM departments
+WHERE @include_archived::boolean OR archived_at IS NULL
+ORDER BY name;
+
+-- name: UpdateDepartment :exec
+UPDATE departments
+SET name = @name, slug = @slug, ticket_prefix = @ticket_prefix, auto_close_days = @auto_close_days
+WHERE id = @id;
+
+-- name: SetDepartmentArchived :exec
+UPDATE departments SET archived_at = sqlc.narg(archived_at) WHERE id = @id;
+
+-- name: ListMembers :many
+SELECT u.id AS user_id, u.username, u.display_name, u.active,
+       r.id AS role_id, r.name AS role_name, r.key AS role_key, m.source, m.created_at
+FROM memberships m
+JOIN users u ON u.id = m.user_id
+JOIN roles r ON r.id = m.role_id
+WHERE m.department_id = @department_id
+ORDER BY lower(u.username);
+
+-- name: FindUserByUsername :one
+SELECT id, username, active FROM users WHERE lower(username) = lower(@username::text);
+
+-- name: GetRoleScope :one
+SELECT scope, name FROM roles WHERE id = @id;
+
+-- name: GetMembership :one
+SELECT role_id, source FROM memberships WHERE user_id = @user_id AND department_id = @department_id;
+
+-- name: InsertMembership :exec
+INSERT INTO memberships (user_id, department_id, role_id, source)
+VALUES (@user_id, @department_id, @role_id, 'manual');
+
+-- name: UpdateMembership :execrows
+-- A manual change takes the membership over from group sync.
+UPDATE memberships SET role_id = @role_id, source = 'manual'
+WHERE user_id = @user_id AND department_id = @department_id;
+
+-- name: DeleteMembership :execrows
+DELETE FROM memberships WHERE user_id = @user_id AND department_id = @department_id;
+
+-- name: ListCategories :many
+SELECT id, name, archived_at FROM categories
+WHERE department_id = @department_id AND (@include_archived::boolean OR archived_at IS NULL)
+ORDER BY lower(name);
+
+-- name: InsertCategory :exec
+INSERT INTO categories (id, department_id, name) VALUES (@id, @department_id, @name);
+
+-- name: UpdateCategory :execrows
+UPDATE categories SET name = @name, archived_at = sqlc.narg(archived_at)
+WHERE id = @id AND department_id = @department_id;
+
+-- name: GetCategory :one
+SELECT id, name, archived_at FROM categories WHERE id = @id AND department_id = @department_id;
+
+-- name: ListGroupMappings :many
+SELECT g.id, g.auth_provider_id, p.name AS provider_name, g.group_name, g.role_id, r.name AS role_name, g.precedence
+FROM group_mappings g
+JOIN auth_providers p ON p.id = g.auth_provider_id
+JOIN roles r ON r.id = g.role_id
+WHERE g.department_id = @department_id
+ORDER BY p.name, g.precedence DESC;
+
+-- name: AuthProviderExists :one
+SELECT EXISTS (SELECT 1 FROM auth_providers WHERE id = @id)::boolean;
+
+-- name: InsertGroupMapping :exec
+INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence)
+VALUES (@id, @department_id, @auth_provider_id, @group_name, @role_id, @precedence);
+
+-- name: GetGroupMapping :one
+SELECT id, auth_provider_id, group_name, role_id, precedence FROM group_mappings
+WHERE id = @id AND department_id = @department_id;
+
+-- name: UpdateGroupMapping :exec
+UPDATE group_mappings SET group_name = @group_name, role_id = @role_id, precedence = @precedence
+WHERE id = @id AND department_id = @department_id;
+
+-- name: DeleteGroupMapping :execrows
+DELETE FROM group_mappings WHERE id = @id AND department_id = @department_id;

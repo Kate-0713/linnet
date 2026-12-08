@@ -45,14 +45,24 @@ type AuthProvider struct {
 	UpdatedAt time.Time
 }
 
-type Department struct {
+type Category struct {
 	ID           uuid.UUID
+	DepartmentID uuid.UUID
 	Name         string
-	Slug         string
-	TicketPrefix string
 	ArchivedAt   *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+type Department struct {
+	ID            uuid.UUID
+	Name          string
+	Slug          string
+	TicketPrefix  string
+	ArchivedAt    *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	AutoCloseDays int32
 }
 
 type GroupMapping struct {
@@ -166,6 +176,7 @@ type Ticket struct {
 	ClosedAt           *time.Time
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	CategoryID         uuid.NullUUID
 }
 
 type TicketCounter struct {
@@ -198,6 +209,8 @@ type TicketDetail struct {
 	RequesterDisplayName string
 	AssigneeUsername     *string
 	AssigneeDisplayName  *string
+	CategoryID           uuid.NullUUID
+	CategoryName         *string
 }
 
 type TicketEvent struct {

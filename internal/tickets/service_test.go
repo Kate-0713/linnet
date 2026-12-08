@@ -608,7 +608,7 @@ func TestCloseResolved(t *testing.T) {
 	}
 	w.clock.Add(24*time.Hour + time.Minute)
 
-	n, err := w.svc.CloseResolved(ctx, 7*24*time.Hour)
+	n, err := w.svc.CloseResolved(ctx)
 	if err != nil || n != 1 {
 		t.Fatalf("closed %d, %v", n, err)
 	}
@@ -623,7 +623,7 @@ func TestCloseResolved(t *testing.T) {
 	if last.Type != tickets.EventStatusChanged || last.Actor != nil || last.After["reason"] != "auto_close" {
 		t.Errorf("auto-close event = %+v", last)
 	}
-	if n, _ := w.svc.CloseResolved(ctx, 7*24*time.Hour); n != 0 {
+	if n, _ := w.svc.CloseResolved(ctx); n != 0 {
 		t.Errorf("second run closed %d", n)
 	}
 }
@@ -650,5 +650,102 @@ func TestSchemaGuards(t *testing.T) {
 	_, err = w.pool.Exec(ctx, `UPDATE tickets SET status = 'resolved' WHERE id = $1`, tk.ID)
 	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "tickets_resolved_at_matches_status" {
 		t.Errorf("resolved without resolved_at: %v", err)
+	}
+}
+
+func (w *world) category(dept uuid.UUID, name string, archived bool) uuid.UUID {
+	id := uuid.Must(uuid.NewV7())
+	var at *time.Time
+	if archived {
+		now := w.clock.Now()
+		at = &now
+	}
+	w.exec(`INSERT INTO categories (id, department_id, name, archived_at) VALUES ($1, $2, $3, $4)`, id, dept, name, at)
+	return id
+}
+
+func TestCategories(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	req, tech := w.as(w.req, w.it), w.as(w.tech, w.it)
+	hardware, software := w.category(w.it, "Hardware", false), w.category(w.it, "Software", false)
+	retired := w.category(w.it, "Fax", true)
+	facCat := w.category(w.fac, "Plumbing", false)
+
+	t.Run("requester picks a category", func(t *testing.T) {
+		tk, err := w.svc.Create(ctx, req, tickets.CreateInput{Title: "Keyboard", Category: &hardware})
+		if err != nil || tk.Category == nil || tk.Category.Name != "Hardware" {
+			t.Fatalf("ticket = %+v, %v", tk, err)
+		}
+	})
+
+	for name, id := range map[string]uuid.UUID{"archived category": retired, "another department's": facCat, "unknown": uuid.Must(uuid.NewV7())} {
+		t.Run(name+" refused", func(t *testing.T) {
+			_, err := w.svc.Create(ctx, tech, tickets.CreateInput{Title: "x", Category: &id})
+			var fe validate.FieldErrors
+			if !errors.As(err, &fe) || fe["category_id"] == "" {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+
+	t.Run("recategorise, clear, filter", func(t *testing.T) {
+		tk := w.create(req, "Excel crashes")
+		if _, err := w.svc.Update(ctx, req, tk.Number, tickets.Patch{Category: tickets.Field[uuid.UUID]{Set: true, Value: &software}}); !errors.Is(err, tickets.ErrForbidden) {
+			t.Errorf("requester recategorised: %v", err)
+		}
+		got, err := w.svc.Update(ctx, tech, tk.Number, tickets.Patch{Category: tickets.Field[uuid.UUID]{Set: true, Value: &software}})
+		if err != nil || got.Category == nil || got.Category.ID != software {
+			t.Fatalf("set: %+v %v", got.Category, err)
+		}
+		list, _, _ := w.svc.List(ctx, tech, tickets.Filter{Category: &software, Limit: 10})
+		if len(list) != 1 || list[0].Number != tk.Number {
+			t.Errorf("filter = %v", list)
+		}
+		got, err = w.svc.Update(ctx, tech, tk.Number, tickets.Patch{Category: tickets.Field[uuid.UUID]{Set: true}})
+		if err != nil || got.Category != nil {
+			t.Fatalf("clear: %+v %v", got.Category, err)
+		}
+		evs, _ := w.svc.Events(ctx, req, tk.Number)
+		if n := len(evs); n < 2 || evs[n-1].Type != tickets.EventCategoryChanged {
+			t.Errorf("events = %v", eventTypes(evs))
+		}
+	})
+
+	t.Run("archiving keeps the category on existing tickets", func(t *testing.T) {
+		tk, _ := w.svc.Create(ctx, req, tickets.CreateInput{Title: "Mouse", Category: &hardware})
+		w.exec(`UPDATE categories SET archived_at = now() WHERE id = $1`, hardware)
+		got, _ := w.svc.Get(ctx, req, tk.Number)
+		if got.Category == nil || got.Category.Name != "Hardware" {
+			t.Errorf("category = %+v", got.Category)
+		}
+	})
+}
+
+func TestPerDepartmentAutoClose(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	w.exec(`UPDATE departments SET auto_close_days = 1 WHERE id = $1`, w.fac)
+	it, fac := w.as(w.tech, w.it), w.as(w.facTech, w.fac)
+	itTicket, facTicket := w.create(it, "it"), w.create(fac, "fac")
+	for _, x := range []struct {
+		c tickets.Caller
+		n int64
+	}{{it, itTicket.Number}, {fac, facTicket.Number}} {
+		if _, err := w.svc.Update(ctx, x.c, x.n, tickets.Patch{Status: ptr(tickets.StatusResolved)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.clock.Add(25 * time.Hour)
+	if n, err := w.svc.CloseResolved(ctx); err != nil || n != 1 {
+		t.Fatalf("closed %d, %v", n, err)
+	}
+	if got, _ := w.svc.Get(ctx, fac, facTicket.Number); got.Status != tickets.StatusClosed {
+		t.Errorf("Facilities (1 day): %s", got.Status)
+	}
+	if got, _ := w.svc.Get(ctx, it, itTicket.Number); got.Status != tickets.StatusResolved {
+		t.Errorf("IT (7 days): %s", got.Status)
 	}
 }

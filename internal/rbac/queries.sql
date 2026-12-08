@@ -86,3 +86,6 @@ WHERE u.active
     OR EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id
                WHERE g.user_id = u.id AND cardinality(r.permissions) > 0))
 ORDER BY d.name;
+
+-- name: ListRoles :many
+SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles ORDER BY scope, name;

@@ -76,3 +76,12 @@ sql:
         out: internal/tickets/ticketsdb
         sql_package: pgx/v5
         overrides: *overrides
+  - engine: postgresql
+    schema: internal/database/migrations
+    queries: internal/departments/queries.sql
+    gen:
+      go:
+        package: departmentsdb
+        out: internal/departments/departmentsdb
+        sql_package: pgx/v5
+        overrides: *overrides

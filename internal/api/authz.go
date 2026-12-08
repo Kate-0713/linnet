@@ -71,6 +71,17 @@ func (a *Authz) Department(perm rbac.Permission, next http.Handler) http.Handler
 		// A typo here must stop the server from starting, not fail open.
 		panic("api: Department needs a known department permission, got " + string(perm))
 	}
+	return a.department(perm, next)
+}
+
+// DepartmentAny is Department for routes any member may use (department
+// details, its categories): it requires some access to {dept}, nothing
+// more.
+func (a *Authz) DepartmentAny(next http.Handler) http.Handler {
+	return a.department("", next)
+}
+
+func (a *Authz) department(perm rbac.Permission, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := a.User(r)
 		if !ok {
@@ -94,7 +105,7 @@ func (a *Authz) Department(perm rbac.Permission, next http.Handler) http.Handler
 		case perms.Empty():
 			writeProblem(w, http.StatusNotFound, "")
 			return
-		case !perms.Has(perm):
+		case perm != "" && !perms.Has(perm):
 			writeProblem(w, http.StatusForbidden, "")
 			return
 		}

@@ -106,6 +106,9 @@ type CreateInput struct {
 	Priority *Priority
 	// DueAt needs ticket.update.
 	DueAt *time.Time
+	// Category is any active category of the department; anyone raising a
+	// ticket may choose one.
+	Category *uuid.UUID
 }
 
 // Create raises a ticket.
@@ -165,6 +168,11 @@ func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket,
 	if in.Priority != nil {
 		priority, overridden = *in.Priority, true
 	}
+	if in.Category != nil {
+		if err := s.requireCategory(ctx, s.q, c.DepartmentID, *in.Category); err != nil {
+			return Ticket{}, err
+		}
+	}
 
 	var out Ticket
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -180,6 +188,7 @@ func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket,
 			RequesterID: requester, AssigneeID: assignee, Status: string(status),
 			Impact: levelNum[in.Impact], Urgency: levelNum[in.Urgency],
 			Priority: priorityNum[priority], PriorityOverridden: overridden, DueAt: in.DueAt,
+			CategoryID: nullable(in.Category),
 		}); err != nil {
 			return fmt.Errorf("insert ticket: %w", err)
 		}
@@ -196,6 +205,20 @@ func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket,
 		return err
 	})
 	return out, err
+}
+
+// requireCategory checks that a category belongs to the department and
+// isn't archived. (The composite foreign key already stops another
+// department's category; this gives a clear error and blocks archived ones.)
+func (s *Service) requireCategory(ctx context.Context, q *ticketsdb.Queries, dept, id uuid.UUID) error {
+	cat, err := q.GetCategory(ctx, ticketsdb.GetCategoryParams{ID: id, DepartmentID: dept})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && cat.ArchivedAt != nil) {
+		return validate.FieldErrors{"category_id": "must be an active category of this department"}
+	}
+	if err != nil {
+		return fmt.Errorf("check category: %w", err)
+	}
+	return nil
 }
 
 // requireMember checks that user holds perm in the caller's department.
@@ -250,6 +273,9 @@ func toTicket(r ticketsdb.TicketDetail) Ticket {
 	if r.AssigneeID.Valid {
 		t.Assignee = &Person{ID: r.AssigneeID.UUID, Username: deref(r.AssigneeUsername), DisplayName: deref(r.AssigneeDisplayName)}
 	}
+	if r.CategoryID.Valid {
+		t.Category = &Category{ID: r.CategoryID.UUID, Name: deref(r.CategoryName)}
+	}
 	return t
 }
 
@@ -259,6 +285,7 @@ type Filter struct {
 	Assignee   *uuid.UUID
 	Unassigned bool
 	Requester  *uuid.UUID
+	Category   *uuid.UUID
 	Before     *uuid.UUID // cursor: tickets older than this ID
 	Limit      int
 }
@@ -282,6 +309,7 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, *uuid
 	}
 	arg.Assignee = nullable(f.Assignee)
 	arg.Requester = nullable(f.Requester)
+	arg.Category = nullable(f.Category)
 	arg.Before = nullable(f.Before)
 	rows, err := s.q.ListTickets(ctx, arg)
 	if err != nil {
@@ -312,12 +340,13 @@ type Patch struct {
 	Priority      *Priority
 	ResetPriority bool
 	DueAt         Field[time.Time]
+	Category      Field[uuid.UUID]
 	Assignee      Field[uuid.UUID]
 }
 
 func (p Patch) needsUpdate() bool {
 	return p.Title != nil || p.Description != nil || p.Status != nil || p.Impact != nil ||
-		p.Urgency != nil || p.Priority != nil || p.ResetPriority || p.DueAt.Set
+		p.Urgency != nil || p.Priority != nil || p.ResetPriority || p.DueAt.Set || p.Category.Set
 }
 
 // Update applies a patch, recording an event for each kind of change.
@@ -413,6 +442,21 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 			}
 		}
 
+		if p.Category.Set {
+			want := nullable(p.Category.Value)
+			if want != cur.CategoryID {
+				if want.Valid {
+					if err := s.requireCategory(ctx, q, c.DepartmentID, want.UUID); err != nil {
+						return err
+					}
+				}
+				next.CategoryID = want
+				if err := ev.add(ctx, EventCategoryChanged, map[string]any{"category_id": nullID(cur.CategoryID)}, map[string]any{"category_id": nullID(want)}); err != nil {
+					return err
+				}
+			}
+		}
+
 		if p.Assignee.Set {
 			want := nullable(p.Assignee.Value)
 			if want != cur.AssigneeID {
@@ -492,7 +536,7 @@ func (s *Service) write(ctx context.Context, q *ticketsdb.Queries, t ticketsdb.T
 		ID: t.ID, DepartmentID: t.DepartmentID,
 		Title: t.Title, DescriptionMd: t.DescriptionMd, AssigneeID: t.AssigneeID, Status: t.Status,
 		Impact: t.Impact, Urgency: t.Urgency, Priority: t.Priority, PriorityOverridden: t.PriorityOverridden,
-		DueAt: t.DueAt, ResolvedAt: t.ResolvedAt, ClosedAt: t.ClosedAt,
+		DueAt: t.DueAt, ResolvedAt: t.ResolvedAt, ClosedAt: t.ClosedAt, CategoryID: t.CategoryID,
 	})
 	if err != nil {
 		return fmt.Errorf("update ticket: %w", err)
@@ -658,15 +702,16 @@ func (s *Service) Events(ctx context.Context, c Caller, number int64) ([]Event, 
 	return out, nil
 }
 
-// CloseResolved closes tickets resolved longer ago than after, recording a
-// system event for each. Safe on every replica: the UPDATE's row locks
-// make concurrent runs close each ticket once.
-func (s *Service) CloseResolved(ctx context.Context, after time.Duration) (int, error) {
+// CloseResolved closes tickets resolved longer ago than their department's
+// auto-close period, recording a system event for each. Safe on every
+// replica: the UPDATE's row locks make concurrent runs close each ticket
+// once.
+func (s *Service) CloseResolved(ctx context.Context) (int, error) {
 	now := s.now()
 	var n int
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		rows, err := q.CloseResolved(ctx, ticketsdb.CloseResolvedParams{Now: now, Cutoff: now.Add(-after)})
+		rows, err := q.CloseResolved(ctx, now)
 		if err != nil {
 			return fmt.Errorf("close resolved: %w", err)
 		}

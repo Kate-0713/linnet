@@ -1,0 +1,466 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package api
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kate-0713/linnet/internal/departments"
+	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/validate"
+)
+
+type departmentsHandlers struct {
+	svc  *departments.Service
+	rbac *rbac.Store
+	log  *slog.Logger
+}
+
+type departmentJSON struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Slug          string    `json:"slug"`
+	TicketPrefix  string    `json:"ticket_prefix"`
+	AutoCloseDays int       `json:"auto_close_days"`
+	Archived      bool      `json:"archived"`
+	CreatedAt     time.Time `json:"created_at"`
+	// MyPermissions, on single-department responses, tells the UI what the
+	// caller may do there.
+	MyPermissions []string `json:"my_permissions,omitempty"`
+}
+
+func toDepartmentJSON(d departments.Department) departmentJSON {
+	return departmentJSON{
+		ID: d.ID.String(), Name: d.Name, Slug: d.Slug, TicketPrefix: d.TicketPrefix,
+		AutoCloseDays: d.AutoCloseDays, Archived: d.Archived, CreatedAt: d.CreatedAt.UTC(),
+	}
+}
+
+func (h *departmentsHandlers) writeError(w http.ResponseWriter, err error, op string) {
+	var fe validate.FieldErrors
+	switch {
+	case errors.As(err, &fe):
+		writeValidation(w, fe)
+	case errors.Is(err, departments.ErrNotFound), errors.Is(err, departments.ErrNotMember):
+		writeProblem(w, http.StatusNotFound, "")
+	case errors.Is(err, departments.ErrForbidden):
+		writeProblem(w, http.StatusForbidden, "only a system admin can change the name, slug or ticket prefix")
+	case errors.Is(err, departments.ErrPrefixLocked), errors.Is(err, departments.ErrSelf), errors.Is(err, departments.ErrAlreadyMember):
+		writeProblem(w, http.StatusConflict, trimPrefix(err.Error(), "departments: "))
+	default:
+		h.log.Error(op, "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+	}
+}
+
+func trimPrefix(s, p string) string {
+	if len(s) > len(p) && s[:len(p)] == p {
+		return s[len(p):]
+	}
+	return s
+}
+
+func pathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.PathValue(name))
+	if err != nil {
+		writeProblem(w, http.StatusNotFound, "")
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+// GET /api/v1/departments[?archived=true]
+//
+// The departments the caller can open. ?archived=true (system admins only)
+// lists every department, archived ones included.
+func (h *departmentsHandlers) list(w http.ResponseWriter, r *http.Request) {
+	sess, ok := requireSession(w, r)
+	if !ok {
+		return
+	}
+	if r.URL.Query().Get("archived") == "true" {
+		perms, err := h.rbac.GlobalPermissionsFor(r.Context(), sess.UserID)
+		if err != nil || !perms.Has(rbac.SystemAdmin) {
+			writeProblem(w, http.StatusForbidden, "only system admins can list archived departments")
+			return
+		}
+		ds, err := h.svc.ListAll(r.Context(), true)
+		if err != nil {
+			h.writeError(w, err, "list departments")
+			return
+		}
+		out := make([]departmentJSON, len(ds))
+		for i, d := range ds {
+			out[i] = toDepartmentJSON(d)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": out})
+		return
+	}
+	ds, err := h.rbac.DepartmentsFor(r.Context(), sess.UserID)
+	if err != nil {
+		h.log.Error("list departments", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+		return
+	}
+	type briefJSON struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		Slug         string `json:"slug"`
+		TicketPrefix string `json:"ticket_prefix"`
+	}
+	out := make([]briefJSON, len(ds))
+	for i, d := range ds {
+		out[i] = briefJSON{ID: d.ID.String(), Name: d.Name, Slug: d.Slug, TicketPrefix: d.TicketPrefix}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// POST /api/v1/departments  {name, slug, ticket_prefix}   (system admins)
+func (h *departmentsHandlers) create(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name         string `json:"name"`
+		Slug         string `json:"slug"`
+		TicketPrefix string `json:"ticket_prefix"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	d, err := h.svc.Create(r.Context(), actorFrom(r), departments.Input{Name: in.Name, Slug: in.Slug, TicketPrefix: in.TicketPrefix})
+	if err != nil {
+		h.writeError(w, err, "create department")
+		return
+	}
+	w.Header().Set("Location", "/api/v1/departments/"+d.ID.String())
+	writeJSON(w, http.StatusCreated, toDepartmentJSON(d))
+}
+
+func (h *departmentsHandlers) respondDepartment(w http.ResponseWriter, r *http.Request, d departments.Department) {
+	out := toDepartmentJSON(d)
+	if sc, ok := ScopeFrom(r.Context()); ok {
+		for _, p := range sc.Perms.List() {
+			out.MyPermissions = append(out.MyPermissions, string(p))
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// GET /api/v1/departments/{dept}   (any member)
+func (h *departmentsHandlers) get(w http.ResponseWriter, r *http.Request) {
+	d, err := h.svc.Get(r.Context(), caller(r).DepartmentID)
+	if err != nil {
+		h.writeError(w, err, "get department")
+		return
+	}
+	h.respondDepartment(w, r, d)
+}
+
+// PATCH /api/v1/departments/{dept}  {name?, slug?, ticket_prefix?, auto_close_days?}
+//
+// Department admins may change auto_close_days; the rest needs a system admin.
+func (h *departmentsHandlers) update(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name          *string `json:"name"`
+		Slug          *string `json:"slug"`
+		TicketPrefix  *string `json:"ticket_prefix"`
+		AutoCloseDays *int    `json:"auto_close_days"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	c := caller(r)
+	d, err := h.svc.Update(r.Context(), actorFrom(r), c.Perms.Has(rbac.SystemAdmin), c.DepartmentID, departments.Patch{
+		Name: in.Name, Slug: in.Slug, TicketPrefix: in.TicketPrefix, AutoCloseDays: in.AutoCloseDays,
+	})
+	if err != nil {
+		h.writeError(w, err, "update department")
+		return
+	}
+	h.respondDepartment(w, r, d)
+}
+
+// POST /api/v1/departments/{dept}/archive and /restore   (system admins)
+func (h *departmentsHandlers) setArchived(archived bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathUUID(w, r, DeptPathValue)
+		if !ok {
+			return
+		}
+		if err := h.svc.SetArchived(r.Context(), actorFrom(r), id, archived); err != nil {
+			h.writeError(w, err, "archive department")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+type memberJSON struct {
+	UserID      string    `json:"user_id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"display_name"`
+	Active      bool      `json:"active"`
+	RoleID      string    `json:"role_id"`
+	RoleName    string    `json:"role_name"`
+	Source      string    `json:"source"`
+	AddedAt     time.Time `json:"added_at"`
+}
+
+func toMemberJSON(m departments.Member) memberJSON {
+	return memberJSON{
+		UserID: m.UserID.String(), Username: m.Username, DisplayName: m.DisplayName, Active: m.Active,
+		RoleID: m.RoleID.String(), RoleName: m.RoleName, Source: m.Source, AddedAt: m.AddedAt.UTC(),
+	}
+}
+
+// GET /api/v1/departments/{dept}/members
+func (h *departmentsHandlers) members(w http.ResponseWriter, r *http.Request) {
+	ms, err := h.svc.Members(r.Context(), caller(r).DepartmentID)
+	if err != nil {
+		h.writeError(w, err, "list members")
+		return
+	}
+	out := make([]memberJSON, len(ms))
+	for i, m := range ms {
+		out[i] = toMemberJSON(m)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// POST /api/v1/departments/{dept}/members  {username, role_id}
+func (h *departmentsHandlers) addMember(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string    `json:"username"`
+		RoleID   uuid.UUID `json:"role_id"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	m, err := h.svc.AddMember(r.Context(), actorFrom(r), caller(r).DepartmentID, in.Username, in.RoleID)
+	if err != nil {
+		h.writeError(w, err, "add member")
+		return
+	}
+	writeJSON(w, http.StatusCreated, toMemberJSON(m))
+}
+
+// PUT /api/v1/departments/{dept}/members/{user}  {role_id}
+func (h *departmentsHandlers) setMemberRole(w http.ResponseWriter, r *http.Request) {
+	user, ok := pathUUID(w, r, "user")
+	if !ok {
+		return
+	}
+	var in struct {
+		RoleID uuid.UUID `json:"role_id"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	m, err := h.svc.SetMemberRole(r.Context(), actorFrom(r), caller(r).DepartmentID, user, in.RoleID)
+	if err != nil {
+		h.writeError(w, err, "change member role")
+		return
+	}
+	writeJSON(w, http.StatusOK, toMemberJSON(m))
+}
+
+// DELETE /api/v1/departments/{dept}/members/{user}
+func (h *departmentsHandlers) removeMember(w http.ResponseWriter, r *http.Request) {
+	user, ok := pathUUID(w, r, "user")
+	if !ok {
+		return
+	}
+	if err := h.svc.RemoveMember(r.Context(), actorFrom(r), caller(r).DepartmentID, user); err != nil {
+		h.writeError(w, err, "remove member")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type categoryJSON struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Archived bool   `json:"archived"`
+}
+
+// GET /api/v1/departments/{dept}/categories[?archived=true]   (any member;
+// archived ones for department admins)
+func (h *departmentsHandlers) categories(w http.ResponseWriter, r *http.Request) {
+	c := caller(r)
+	withArchived := r.URL.Query().Get("archived") == "true" && c.Perms.Has(rbac.DeptAdmin)
+	cs, err := h.svc.Categories(r.Context(), c.DepartmentID, withArchived)
+	if err != nil {
+		h.writeError(w, err, "list categories")
+		return
+	}
+	out := make([]categoryJSON, len(cs))
+	for i, x := range cs {
+		out[i] = categoryJSON{ID: x.ID.String(), Name: x.Name, Archived: x.Archived}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// POST /api/v1/departments/{dept}/categories  {name}
+func (h *departmentsHandlers) createCategory(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	x, err := h.svc.CreateCategory(r.Context(), actorFrom(r), caller(r).DepartmentID, in.Name)
+	if err != nil {
+		h.writeError(w, err, "create category")
+		return
+	}
+	writeJSON(w, http.StatusCreated, categoryJSON{ID: x.ID.String(), Name: x.Name, Archived: x.Archived})
+}
+
+// PATCH /api/v1/departments/{dept}/categories/{id}  {name?, archived?}
+func (h *departmentsHandlers) updateCategory(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Name     *string `json:"name"`
+		Archived *bool   `json:"archived"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	x, err := h.svc.UpdateCategory(r.Context(), actorFrom(r), caller(r).DepartmentID, id, in.Name, in.Archived)
+	if err != nil {
+		h.writeError(w, err, "update category")
+		return
+	}
+	writeJSON(w, http.StatusOK, categoryJSON{ID: x.ID.String(), Name: x.Name, Archived: x.Archived})
+}
+
+type mappingJSON struct {
+	ID           string `json:"id"`
+	ProviderID   string `json:"provider_id"`
+	ProviderName string `json:"provider_name"`
+	GroupName    string `json:"group_name"`
+	RoleID       string `json:"role_id"`
+	RoleName     string `json:"role_name"`
+	Precedence   int    `json:"precedence"`
+}
+
+func toMappingJSON(m departments.GroupMapping) mappingJSON {
+	return mappingJSON{
+		ID: m.ID.String(), ProviderID: m.ProviderID.String(), ProviderName: m.ProviderName, GroupName: m.GroupName,
+		RoleID: m.RoleID.String(), RoleName: m.RoleName, Precedence: m.Precedence,
+	}
+}
+
+// GET /api/v1/departments/{dept}/group-mappings
+func (h *departmentsHandlers) mappings(w http.ResponseWriter, r *http.Request) {
+	ms, err := h.svc.GroupMappings(r.Context(), caller(r).DepartmentID)
+	if err != nil {
+		h.writeError(w, err, "list group mappings")
+		return
+	}
+	out := make([]mappingJSON, len(ms))
+	for i, m := range ms {
+		out[i] = toMappingJSON(m)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// POST /api/v1/departments/{dept}/group-mappings  {provider_id, group_name, role_id, precedence}
+func (h *departmentsHandlers) createMapping(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProviderID uuid.UUID `json:"provider_id"`
+		GroupName  string    `json:"group_name"`
+		RoleID     uuid.UUID `json:"role_id"`
+		Precedence int       `json:"precedence"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	m, err := h.svc.CreateGroupMapping(r.Context(), actorFrom(r), caller(r).DepartmentID, departments.MappingInput{
+		ProviderID: in.ProviderID, GroupName: in.GroupName, RoleID: in.RoleID, Precedence: in.Precedence,
+	})
+	if err != nil {
+		h.writeError(w, err, "create group mapping")
+		return
+	}
+	writeJSON(w, http.StatusCreated, toMappingJSON(m))
+}
+
+// PUT /api/v1/departments/{dept}/group-mappings/{id}  {group_name, role_id, precedence}
+func (h *departmentsHandlers) updateMapping(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		GroupName  string    `json:"group_name"`
+		RoleID     uuid.UUID `json:"role_id"`
+		Precedence int       `json:"precedence"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	m, err := h.svc.UpdateGroupMapping(r.Context(), actorFrom(r), caller(r).DepartmentID, id, in.GroupName, in.RoleID, in.Precedence)
+	if err != nil {
+		h.writeError(w, err, "update group mapping")
+		return
+	}
+	writeJSON(w, http.StatusOK, toMappingJSON(m))
+}
+
+// DELETE /api/v1/departments/{dept}/group-mappings/{id}
+func (h *departmentsHandlers) deleteMapping(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteGroupMapping(r.Context(), actorFrom(r), caller(r).DepartmentID, id); err != nil {
+		h.writeError(w, err, "delete group mapping")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// GET /api/v1/roles   (any signed-in user)
+//
+// Role names and permissions, so department admins can choose roles.
+func (h *departmentsHandlers) roles(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireSession(w, r); !ok {
+		return
+	}
+	rs, err := h.rbac.ListRoles(r.Context())
+	if err != nil {
+		h.log.Error("list roles", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+		return
+	}
+	type roleJSON struct {
+		ID          string   `json:"id"`
+		Key         string   `json:"key,omitempty"`
+		Name        string   `json:"name"`
+		Scope       string   `json:"scope"`
+		Permissions []string `json:"permissions"`
+		BuiltIn     bool     `json:"built_in"`
+		Locked      bool     `json:"locked"`
+		RequireMFA  bool     `json:"require_mfa"`
+	}
+	out := make([]roleJSON, len(rs))
+	for i, x := range rs {
+		perms := make([]string, len(x.Permissions))
+		for j, p := range x.Permissions {
+			perms[j] = string(p)
+		}
+		out[i] = roleJSON{
+			ID: x.ID.String(), Key: x.Key, Name: x.Name, Scope: string(x.Scope), Permissions: perms,
+			BuiltIn: x.BuiltIn, Locked: x.Locked, RequireMFA: x.RequireMFA,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}

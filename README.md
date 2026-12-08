@@ -51,4 +51,6 @@ each test its own database. To use an existing server instead, set
 
 ## Licence
 
-[AGPL-3.0](LICENSE).
+[AGPL-3.0-or-later](LICENSE). Every file carries an SPDX header or is
+listed in [`REUSE.toml`](REUSE.toml), following the [REUSE](https://reuse.software)
+specification.

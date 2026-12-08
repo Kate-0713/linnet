@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package api
 
 import (
@@ -9,6 +12,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
@@ -63,13 +68,15 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	}
 	clock := &testClock{t: time.Now().Truncate(time.Second)}
 	now := clock.Now
-	svc, err := auth.NewService(pool, auth.NewHasher(auth.Argon2Params{MemoryKiB: 64, Time: 1, Threads: 1}, 4),
-		[]byte("0123456789abcdef0123456789abcdef"), auth.Config{Now: now})
+	hasher := auth.NewHasher(auth.Argon2Params{MemoryKiB: 64, Time: 1, Threads: 1}, 4)
+	svc, err := auth.NewService(pool, hasher, []byte("0123456789abcdef0123456789abcdef"), auth.Config{Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
+	base, _ := url.Parse("https://help.example.org")
+	acc := accounts.NewService(pool, hasher, base, accounts.Config{Now: now})
 
-	h := NewHandler(Deps{DB: pool, Auth: svc, SecureCookies: tls, Log: log})
+	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, SecureCookies: tls, Log: log})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()
@@ -139,6 +146,14 @@ func (h *harness) relaxAdminMFA() {
 	if _, err := h.pool.Exec(h.t.Context(), `UPDATE roles SET require_mfa = false WHERE key = 'system.admin'`); err != nil {
 		h.t.Fatal(err)
 	}
+}
+
+// newClient returns a second, independent browser for the same server.
+func (h *harness) newClient() *harness {
+	jar, _ := cookiejar.New(nil)
+	c := *h.srv.Client()
+	c.Jar = jar
+	return &harness{t: h.t, clock: h.clock, srv: h.srv, client: &c, svc: h.svc, rbac: h.rbac, pool: h.pool}
 }
 
 func (h *harness) withCSRF() map[string]string { return map[string]string{CSRFHeader: h.csrf} }

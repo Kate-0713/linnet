@@ -61,3 +61,15 @@ SELECT built_in FROM roles WHERE id = @id;
 -- Allowed on every role, including locked built-ins: it is a security
 -- policy, not part of the role's permissions.
 UPDATE roles SET require_mfa = @require_mfa WHERE id = @id;
+
+-- name: GetGlobalPermissionInputs :one
+SELECT u.active,
+       COALESCE((
+           SELECT array_agg(DISTINCT p ORDER BY p)
+           FROM user_global_roles g
+           JOIN roles r ON r.id = g.role_id
+           CROSS JOIN LATERAL unnest(r.permissions) AS p
+           WHERE g.user_id = u.id
+       ), '{}')::text[] AS global_permissions
+FROM users u
+WHERE u.id = @user_id;

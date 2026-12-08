@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Command linnet runs the Linnet helpdesk server.
 //
 //	linnet [serve]   run migrations, then serve HTTP (default)
@@ -16,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/api"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/config"
@@ -65,7 +69,8 @@ func run(args []string, log *slog.Logger) error {
 	if err := database.Migrate(ctx, pool, log); err != nil {
 		return err
 	}
-	if err := rbac.NewStore(pool).EnsureBuiltinRoles(ctx); err != nil {
+	rbacStore := rbac.NewStore(pool)
+	if err := rbacStore.EnsureBuiltinRoles(ctx); err != nil {
 		return err
 	}
 	if cmd == "migrate" {
@@ -73,7 +78,9 @@ func run(args []string, log *slog.Logger) error {
 	}
 
 	// Four concurrent hashes at 19 MiB each bounds login memory to ~76 MiB.
-	authSvc, err := auth.NewService(pool, auth.NewHasher(auth.DefaultArgon2, 4), cfg.SecretKey, auth.Config{
+	hasher := auth.NewHasher(auth.DefaultArgon2, 4)
+	accSvc := accounts.NewService(pool, hasher, cfg.BaseURL, accounts.Config{})
+	authSvc, err := auth.NewService(pool, hasher, cfg.SecretKey, auth.Config{
 		Issuer: "Linnet (" + cfg.BaseURL.Host + ")",
 	})
 	if err != nil {
@@ -89,11 +96,13 @@ func run(args []string, log *slog.Logger) error {
 			"setup_url", cfg.BaseURL.String()+"/setup", "setup_token", authSvc.SetupToken())
 	}
 
-	go purgeSessions(ctx, authSvc, log)
+	go purgeExpired(ctx, authSvc, accSvc, log)
 
 	srv := api.NewServer(cfg.ListenAddr, api.NewHandler(api.Deps{
 		DB:            pool,
 		Auth:          authSvc,
+		RBAC:          rbacStore,
+		Accounts:      accSvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)
@@ -118,9 +127,9 @@ func run(args []string, log *slog.Logger) error {
 	return srv.Shutdown(shutdownCtx)
 }
 
-// purgeSessions deletes expired and idle sessions hourly. Every replica may
-// run it; the delete is idempotent.
-func purgeSessions(ctx context.Context, svc *auth.Service, log *slog.Logger) {
+// purgeExpired deletes expired sessions, MFA challenges and account links
+// hourly. Every replica may run it; the deletes are idempotent.
+func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service, log *slog.Logger) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -135,6 +144,9 @@ func purgeSessions(ctx context.Context, svc *auth.Service, log *slog.Logger) {
 			}
 			if n > 0 {
 				log.Info("purged sessions", "count", n)
+			}
+			if _, err := acc.PurgeLinks(ctx); err != nil {
+				log.Warn("purge account links", "err", err)
 			}
 		}
 	}

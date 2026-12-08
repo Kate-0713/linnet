@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package secretbox encrypts small secrets at rest (TOTP seeds, identity
 // provider secrets) with AES-256-GCM under a key derived from
 // LINNET_SECRET_KEY.

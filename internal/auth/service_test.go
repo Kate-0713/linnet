@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package auth
 
 import (
@@ -472,6 +475,13 @@ func TestSetup(t *testing.T) {
 		}
 		if !slices.Equal(perms.List(), rbac.All()) {
 			t.Errorf("perms = %v", perms.List())
+		}
+	})
+
+	t.Run("setup is audited", func(t *testing.T) {
+		var actor string
+		if err := e.pool.QueryRow(ctx, `SELECT actor_username FROM audit_log WHERE action = 'system.setup_completed'`).Scan(&actor); err != nil || actor != "kate" {
+			t.Errorf("audit actor = %q (%v)", actor, err)
 		}
 	})
 

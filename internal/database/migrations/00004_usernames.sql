@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Kate O'Grady
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+
 -- Usernames: every account signs in with a username, whatever its source.
 --
 -- users.username is unique across all accounts (case-insensitive), so a

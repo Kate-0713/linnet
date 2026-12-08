@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package api
 
 import (
@@ -22,6 +25,11 @@ type fakeResolver struct {
 }
 
 func (f *fakeResolver) PermissionsFor(context.Context, uuid.UUID, uuid.UUID) (rbac.Set, error) {
+	f.calls++
+	return f.perms, f.err
+}
+
+func (f *fakeResolver) GlobalPermissionsFor(context.Context, uuid.UUID) (rbac.Set, error) {
 	f.calls++
 	return f.perms, f.err
 }
@@ -115,5 +123,38 @@ func TestAuthzDepartmentRejectsBadPermissionAtRegistration(t *testing.T) {
 func TestScopeFromEmptyContext(t *testing.T) {
 	if _, ok := ScopeFrom(context.Background()); ok {
 		t.Error("ScopeFrom on empty context reported a scope")
+	}
+}
+
+func TestAuthzGlobal(t *testing.T) {
+	user := uuid.Must(uuid.NewV7())
+	tests := []struct {
+		name   string
+		authed bool
+		perms  rbac.Set
+		resErr error
+		want   int
+	}{
+		{"unauthenticated", false, rbac.NewSet(rbac.SystemAdmin), nil, http.StatusUnauthorized},
+		{"deleted user", true, rbac.Set{}, rbac.ErrNotFound, http.StatusUnauthorized},
+		{"resolver failure fails closed", true, rbac.NewSet(rbac.SystemAdmin), errors.New("db down"), http.StatusInternalServerError},
+		{"no global roles", true, rbac.Set{}, nil, http.StatusForbidden},
+		{"auditor is not an admin", true, rbac.NewSet(rbac.TicketRead, rbac.TicketReadInternal), nil, http.StatusForbidden},
+		{"system admin", true, rbac.NewSet(rbac.SystemAdmin), nil, http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &Authz{
+				Resolver: &fakeResolver{perms: tt.perms, err: tt.resErr},
+				User:     func(*http.Request) (uuid.UUID, bool) { return user, tt.authed },
+				Log:      slog.New(slog.DiscardHandler),
+			}
+			rec := httptest.NewRecorder()
+			a.Global(rbac.SystemAdmin, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+				ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/users", nil))
+			if rec.Code != tt.want {
+				t.Errorf("status = %d, want %d", rec.Code, tt.want)
+			}
+		})
 	}
 }

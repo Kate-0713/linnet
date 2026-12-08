@@ -10,6 +10,30 @@ import (
 	"github.com/google/uuid"
 )
 
+type AccountToken struct {
+	ID        uuid.UUID
+	TokenHash []byte
+	UserID    uuid.UUID
+	Kind      string
+	CreatedBy uuid.NullUUID
+	ExpiresAt time.Time
+	UsedAt    *time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type AuditLog struct {
+	ID            uuid.UUID
+	ActorID       uuid.NullUUID
+	ActorUsername string
+	Action        string
+	TargetType    string
+	TargetID      uuid.NullUUID
+	Details       []byte
+	Ip            string
+	CreatedAt     time.Time
+}
+
 type AuthProvider struct {
 	ID        uuid.UUID
 	Kind      string

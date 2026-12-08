@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package api
 
 import (
@@ -15,10 +18,11 @@ import (
 // every department-scoped route, e.g. /api/v1/departments/{dept}/tickets.
 const DeptPathValue = "dept"
 
-// PermissionResolver resolves a user's permissions in a department.
-// *rbac.Store implements it.
+// PermissionResolver resolves a user's permissions in a department and
+// instance-wide. *rbac.Store implements it.
 type PermissionResolver interface {
 	PermissionsFor(ctx context.Context, userID, departmentID uuid.UUID) (rbac.Set, error)
+	GlobalPermissionsFor(ctx context.Context, userID uuid.UUID) (rbac.Set, error)
 }
 
 // UserFunc returns the authenticated user for a request. The session and
@@ -96,5 +100,36 @@ func (a *Authz) Department(perm rbac.Permission, next http.Handler) http.Handler
 		}
 		ctx := context.WithValue(r.Context(), scopeKey{}, Scope{UserID: userID, DepartmentID: deptID, Perms: perms})
 		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// Global wraps an instance-wide handler (user management, departments,
+// auth providers) and requires perm from the caller's global roles.
+// Unlike Department it answers 403, since these routes don't name a
+// resource whose existence could leak.
+func (a *Authz) Global(perm rbac.Permission, next http.Handler) http.Handler {
+	if !perm.Known() {
+		panic("api: Global needs a known permission, got " + string(perm))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := a.User(r)
+		if !ok {
+			writeProblem(w, http.StatusUnauthorized, "")
+			return
+		}
+		perms, err := a.Resolver.GlobalPermissionsFor(r.Context(), userID)
+		switch {
+		case errors.Is(err, rbac.ErrNotFound):
+			writeProblem(w, http.StatusUnauthorized, "")
+			return
+		case err != nil:
+			a.Log.Error("resolve global permissions", "err", err, "user_id", userID)
+			writeProblem(w, http.StatusInternalServerError, "")
+			return
+		case !perms.Has(perm):
+			writeProblem(w, http.StatusForbidden, "")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }

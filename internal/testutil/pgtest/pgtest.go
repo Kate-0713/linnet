@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package pgtest gives integration tests a fresh, empty Postgres database.
 //
 // By default one Postgres container per test binary is started with

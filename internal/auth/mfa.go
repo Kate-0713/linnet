@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package auth
 
 import (
@@ -9,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
 
+	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth/authdb"
 )
 
@@ -135,6 +139,12 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string
 		if err := q.EnableTOTP(ctx, authdb.EnableTOTPParams{ID: userID, Now: s.cfg.Now(), Step: step}); err != nil {
 			return fmt.Errorf("enable TOTP: %w", err)
 		}
+		if err := audit.Record(ctx, tx, audit.Entry{
+			Actor:  audit.Actor{UserID: userID, Username: st.Username},
+			Action: "user.mfa_enabled", TargetType: "user", TargetID: userID,
+		}); err != nil {
+			return err
+		}
 		codes, err = s.replaceRecoveryCodes(ctx, q, userID)
 		return err
 	})
@@ -144,21 +154,27 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string
 // DisableTOTP turns MFA off after a valid TOTP or recovery code, unless a
 // role the user holds requires it.
 func (s *Service) DisableTOTP(ctx context.Context, userID uuid.UUID, code string) error {
-	return s.withVerifiedMFA(ctx, userID, code, func(q *authdb.Queries, st authdb.LockMFAStateRow) error {
+	return s.withVerifiedMFA(ctx, userID, code, func(tx pgx.Tx, q *authdb.Queries, st authdb.LockMFAStateRow) error {
 		if st.MfaRequired {
 			return ErrMFARequired
 		}
 		if err := q.ClearTOTP(ctx, userID); err != nil {
 			return fmt.Errorf("clear TOTP: %w", err)
 		}
-		return q.DeleteRecoveryCodes(ctx, userID)
+		if err := q.DeleteRecoveryCodes(ctx, userID); err != nil {
+			return fmt.Errorf("delete recovery codes: %w", err)
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor:  audit.Actor{UserID: userID, Username: st.Username},
+			Action: "user.mfa_disabled", TargetType: "user", TargetID: userID,
+		})
 	})
 }
 
 // RegenerateRecoveryCodes replaces all recovery codes after a valid code.
 func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID uuid.UUID, code string) ([]string, error) {
 	var codes []string
-	err := s.withVerifiedMFA(ctx, userID, code, func(q *authdb.Queries, _ authdb.LockMFAStateRow) error {
+	err := s.withVerifiedMFA(ctx, userID, code, func(_ pgx.Tx, q *authdb.Queries, _ authdb.LockMFAStateRow) error {
 		var err error
 		codes, err = s.replaceRecoveryCodes(ctx, q, userID)
 		return err
@@ -168,7 +184,7 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID uuid.UUID,
 
 // withVerifiedMFA checks a TOTP or recovery code for a signed-in user, then
 // runs fn in the same transaction.
-func (s *Service) withVerifiedMFA(ctx context.Context, userID uuid.UUID, code string, fn func(*authdb.Queries, authdb.LockMFAStateRow) error) error {
+func (s *Service) withVerifiedMFA(ctx context.Context, userID uuid.UUID, code string, fn func(pgx.Tx, *authdb.Queries, authdb.LockMFAStateRow) error) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		st, err := q.LockMFAState(ctx, userID)
@@ -185,7 +201,7 @@ func (s *Service) withVerifiedMFA(ctx context.Context, userID uuid.UUID, code st
 		if !ok {
 			return ErrInvalidCode
 		}
-		return fn(q, st)
+		return fn(tx, q, st)
 	})
 }
 

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package auth
 
 import (
@@ -11,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 
+	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/rbac"
 )
 
@@ -123,6 +127,14 @@ func TestTOTPEnrolment(t *testing.T) {
 		var n int
 		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL`, kate).Scan(&n); err != nil || n != recoveryCodeCount {
 			t.Errorf("stored codes = %d (%v)", n, err)
+		}
+	})
+
+	t.Run("enabling is audited", func(t *testing.T) {
+		var n int
+		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'user.mfa_enabled' AND target_id = $1 AND actor_id = $1`, kate).Scan(&n)
+		if n != 1 {
+			t.Errorf("%d user.mfa_enabled entries", n)
 		}
 	})
 
@@ -338,13 +350,13 @@ func TestMFAEnrolmentRequired(t *testing.T) {
 	if !required() {
 		t.Error("system admin without MFA is not restricted")
 	}
-	if err := store.SetRequireMFA(ctx, adminRole, false); err != nil {
+	if err := store.SetRequireMFA(ctx, audit.Actor{}, adminRole, false); err != nil {
 		t.Fatal(err)
 	}
 	if required() {
 		t.Error("still restricted after the role stopped requiring MFA")
 	}
-	if err := store.SetRequireMFA(ctx, adminRole, true); err != nil {
+	if err := store.SetRequireMFA(ctx, audit.Actor{}, adminRole, true); err != nil {
 		t.Fatal(err)
 	}
 	// Department roles count too.

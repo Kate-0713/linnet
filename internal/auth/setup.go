@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package auth
 
 import (
@@ -13,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth/authdb"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -163,6 +167,13 @@ func (s *Service) Setup(ctx context.Context, in SetupInput, meta Meta) (Session,
 			ID: uuid.Must(uuid.NewV7()), Name: in.Department.Name, Slug: in.Department.Slug, TicketPrefix: in.Department.TicketPrefix,
 		}); err != nil {
 			return fmt.Errorf("create department: %w", err)
+		}
+		if err := audit.Record(ctx, tx, audit.Entry{
+			Actor:  audit.Actor{UserID: userID, Username: in.Username, IP: meta.IP},
+			Action: "system.setup_completed", TargetType: "user", TargetID: userID,
+			Details: map[string]any{"department": in.Department.Slug},
+		}); err != nil {
+			return err
 		}
 		sess, err = s.createSession(ctx, q, userID, meta)
 		return err

@@ -24,6 +24,31 @@ func (q *Queries) DeleteCustomRole(ctx context.Context, id uuid.UUID) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const getGlobalPermissionInputs = `-- name: GetGlobalPermissionInputs :one
+SELECT u.active,
+       COALESCE((
+           SELECT array_agg(DISTINCT p ORDER BY p)
+           FROM user_global_roles g
+           JOIN roles r ON r.id = g.role_id
+           CROSS JOIN LATERAL unnest(r.permissions) AS p
+           WHERE g.user_id = u.id
+       ), '{}')::text[] AS global_permissions
+FROM users u
+WHERE u.id = $1
+`
+
+type GetGlobalPermissionInputsRow struct {
+	Active            bool
+	GlobalPermissions []string
+}
+
+func (q *Queries) GetGlobalPermissionInputs(ctx context.Context, userID uuid.UUID) (GetGlobalPermissionInputsRow, error) {
+	row := q.db.QueryRow(ctx, getGlobalPermissionInputs, userID)
+	var i GetGlobalPermissionInputsRow
+	err := row.Scan(&i.Active, &i.GlobalPermissions)
+	return i, err
+}
+
 const getPermissionInputs = `-- name: GetPermissionInputs :one
 SELECT
     u.active                                AS user_active,

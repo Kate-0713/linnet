@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package rbac defines Linnet's permissions and roles and resolves what a
 // user may do in a department.
 //

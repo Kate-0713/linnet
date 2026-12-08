@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package rbac
 
 import (
@@ -11,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/rbac/rbacdb"
 )
 
@@ -77,6 +81,22 @@ func (s *Store) PermissionsFor(ctx context.Context, userID, departmentID uuid.UU
 		return Permission(p).Scope() != ScopeDepartment
 	})
 	return NewSet(dept...).Union(global), nil
+}
+
+// GlobalPermissionsFor resolves a user's instance-wide permissions from
+// their global roles. An inactive user gets nothing.
+func (s *Store) GlobalPermissionsFor(ctx context.Context, userID uuid.UUID) (Set, error) {
+	row, err := s.q.GetGlobalPermissionInputs(ctx, userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Set{}, ErrNotFound
+	}
+	if err != nil {
+		return Set{}, fmt.Errorf("resolve global permissions: %w", err)
+	}
+	if !row.Active {
+		return Set{}, nil
+	}
+	return NewSet(row.GlobalPermissions...), nil
 }
 
 // EnsureBuiltinRoles creates missing built-in roles and merges definition
@@ -162,7 +182,7 @@ func mergeBuiltin(current, baseline, def []string) []string {
 
 // UpdateRole renames a role and replaces its permissions. Built-in roles
 // can be edited except locked ones; the scope never changes.
-func (s *Store) UpdateRole(ctx context.Context, id uuid.UUID, name string, perms []Permission) error {
+func (s *Store) UpdateRole(ctx context.Context, actor audit.Actor, id uuid.UUID, name string, perms []Permission) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("rbac: role name is required")
@@ -182,30 +202,50 @@ func (s *Store) UpdateRole(ctx context.Context, id uuid.UUID, name string, perms
 		if err := Validate(Scope(role.Scope), perms); err != nil {
 			return err
 		}
-		err = q.UpdateRole(ctx, rbacdb.UpdateRoleParams{ID: id, Name: name, Permissions: sortedStrings(perms)})
+		sorted := sortedStrings(perms)
+		err = q.UpdateRole(ctx, rbacdb.UpdateRoleParams{ID: id, Name: name, Permissions: sorted})
 		if isUnique(err, "roles_name_key") {
 			return ErrRoleNameTaken
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor: actor, Action: "role.updated", TargetType: "role", TargetID: id,
+			Details: map[string]any{"name": name, "permissions": sorted},
+		})
 	})
 }
 
 // SetRequireMFA sets whether holders of a role must use MFA. It works on
 // every role, locked built-ins included.
-func (s *Store) SetRequireMFA(ctx context.Context, id uuid.UUID, require bool) error {
-	n, err := s.q.SetRoleRequireMFA(ctx, rbacdb.SetRoleRequireMFAParams{ID: id, RequireMfa: require})
-	if err != nil {
-		return fmt.Errorf("set require_mfa: %w", err)
-	}
-	if n == 0 {
-		return ErrRoleNotFound
-	}
-	return nil
+func (s *Store) SetRequireMFA(ctx context.Context, actor audit.Actor, id uuid.UUID, require bool) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		n, err := s.q.WithTx(tx).SetRoleRequireMFA(ctx, rbacdb.SetRoleRequireMFAParams{ID: id, RequireMfa: require})
+		if err != nil {
+			return fmt.Errorf("set require_mfa: %w", err)
+		}
+		if n == 0 {
+			return ErrRoleNotFound
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor: actor, Action: "role.require_mfa_changed", TargetType: "role", TargetID: id,
+			Details: map[string]any{"require_mfa": require},
+		})
+	})
 }
 
 // DeleteRole deletes a custom role that nobody holds.
-func (s *Store) DeleteRole(ctx context.Context, id uuid.UUID) error {
-	n, err := s.q.DeleteCustomRole(ctx, id)
+func (s *Store) DeleteRole(ctx context.Context, actor audit.Actor, id uuid.UUID) error {
+	var n int64
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		n, err = s.q.WithTx(tx).DeleteCustomRole(ctx, id)
+		if err != nil || n == 0 {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{Actor: actor, Action: "role.deleted", TargetType: "role", TargetID: id})
+	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 		return ErrRoleInUse

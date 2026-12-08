@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package config loads Linnet's bootstrap configuration.
 //
 // Only what is needed before the database is reachable lives here: the

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package rbac_test
 
 import (
@@ -11,12 +14,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/testutil/pgtest"
 )
 
 func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+
+var testActor = audit.Actor{Username: "tester"}
 
 func migrated(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -291,7 +297,7 @@ func TestUpdateRole(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := store.UpdateRole(ctx, tt.id, tt.newName, tt.perms)
+			err := store.UpdateRole(ctx, testActor, tt.id, tt.newName, tt.perms)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -342,7 +348,7 @@ func TestDeleteRole(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := store.DeleteRole(ctx, tt.id); !errors.Is(err, tt.wantErr) {
+			if err := store.DeleteRole(ctx, testActor, tt.id); !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
 		})
@@ -375,7 +381,7 @@ func TestRequireMFA(t *testing.T) {
 	})
 
 	t.Run("settable on the locked system admin role", func(t *testing.T) {
-		if err := store.SetRequireMFA(ctx, roleID(t, pool, rbac.RoleSystemAdmin), false); err != nil {
+		if err := store.SetRequireMFA(ctx, testActor, roleID(t, pool, rbac.RoleSystemAdmin), false); err != nil {
 			t.Fatal(err)
 		}
 		if requireMFA(rbac.RoleSystemAdmin) {
@@ -384,7 +390,7 @@ func TestRequireMFA(t *testing.T) {
 	})
 
 	t.Run("admin's setting survives restart", func(t *testing.T) {
-		if err := store.SetRequireMFA(ctx, roleID(t, pool, rbac.RoleTechnician), true); err != nil {
+		if err := store.SetRequireMFA(ctx, testActor, roleID(t, pool, rbac.RoleTechnician), true); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.EnsureBuiltinRoles(ctx); err != nil {
@@ -396,8 +402,52 @@ func TestRequireMFA(t *testing.T) {
 	})
 
 	t.Run("unknown role", func(t *testing.T) {
-		if err := store.SetRequireMFA(ctx, newID(), true); !errors.Is(err, rbac.ErrRoleNotFound) {
+		if err := store.SetRequireMFA(ctx, testActor, newID(), true); !errors.Is(err, rbac.ErrRoleNotFound) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+// Permission changes are audited; refused changes leave no entry.
+func TestRoleChangesAreAudited(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+	if err := store.EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	actions := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT action || ':' || actor_username FROM audit_log ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var a string
+			_ = rows.Scan(&a)
+			out = append(out, a)
+		}
+		return out
+	}
+	custom := newID()
+	exec(t, pool, `INSERT INTO roles (id, name, scope) VALUES ($1, 'Custom', 'department')`, custom)
+
+	_ = store.UpdateRole(ctx, testActor, roleID(t, pool, rbac.RoleSystemAdmin), "x", nil) // locked: refused
+	_ = store.UpdateRole(ctx, testActor, custom, "Custom", []rbac.Permission{"ticket.nope"})
+	if err := store.UpdateRole(ctx, testActor, custom, "Custom", []rbac.Permission{rbac.TicketRead}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetRequireMFA(ctx, testActor, custom, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteRole(ctx, testActor, custom); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"role.updated:tester", "role.require_mfa_changed:tester", "role.deleted:tester"}
+	if got := actions(); !slices.Equal(got, want) {
+		t.Errorf("audit = %v, want %v", got, want)
+	}
 }

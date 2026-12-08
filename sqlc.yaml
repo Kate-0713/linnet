@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Kate O'Grady
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 version: "2"
 
 # One generated package per domain, all reading the same migrations as the
@@ -44,5 +47,23 @@ sql:
       go:
         package: authdb
         out: internal/auth/authdb
+        sql_package: pgx/v5
+        overrides: *overrides
+  - engine: postgresql
+    schema: internal/database/migrations
+    queries: internal/audit/queries.sql
+    gen:
+      go:
+        package: auditdb
+        out: internal/audit/auditdb
+        sql_package: pgx/v5
+        overrides: *overrides
+  - engine: postgresql
+    schema: internal/database/migrations
+    queries: internal/accounts/queries.sql
+    gen:
+      go:
+        package: accountsdb
+        out: internal/accounts/accountsdb
         sql_package: pgx/v5
         overrides: *overrides

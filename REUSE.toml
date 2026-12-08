@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Kate O'Grady
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Licensing for files that can't carry a header or are regenerated.
+# Every other file carries an SPDX header; `reuse lint` in CI checks both.
+version = 1
+
+[[annotations]]
+# sqlc output: rewritten by `make generate`, so headers would be lost.
+path = ["internal/*/*db/*.go"]
+SPDX-FileCopyrightText = "2026 Kate O'Grady"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+# sqlc copies comments above the first query into the generated code, so
+# query files can't carry an inline header either.
+path = ["internal/*/queries.sql"]
+SPDX-FileCopyrightText = "2026 Kate O'Grady"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+path = ["go.mod", "go.sum", "README.md"]
+SPDX-FileCopyrightText = "2026 Kate O'Grady"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package api wires Linnet's HTTP surface: health probes now, and the
 // /api/v1 REST API and embedded SPA as they land.
 package api
@@ -8,7 +11,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/auth"
+	"github.com/kate-0713/linnet/internal/rbac"
 )
 
 // Pinger reports whether a dependency (Postgres) is reachable.
@@ -18,8 +25,10 @@ type Pinger interface {
 
 // Deps are the dependencies the HTTP layer needs.
 type Deps struct {
-	DB   Pinger
-	Auth *auth.Service
+	DB       Pinger
+	Auth     *auth.Service
+	RBAC     *rbac.Store
+	Accounts *accounts.Service
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
 	SecureCookies bool
 	Log           *slog.Logger
@@ -33,6 +42,9 @@ type Deps struct {
 func NewHandler(d Deps) http.Handler {
 	sessions := &Sessions{Auth: d.Auth, Secure: d.SecureCookies, Log: d.Log}
 	ah := &authHandlers{auth: d.Auth, sessions: sessions, log: d.Log}
+	uh := &usersHandlers{acc: d.Accounts, log: d.Log}
+	authz := &Authz{Resolver: d.RBAC, User: UserFromSession, Log: d.Log}
+	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
@@ -48,6 +60,28 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/mfa/totp/confirm", ah.confirmTOTP)
 	mux.HandleFunc("POST /api/v1/auth/mfa/totp/disable", ah.disableTOTP)
 	mux.HandleFunc("POST /api/v1/auth/mfa/recovery-codes", ah.regenerateRecoveryCodes)
+	mux.HandleFunc("POST /api/v1/auth/links/inspect", uh.inspectLink)
+	mux.HandleFunc("POST /api/v1/auth/links/redeem", uh.redeemLink)
+
+	// User management: system admins only.
+	mux.Handle("GET /api/v1/users", admin(uh.list))
+	mux.Handle("POST /api/v1/users", admin(uh.invite))
+	mux.Handle("GET /api/v1/users/{id}", admin(uh.get))
+	mux.Handle("POST /api/v1/users/{id}/invite", admin(uh.linkAction(func(s *accounts.Service, r *http.Request, id uuid.UUID) (accounts.Link, error) {
+		return s.ReissueInvite(r.Context(), actorFrom(r), id)
+	}, "reissue invite")))
+	mux.Handle("POST /api/v1/users/{id}/password-reset", admin(uh.linkAction(func(s *accounts.Service, r *http.Request, id uuid.UUID) (accounts.Link, error) {
+		return s.IssuePasswordReset(r.Context(), actorFrom(r), id)
+	}, "issue password reset")))
+	mux.Handle("POST /api/v1/users/{id}/mfa-reset", admin(uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
+		return s.ResetMFA(r.Context(), actorFrom(r), id)
+	}, "reset MFA")))
+	mux.Handle("POST /api/v1/users/{id}/deactivate", admin(uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
+		return s.Deactivate(r.Context(), actorFrom(r), id)
+	}, "deactivate user")))
+	mux.Handle("POST /api/v1/users/{id}/activate", admin(uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
+		return s.Activate(r.Context(), actorFrom(r), id)
+	}, "activate user")))
 
 	cop := http.NewCrossOriginProtection()
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

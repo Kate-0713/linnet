@@ -64,6 +64,7 @@ type Service struct {
 	q     *ticketsdb.Queries
 	perms PermissionResolver
 	now   func() time.Time
+	tz    func(context.Context) (*time.Location, error)
 }
 
 // NewService returns a Service. now may be nil for the real clock.
@@ -296,9 +297,16 @@ type Filter struct {
 	CategoryName string
 	NoCategory   bool
 
-	Due  string // DueOverdue, DueWeek, DueNone, DueAny or ""
+	Due   string     // DueOverdue, DueWeek, DueNone, DueAny or ""
+	DueOn *DateRange // due:<date>
+	// Created and Updated filter by day, in the instance timezone.
+	Created *DateRange
+	Updated *DateRange
+
 	Text string // full-text search
-	Sort string // SortNewest (default), SortOldest, SortUpdated, SortPriority
+	// Sort is SortNewest (the default without text), SortOldest,
+	// SortUpdated, SortPriority or SortRelevance (the default with text).
+	Sort string
 
 	Cursor string // from the previous page
 	Limit  int

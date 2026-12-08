@@ -17,6 +17,7 @@ import (
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
 
@@ -33,6 +34,7 @@ type Deps struct {
 	Accounts    *accounts.Service
 	Tickets     *tickets.Service
 	Departments *departments.Service
+	Settings    *settings.Service
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
 	SecureCookies bool
 	Log           *slog.Logger
@@ -92,6 +94,10 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
 	mux.Handle("PUT /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.updateMapping))
 	mux.Handle("DELETE /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.deleteMapping))
+	sh := &settingsHandlers{svc: d.Settings, log: d.Log}
+	mux.HandleFunc("GET /api/v1/settings", sh.get)
+	mux.Handle("PATCH /api/v1/settings", admin(sh.update))
+
 	rh := &rolesHandlers{rbac: d.RBAC, log: d.Log}
 	mux.HandleFunc("GET /api/v1/roles", rh.list)
 	mux.Handle("POST /api/v1/roles", admin(rh.create))

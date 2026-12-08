@@ -91,6 +91,13 @@ type Identity struct {
 	LockedUntil    *time.Time
 }
 
+type InstanceSetting struct {
+	ID        bool
+	Timezone  string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 type Membership struct {
 	UserID       uuid.UUID
 	DepartmentID uuid.UUID

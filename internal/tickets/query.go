@@ -22,7 +22,13 @@ import (
 //	requester:me | <username>
 //	category:<name> | none          quote names with spaces: category:"Office 365"
 //	due:overdue | week | none | any  overdue = past due and not done; week = due in the next 7 days
-//	sort:newest | oldest | updated | priority
+//	created:<date>  updated:<date>  due:<date>
+//	                                <date> is 2026-12-01, today, yesterday or tomorrow, optionally
+//	                                with >, >=, < or <=; a range 2026-12-01..2026-12-07; or a
+//	                                window: 7d or 2w = the last N days (for due: the next N days).
+//	                                Days follow the instance timezone.
+//	sort:newest | oldest | updated | priority | relevance
+//	                                relevance is the default when there's search text
 //	anything else                   full-text search over title, description and
 //	                                (visible) messages, with "quoted phrases",
 //	                                OR and -exclusions; IT-42 or 42 finds the ticket
@@ -32,11 +38,14 @@ import (
 
 // Sort orders.
 const (
-	SortNewest   = "newest"
-	SortOldest   = "oldest"
-	SortUpdated  = "updated"
-	SortPriority = "priority"
+	SortNewest    = "newest"
+	SortOldest    = "oldest"
+	SortUpdated   = "updated"
+	SortPriority  = "priority"
+	SortRelevance = "relevance"
 )
+
+const dateHelp = "2026-12-01, >2026-12-01, 2026-12-01..2026-12-07, today, yesterday, tomorrow or 7d"
 
 // Due filters.
 const (
@@ -83,7 +92,7 @@ func queryErr(format string, args ...any) error {
 
 var queryKeys = map[string]bool{
 	"status": true, "is": true, "priority": true, "assignee": true, "requester": true,
-	"category": true, "due": true, "sort": true,
+	"category": true, "due": true, "sort": true, "created": true, "updated": true,
 }
 
 type token struct {
@@ -199,16 +208,30 @@ func (f *Filter) apply(key, val string, me uuid.UUID) error {
 	case "due":
 		switch d := strings.ToLower(val); d {
 		case DueOverdue, DueWeek, DueNone, DueAny:
-			f.Due = d
+			f.Due, f.DueOn = d, nil
 		default:
-			return queryErr("due: must be overdue, week, none or any")
+			r, ok := parseDateRange(val, true)
+			if !ok {
+				return queryErr("due: must be overdue, week, none, any or a date (%s)", dateHelp)
+			}
+			f.Due, f.DueOn = "", &r
+		}
+	case "created", "updated":
+		r, ok := parseDateRange(val, false)
+		if !ok {
+			return queryErr("%s: must be a date (%s)", key, dateHelp)
+		}
+		if key == "created" {
+			f.Created = &r
+		} else {
+			f.Updated = &r
 		}
 	case "sort":
 		switch s := strings.ToLower(val); s {
-		case SortNewest, SortOldest, SortUpdated, SortPriority:
+		case SortNewest, SortOldest, SortUpdated, SortPriority, SortRelevance:
 			f.Sort = s
 		default:
-			return queryErr("sort: must be newest, oldest, updated or priority")
+			return queryErr("sort: must be newest, oldest, updated, priority or relevance")
 		}
 	}
 	return nil

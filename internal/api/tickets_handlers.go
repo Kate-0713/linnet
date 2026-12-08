@@ -179,7 +179,7 @@ func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
 //	?view=<id>        start from a saved view's query (q adds to it)
 //	?status=a,b  ?assignee=<id>|me|none  ?requester=<id>|me  ?category=<id>
 //	                  individual filters, combined with q
-//	?sort=newest|oldest|updated|priority  ?cursor=  ?limit=
+//	?sort=newest|oldest|updated|priority|relevance  ?cursor=  ?limit=
 func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 	c := caller(r)
 	qs := r.URL.Query()

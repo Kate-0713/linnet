@@ -74,3 +74,41 @@ func TestSearchAndViewsOverHTTP(t *testing.T) {
 	resp, _ = tech.do("DELETE", dept+"/views/"+view, nil, tech.withCSRF())
 	expect(t, resp, 204)
 }
+
+func TestSettingsAndDateSearchOverHTTP(t *testing.T) {
+	t.Parallel()
+	admin := newHarness(t, false, nil)
+	admin.relaxAdminMFA()
+	resp, _ := admin.do("POST", "/api/v1/setup", setupBody(admin.svc.SetupToken()), nil)
+	expect(t, resp, 201)
+	tech := admin.member("tech", "technician")
+
+	resp, body := tech.do("GET", "/api/v1/settings", nil, nil)
+	expect(t, resp, 200)
+	if body["timezone"] != "UTC" {
+		t.Errorf("default timezone = %v", body["timezone"])
+	}
+	resp, _ = tech.do("PATCH", "/api/v1/settings", map[string]string{"timezone": "Europe/London"}, tech.withCSRF())
+	expect(t, resp, 403)
+	resp, _ = admin.do("PATCH", "/api/v1/settings", map[string]string{"timezone": "Narnia/Lamppost"}, admin.withCSRF())
+	expect(t, resp, 422)
+	resp, body = admin.do("PATCH", "/api/v1/settings", map[string]string{"timezone": "Europe/London"}, admin.withCSRF())
+	expect(t, resp, 200)
+	if body["timezone"] != "Europe/London" {
+		t.Errorf("timezone = %v", body["timezone"])
+	}
+
+	_, depts := admin.do("GET", "/api/v1/departments", nil, nil)
+	tickets := "/api/v1/departments/" + depts["items"].([]any)[0].(map[string]any)["id"].(string) + "/tickets"
+	resp, _ = tech.do("POST", tickets, map[string]string{"title": "Made just now"}, tech.withCSRF())
+	expect(t, resp, 201)
+	for q, want := range map[string]int{"created:today": 1, "created:yesterday": 0, "created:7d made": 1, "updated:<2000-01-01": 0} {
+		resp, body := tech.do("GET", tickets+"?q="+url.QueryEscape(q), nil, nil)
+		expect(t, resp, 200)
+		if n := len(body["items"].([]any)); n != want {
+			t.Errorf("%s: %d results, want %d", q, n, want)
+		}
+	}
+	resp, _ = tech.do("GET", tickets+"?sort=relevance", nil, nil)
+	expect(t, resp, 422)
+}

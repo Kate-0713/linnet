@@ -32,13 +32,19 @@ import (
 //     filtering are added unconditionally, before any user filter.
 func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, string, error) {
 	limit := min(max(f.Limit, 1), MaxPageSize)
+	text := strings.TrimSpace(f.Text)
 	sort := f.Sort
-	if sort == "" {
+	switch {
+	case sort == "" && text != "":
+		sort = SortRelevance
+	case sort == "":
 		sort = SortNewest
+	case sort == SortRelevance && text == "":
+		return nil, "", validate.FieldErrors{"sort": "relevance needs search text"}
 	}
 	order, ok := sortOrders[sort]
 	if !ok {
-		return nil, "", validate.FieldErrors{"sort": "must be newest, oldest, updated or priority"}
+		return nil, "", validate.FieldErrors{"sort": "must be newest, oldest, updated, priority or relevance"}
 	}
 
 	b := &sqlBuilder{}
@@ -92,6 +98,26 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 	}
 
 	now := s.now()
+	loc, err := s.location(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	dateRange := func(col string, r *DateRange) {
+		if r == nil {
+			return
+		}
+		from, to := r.bounds(now, loc)
+		if from != nil {
+			b.where(col + " >= " + b.arg(*from))
+		}
+		if to != nil {
+			b.where(col + " < " + b.arg(*to))
+		}
+	}
+	dateRange("td.created_at", f.Created)
+	dateRange("td.updated_at", f.Updated)
+	dateRange("td.due_at", f.DueOn)
+
 	switch f.Due {
 	case "", DueAny:
 		if f.Due == DueAny {
@@ -107,21 +133,26 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 		return nil, "", validate.FieldErrors{"due": "must be overdue, week, none or any"}
 	}
 
-	if text := strings.TrimSpace(f.Text); text != "" {
-		b.where(s.textMatch(b, c, text))
+	// rank is the relevance of the ticket's own text (title and
+	// description); tickets matched only through a message rank 0.
+	rank := "0::real"
+	if text != "" {
+		tsq := "websearch_to_tsquery('english', " + b.arg(text) + ")"
+		b.where(s.textMatch(b, c, text, tsq))
+		rank = "ts_rank(t.search_vector, " + tsq + ")"
 	}
 
 	if f.Cursor != "" {
-		cond, err := order.after(b, f.Cursor, sort)
+		cond, err := order.after(b, f.Cursor, sort, rank)
 		if err != nil {
 			return nil, "", err
 		}
 		b.where(cond)
 	}
 
-	sql := "SELECT " + ticketDetailColumns + " FROM ticket_details td JOIN tickets t ON t.id = td.id" +
+	sql := "SELECT " + ticketDetailColumns + ", " + rank + " FROM ticket_details td JOIN tickets t ON t.id = td.id" +
 		" WHERE " + strings.Join(b.conds, " AND ") +
-		" ORDER BY " + order.by +
+		" ORDER BY " + strings.ReplaceAll(order.by, "{rank}", rank) +
 		" LIMIT " + b.arg(limit+1)
 
 	rows, err := s.db.Query(ctx, sql, b.args...)
@@ -129,18 +160,25 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 		return nil, "", fmt.Errorf("search tickets: %w", err)
 	}
 	defer rows.Close()
-	var out []Ticket
+	var (
+		out   []Ticket
+		ranks []float32
+	)
 	for rows.Next() {
-		var r ticketsdb.TicketDetail
+		var (
+			r ticketsdb.TicketDetail
+			k float32
+		)
 		if err := rows.Scan(
 			&r.ID, &r.DepartmentID, &r.Number, &r.Title, &r.DescriptionMd, &r.RequesterID, &r.AssigneeID,
 			&r.Status, &r.Impact, &r.Urgency, &r.Priority, &r.PriorityOverridden, &r.DueAt, &r.ResolvedAt,
 			&r.ClosedAt, &r.CreatedAt, &r.UpdatedAt, &r.TicketPrefix, &r.RequesterUsername,
-			&r.RequesterDisplayName, &r.AssigneeUsername, &r.AssigneeDisplayName, &r.CategoryID, &r.CategoryName,
+			&r.RequesterDisplayName, &r.AssigneeUsername, &r.AssigneeDisplayName, &r.CategoryID, &r.CategoryName, &k,
 		); err != nil {
 			return nil, "", fmt.Errorf("scan ticket: %w", err)
 		}
 		out = append(out, toTicket(r))
+		ranks = append(ranks, k)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", fmt.Errorf("search tickets: %w", err)
@@ -149,7 +187,7 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 	next := ""
 	if len(out) > limit {
 		out = out[:limit]
-		next = encodeCursor(sort, out[limit-1])
+		next = encodeCursor(sort, out[limit-1], ranks[limit-1])
 	}
 	return out, next, nil
 }
@@ -169,8 +207,7 @@ var ticketNumberRe = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9]{0,9}-)?([0-9]{1
 //     internal note never matches for a requester;
 //   - typo-tolerant title matching (pg_trgm word similarity) for a single word;
 //   - a ticket number, as IT-42 or 42.
-func (s *Service) textMatch(b *sqlBuilder, c Caller, text string) string {
-	q := "websearch_to_tsquery('english', " + b.arg(text) + ")"
+func (s *Service) textMatch(b *sqlBuilder, c Caller, text, q string) string {
 	conds := []string{
 		"t.search_vector @@ " + q,
 		"EXISTS (SELECT 1 FROM messages m WHERE m.ticket_id = td.id AND m.department_id = td.department_id" +
@@ -205,9 +242,10 @@ func (b *sqlBuilder) where(cond string) { b.conds = append(b.conds, cond) }
 
 // Keyset pagination: the cursor carries the last row's sort key and ID, so
 // pages stay stable while tickets are added or updated.
+// by may contain {rank}, replaced with the relevance expression.
 type sortOrder struct {
 	by    string
-	after func(b *sqlBuilder, cursor, sort string) (string, error)
+	after func(b *sqlBuilder, cursor, sort, rank string) (string, error)
 }
 
 type cursor struct {
@@ -215,15 +253,18 @@ type cursor struct {
 	ID       uuid.UUID `json:"id"`
 	Updated  time.Time `json:"u,omitzero"`
 	Priority int16     `json:"p,omitempty"`
+	Rank     float32   `json:"r,omitempty"`
 }
 
-func encodeCursor(sort string, t Ticket) string {
+func encodeCursor(sort string, t Ticket, rank float32) string {
 	c := cursor{Sort: sort, ID: t.ID}
 	switch sort {
 	case SortUpdated:
 		c.Updated = t.UpdatedAt
 	case SortPriority:
 		c.Priority = priorityNum[t.Priority]
+	case SortRelevance:
+		c.Rank = rank
 	}
 	raw, _ := json.Marshal(c)
 	return base64.RawURLEncoding.EncodeToString(raw)
@@ -245,32 +286,57 @@ func decodeCursor(s, sort string) (cursor, error) {
 var sortOrders = map[string]sortOrder{
 	SortNewest: {
 		by: "td.id DESC",
-		after: func(b *sqlBuilder, s, sort string) (string, error) {
+		after: func(b *sqlBuilder, s, sort, _ string) (string, error) {
 			c, err := decodeCursor(s, sort)
 			return "td.id < " + b.arg(c.ID), err
 		},
 	},
 	SortOldest: {
 		by: "td.id ASC",
-		after: func(b *sqlBuilder, s, sort string) (string, error) {
+		after: func(b *sqlBuilder, s, sort, _ string) (string, error) {
 			c, err := decodeCursor(s, sort)
 			return "td.id > " + b.arg(c.ID), err
 		},
 	},
 	SortUpdated: {
 		by: "td.updated_at DESC, td.id DESC",
-		after: func(b *sqlBuilder, s, sort string) (string, error) {
+		after: func(b *sqlBuilder, s, sort, _ string) (string, error) {
 			c, err := decodeCursor(s, sort)
 			return "(td.updated_at, td.id) < (" + b.arg(c.Updated) + ", " + b.arg(c.ID) + ")", err
+		},
+	},
+	SortRelevance: {
+		// Best match first; the rank is recomputed identically on each page,
+		// so (rank, id) is a stable keyset while the text doesn't change.
+		by: "{rank} DESC, td.id DESC",
+		after: func(b *sqlBuilder, s, sort, rank string) (string, error) {
+			c, err := decodeCursor(s, sort)
+			r := b.arg(c.Rank) + "::real"
+			return "(" + rank + " < " + r + " OR (" + rank + " = " + r + " AND td.id < " + b.arg(c.ID) + "))", err
 		},
 	},
 	SortPriority: {
 		// Most urgent first; newest first within a priority.
 		by: "td.priority ASC, td.id DESC",
-		after: func(b *sqlBuilder, s, sort string) (string, error) {
+		after: func(b *sqlBuilder, s, sort, _ string) (string, error) {
 			c, err := decodeCursor(s, sort)
 			p := b.arg(c.Priority)
 			return "(td.priority > " + p + " OR (td.priority = " + p + " AND td.id < " + b.arg(c.ID) + "))", err
 		},
 	},
+}
+
+// SetTimezone sets where the instance timezone comes from (settings in
+// production). Without it, days are UTC.
+func (s *Service) SetTimezone(f func(context.Context) (*time.Location, error)) { s.tz = f }
+
+func (s *Service) location(ctx context.Context) (*time.Location, error) {
+	if s.tz == nil {
+		return time.UTC, nil
+	}
+	loc, err := s.tz(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("instance timezone: %w", err)
+	}
+	return loc, nil
 }

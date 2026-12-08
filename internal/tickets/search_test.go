@@ -259,3 +259,146 @@ func TestSearchInjection(t *testing.T) {
 		t.Fatalf("tickets table damaged: %v", got)
 	}
 }
+
+func TestDateFiltersAndTimezone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	tech := w.as(w.tech, w.it)
+	// Fix "now" at 00:30 BST on Thu 2 July 2026 (23:30 UTC on 1 July).
+	w.clock.t = time.Date(2026, 7, 1, 23, 30, 0, 0, time.UTC)
+	at := func(title string, created time.Time) int64 {
+		t.Helper()
+		tk := w.create(tech, title)
+		w.exec(`UPDATE tickets SET created_at = $1 WHERE id = $2`, created, tk.ID)
+		return tk.Number
+	}
+	justNow := at("just now", time.Date(2026, 7, 1, 23, 20, 0, 0, time.UTC))        // 00:20 BST, 2 July
+	lateLast := at("late on the 1st", time.Date(2026, 7, 1, 22, 0, 0, 0, time.UTC)) // 23:00 BST, 1 July
+	old := at("June", time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC))
+
+	find := func(q string) []int64 {
+		t.Helper()
+		f, err := tickets.ParseQuery(q, w.tech)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Limit = 50
+		ts, _, err := w.svc.List(ctx, tech, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []int64{}
+		for _, tk := range ts {
+			out = append(out, tk.Number)
+		}
+		slices.Sort(out)
+		return out
+	}
+	sorted := func(n ...int64) []int64 { slices.Sort(n); return n }
+
+	// Without a timezone setting, days are UTC: it's still 1 July.
+	if got := find("created:today"); !slices.Equal(got, sorted(justNow, lateLast)) {
+		t.Errorf("UTC today = %v", got)
+	}
+	london, _ := time.LoadLocation("Europe/London")
+	w.svc.SetTimezone(func(context.Context) (*time.Location, error) { return london, nil })
+
+	tests := map[string][]int64{
+		"created:today":                  {justNow},
+		"created:yesterday":              {lateLast},
+		"created:2026-07-01":             {lateLast},
+		"created:<2026-07-01":            {old},
+		"created:2026-06-01..2026-06-30": {old},
+		"created:7d":                     sorted(justNow, lateLast),
+		"created:>=2026-06-10":           sorted(justNow, lateLast, old),
+		"created:2026-07-02 just":        {justNow},
+	}
+	for q, want := range tests {
+		t.Run(q, func(t *testing.T) {
+			if got := find(q); !slices.Equal(got, sorted(want...)) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+
+	t.Run("due dates", func(t *testing.T) {
+		due := time.Date(2026, 7, 2, 16, 0, 0, 0, london) // 4pm today, London
+		if _, err := w.svc.Update(ctx, tech, old, tickets.Patch{DueAt: tickets.Field[time.Time]{Set: true, Value: &due}}); err != nil {
+			t.Fatal(err)
+		}
+		for q, want := range map[string][]int64{"due:today": {old}, "due:tomorrow": {}, "due:7d": {old}, "due:<=today": {old}} {
+			if got := find(q); !slices.Equal(got, want) {
+				t.Errorf("%s = %v, want %v", q, got, want)
+			}
+		}
+	})
+}
+
+func TestRelevance(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	tech := w.as(w.tech, w.it)
+	mk := func(title, desc string) int64 {
+		tk, err := w.svc.Create(ctx, tech, tickets.CreateInput{Title: title, Description: desc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tk.Number
+	}
+	inBody := mk("Laptop issue", "The VPN client crashes on start")
+	inTitle := mk("VPN down", "")
+	both := mk("VPN slow", "VPN throughput halves after an hour on VPN")
+	inMessage := mk("Remote access", "")
+	if _, _, err := w.svc.AddMessage(ctx, tech, inMessage, tickets.MessageInput{Body: "Could be the VPN"}); err != nil {
+		t.Fatal(err)
+	}
+	mk("Unrelated", "printer")
+
+	page := func(f tickets.Filter) ([]int64, string) {
+		t.Helper()
+		ts, next, err := w.svc.List(ctx, tech, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []int64{}
+		for _, tk := range ts {
+			out = append(out, tk.Number)
+		}
+		return out, next
+	}
+
+	// Text with no sort given orders by relevance: title + body beats title
+	// beats body; a message-only match comes last.
+	got, _ := page(tickets.Filter{Text: "vpn", Limit: 10})
+	want := []int64{both, inTitle, inBody, inMessage}
+	if !slices.Equal(got, want) {
+		t.Errorf("relevance order = %v, want %v", got, want)
+	}
+
+	// Paging one at a time gives the same order.
+	var paged []int64
+	cursor := ""
+	for range 10 {
+		p, next := page(tickets.Filter{Text: "vpn", Sort: tickets.SortRelevance, Limit: 1, Cursor: cursor})
+		paged = append(paged, p...)
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if !slices.Equal(paged, want) {
+		t.Errorf("paged = %v, want %v", paged, want)
+	}
+
+	// An explicit sort still wins over relevance.
+	if got, _ := page(tickets.Filter{Text: "vpn", Sort: tickets.SortOldest, Limit: 10}); !slices.Equal(got, []int64{inBody, inTitle, both, inMessage}) {
+		t.Errorf("sort:oldest with text = %v", got)
+	}
+	_, _, err := w.svc.List(ctx, tech, tickets.Filter{Sort: tickets.SortRelevance})
+	var fe validate.FieldErrors
+	if !errors.As(err, &fe) || fe["sort"] == "" {
+		t.Errorf("relevance without text: %v", err)
+	}
+}

@@ -19,6 +19,10 @@ import (
 	"syscall"
 	"time"
 
+	// Embedded IANA zone data, so the instance timezone works in minimal
+	// container images with no /usr/share/zoneinfo.
+	_ "time/tzdata"
+
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/api"
 	"github.com/kate-0713/linnet/internal/auth"
@@ -26,6 +30,7 @@ import (
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
 
@@ -98,7 +103,9 @@ func run(args []string, log *slog.Logger) error {
 			"setup_url", cfg.BaseURL.String()+"/setup", "setup_token", authSvc.SetupToken())
 	}
 
+	settingsSvc := settings.NewService(pool)
 	ticketSvc := tickets.NewService(pool, rbacStore, nil)
+	ticketSvc.SetTimezone(settingsSvc.Location)
 	go purgeExpired(ctx, authSvc, accSvc, log)
 	go autoClose(ctx, ticketSvc, log)
 
@@ -109,6 +116,7 @@ func run(args []string, log *slog.Logger) error {
 		Accounts:      accSvc,
 		Tickets:       ticketSvc,
 		Departments:   departments.NewService(pool, nil),
+		Settings:      settingsSvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)

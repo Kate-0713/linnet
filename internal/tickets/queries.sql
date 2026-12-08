@@ -20,24 +20,14 @@ WHERE department_id = @department_id AND number = @number
   AND (sqlc.narg(only_requester)::uuid IS NULL OR requester_id = sqlc.narg(only_requester)::uuid);
 
 -- name: LockTicket :one
-SELECT * FROM tickets
+-- Explicit columns: search_vector is for the database, not the service.
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
+       impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
+       created_at, updated_at, category_id
+FROM tickets
 WHERE department_id = @department_id AND number = @number
   AND (sqlc.narg(only_requester)::uuid IS NULL OR requester_id = sqlc.narg(only_requester)::uuid)
 FOR UPDATE;
-
--- name: ListTickets :many
--- Newest first, cursor by ID (UUIDv7).
-SELECT * FROM ticket_details
-WHERE department_id = @department_id
-  AND (sqlc.narg(only_requester)::uuid IS NULL OR requester_id = sqlc.narg(only_requester)::uuid)
-  AND (cardinality(@statuses::text[]) = 0 OR status = ANY(@statuses::text[]))
-  AND (sqlc.narg(assignee)::uuid IS NULL OR assignee_id = sqlc.narg(assignee)::uuid)
-  AND (NOT @unassigned::boolean OR assignee_id IS NULL)
-  AND (sqlc.narg(requester)::uuid IS NULL OR requester_id = sqlc.narg(requester)::uuid)
-  AND (sqlc.narg(category)::uuid IS NULL OR category_id = sqlc.narg(category)::uuid)
-  AND (sqlc.narg(before)::uuid IS NULL OR id < sqlc.narg(before)::uuid)
-ORDER BY id DESC
-LIMIT @max_rows;
 
 -- name: UpdateTicket :exec
 UPDATE tickets
@@ -90,3 +80,23 @@ SELECT id, name, archived_at FROM categories WHERE id = @id AND department_id = 
 
 -- name: GetPerson :one
 SELECT id, username, display_name FROM users WHERE id = @id;
+
+-- name: ListViews :many
+-- Shared views first, then the caller's own.
+SELECT id, owner_id, name, query, created_at, updated_at FROM saved_views
+WHERE department_id = @department_id AND (owner_id IS NULL OR owner_id = @user_id)
+ORDER BY owner_id NULLS FIRST, lower(name);
+
+-- name: GetView :one
+SELECT id, owner_id, name, query FROM saved_views
+WHERE id = @id AND department_id = @department_id AND (owner_id IS NULL OR owner_id = @user_id);
+
+-- name: InsertView :exec
+INSERT INTO saved_views (id, department_id, owner_id, name, query)
+VALUES (@id, @department_id, @owner_id, @name, @query);
+
+-- name: UpdateView :exec
+UPDATE saved_views SET name = @name, query = @query WHERE id = @id AND department_id = @department_id;
+
+-- name: DeleteView :exec
+DELETE FROM saved_views WHERE id = @id AND department_id = @department_id;

@@ -110,6 +110,7 @@ type Message struct {
 	Visibility   string
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	SearchVector interface{}
 }
 
 type MfaChallenge struct {
@@ -145,6 +146,16 @@ type Role struct {
 	RequireMfa      bool
 }
 
+type SavedView struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	OwnerID      uuid.NullUUID
+	Name         string
+	Query        string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type Session struct {
 	ID         uuid.UUID
 	TokenHash  []byte
@@ -177,6 +188,7 @@ type Ticket struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	CategoryID         uuid.NullUUID
+	SearchVector       interface{}
 }
 
 type TicketCounter struct {

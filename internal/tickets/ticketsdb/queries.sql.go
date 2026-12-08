@@ -49,6 +49,20 @@ func (q *Queries) CloseResolved(ctx context.Context, now time.Time) ([]CloseReso
 	return items, nil
 }
 
+const deleteView = `-- name: DeleteView :exec
+DELETE FROM saved_views WHERE id = $1 AND department_id = $2
+`
+
+type DeleteViewParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) DeleteView(ctx context.Context, arg DeleteViewParams) error {
+	_, err := q.db.Exec(ctx, deleteView, arg.ID, arg.DepartmentID)
+	return err
+}
+
 const getCategory = `-- name: GetCategory :one
 SELECT id, name, archived_at FROM categories WHERE id = $1 AND department_id = $2
 `
@@ -130,6 +144,36 @@ func (q *Queries) GetTicket(ctx context.Context, arg GetTicketParams) (TicketDet
 		&i.AssigneeDisplayName,
 		&i.CategoryID,
 		&i.CategoryName,
+	)
+	return i, err
+}
+
+const getView = `-- name: GetView :one
+SELECT id, owner_id, name, query FROM saved_views
+WHERE id = $1 AND department_id = $2 AND (owner_id IS NULL OR owner_id = $3)
+`
+
+type GetViewParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	UserID       uuid.NullUUID
+}
+
+type GetViewRow struct {
+	ID      uuid.UUID
+	OwnerID uuid.NullUUID
+	Name    string
+	Query   string
+}
+
+func (q *Queries) GetView(ctx context.Context, arg GetViewParams) (GetViewRow, error) {
+	row := q.db.QueryRow(ctx, getView, arg.ID, arg.DepartmentID, arg.UserID)
+	var i GetViewRow
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Name,
+		&i.Query,
 	)
 	return i, err
 }
@@ -230,6 +274,30 @@ func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) erro
 		arg.PriorityOverridden,
 		arg.DueAt,
 		arg.CategoryID,
+	)
+	return err
+}
+
+const insertView = `-- name: InsertView :exec
+INSERT INTO saved_views (id, department_id, owner_id, name, query)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertViewParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	OwnerID      uuid.NullUUID
+	Name         string
+	Query        string
+}
+
+func (q *Queries) InsertView(ctx context.Context, arg InsertViewParams) error {
+	_, err := q.db.Exec(ctx, insertView,
+		arg.ID,
+		arg.DepartmentID,
+		arg.OwnerID,
+		arg.Name,
+		arg.Query,
 	)
 	return err
 }
@@ -348,77 +416,43 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 	return items, nil
 }
 
-const listTickets = `-- name: ListTickets :many
-SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name, category_id, category_name FROM ticket_details
-WHERE department_id = $1
-  AND ($2::uuid IS NULL OR requester_id = $2::uuid)
-  AND (cardinality($3::text[]) = 0 OR status = ANY($3::text[]))
-  AND ($4::uuid IS NULL OR assignee_id = $4::uuid)
-  AND (NOT $5::boolean OR assignee_id IS NULL)
-  AND ($6::uuid IS NULL OR requester_id = $6::uuid)
-  AND ($7::uuid IS NULL OR category_id = $7::uuid)
-  AND ($8::uuid IS NULL OR id < $8::uuid)
-ORDER BY id DESC
-LIMIT $9
+const listViews = `-- name: ListViews :many
+SELECT id, owner_id, name, query, created_at, updated_at FROM saved_views
+WHERE department_id = $1 AND (owner_id IS NULL OR owner_id = $2)
+ORDER BY owner_id NULLS FIRST, lower(name)
 `
 
-type ListTicketsParams struct {
-	DepartmentID  uuid.UUID
-	OnlyRequester uuid.NullUUID
-	Statuses      []string
-	Assignee      uuid.NullUUID
-	Unassigned    bool
-	Requester     uuid.NullUUID
-	Category      uuid.NullUUID
-	Before        uuid.NullUUID
-	MaxRows       int32
+type ListViewsParams struct {
+	DepartmentID uuid.UUID
+	UserID       uuid.NullUUID
 }
 
-// Newest first, cursor by ID (UUIDv7).
-func (q *Queries) ListTickets(ctx context.Context, arg ListTicketsParams) ([]TicketDetail, error) {
-	rows, err := q.db.Query(ctx, listTickets,
-		arg.DepartmentID,
-		arg.OnlyRequester,
-		arg.Statuses,
-		arg.Assignee,
-		arg.Unassigned,
-		arg.Requester,
-		arg.Category,
-		arg.Before,
-		arg.MaxRows,
-	)
+type ListViewsRow struct {
+	ID        uuid.UUID
+	OwnerID   uuid.NullUUID
+	Name      string
+	Query     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// Shared views first, then the caller's own.
+func (q *Queries) ListViews(ctx context.Context, arg ListViewsParams) ([]ListViewsRow, error) {
+	rows, err := q.db.Query(ctx, listViews, arg.DepartmentID, arg.UserID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TicketDetail
+	var items []ListViewsRow
 	for rows.Next() {
-		var i TicketDetail
+		var i ListViewsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.DepartmentID,
-			&i.Number,
-			&i.Title,
-			&i.DescriptionMd,
-			&i.RequesterID,
-			&i.AssigneeID,
-			&i.Status,
-			&i.Impact,
-			&i.Urgency,
-			&i.Priority,
-			&i.PriorityOverridden,
-			&i.DueAt,
-			&i.ResolvedAt,
-			&i.ClosedAt,
+			&i.OwnerID,
+			&i.Name,
+			&i.Query,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.TicketPrefix,
-			&i.RequesterUsername,
-			&i.RequesterDisplayName,
-			&i.AssigneeUsername,
-			&i.AssigneeDisplayName,
-			&i.CategoryID,
-			&i.CategoryName,
 		); err != nil {
 			return nil, err
 		}
@@ -431,7 +465,10 @@ func (q *Queries) ListTickets(ctx context.Context, arg ListTicketsParams) ([]Tic
 }
 
 const lockTicket = `-- name: LockTicket :one
-SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, category_id FROM tickets
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
+       impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
+       created_at, updated_at, category_id
+FROM tickets
 WHERE department_id = $1 AND number = $2
   AND ($3::uuid IS NULL OR requester_id = $3::uuid)
 FOR UPDATE
@@ -443,9 +480,31 @@ type LockTicketParams struct {
 	OnlyRequester uuid.NullUUID
 }
 
-func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (Ticket, error) {
+type LockTicketRow struct {
+	ID                 uuid.UUID
+	DepartmentID       uuid.UUID
+	Number             int64
+	Title              string
+	DescriptionMd      string
+	RequesterID        uuid.UUID
+	AssigneeID         uuid.NullUUID
+	Status             string
+	Impact             int16
+	Urgency            int16
+	Priority           int16
+	PriorityOverridden bool
+	DueAt              *time.Time
+	ResolvedAt         *time.Time
+	ClosedAt           *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	CategoryID         uuid.NullUUID
+}
+
+// Explicit columns: search_vector is for the database, not the service.
+func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (LockTicketRow, error) {
 	row := q.db.QueryRow(ctx, lockTicket, arg.DepartmentID, arg.Number, arg.OnlyRequester)
-	var i Ticket
+	var i LockTicketRow
 	err := row.Scan(
 		&i.ID,
 		&i.DepartmentID,
@@ -524,6 +583,27 @@ func (q *Queries) UpdateTicket(ctx context.Context, arg UpdateTicketParams) erro
 		arg.ResolvedAt,
 		arg.ClosedAt,
 		arg.CategoryID,
+		arg.ID,
+		arg.DepartmentID,
+	)
+	return err
+}
+
+const updateView = `-- name: UpdateView :exec
+UPDATE saved_views SET name = $1, query = $2 WHERE id = $3 AND department_id = $4
+`
+
+type UpdateViewParams struct {
+	Name         string
+	Query        string
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) UpdateView(ctx context.Context, arg UpdateViewParams) error {
+	_, err := q.db.Exec(ctx, updateView,
+		arg.Name,
+		arg.Query,
 		arg.ID,
 		arg.DepartmentID,
 	)

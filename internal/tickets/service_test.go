@@ -313,11 +313,11 @@ func TestVisibility(t *testing.T) {
 	t.Run("pagination", func(t *testing.T) {
 		c := w.as(w.tech, w.it)
 		page1, next, err := w.svc.List(ctx, c, tickets.Filter{Limit: 1})
-		if err != nil || len(page1) != 1 || next == nil {
+		if err != nil || len(page1) != 1 || next == "" {
 			t.Fatalf("page1 = %v next=%v err=%v", page1, next, err)
 		}
-		page2, next2, err := w.svc.List(ctx, c, tickets.Filter{Limit: 1, Before: next})
-		if err != nil || len(page2) != 1 || next2 != nil || page2[0].Key != "IT-1" {
+		page2, next2, err := w.svc.List(ctx, c, tickets.Filter{Limit: 1, Cursor: next})
+		if err != nil || len(page2) != 1 || next2 != "" || page2[0].Key != "IT-1" {
 			t.Fatalf("page2 = %v next=%v err=%v", page2, next2, err)
 		}
 	})

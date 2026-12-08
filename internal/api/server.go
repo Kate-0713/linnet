@@ -108,6 +108,10 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.messages))
 	mux.Handle("POST /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.addMessage))
 	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/events", dept(rbac.TicketReadOwn, th.events))
+	mux.Handle("GET /api/v1/departments/{dept}/views", dept(rbac.TicketReadOwn, th.views))
+	mux.Handle("POST /api/v1/departments/{dept}/views", dept(rbac.TicketReadOwn, th.createView))
+	mux.Handle("PATCH /api/v1/departments/{dept}/views/{id}", dept(rbac.TicketReadOwn, th.updateView))
+	mux.Handle("DELETE /api/v1/departments/{dept}/views/{id}", dept(rbac.TicketReadOwn, th.deleteView))
 
 	// User management: system admins only.
 	mux.Handle("GET /api/v1/users", admin(uh.list))

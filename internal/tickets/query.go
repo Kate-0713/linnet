@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package tickets
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+
+	"github.com/google/uuid"
+
+	"github.com/kate-0713/linnet/internal/validate"
+)
+
+// Ticket query language, shared by ?q= and saved views:
+//
+//	status:open,waiting_requester   any of these statuses
+//	is:open                         not resolved or closed (is:done: the opposite)
+//	priority:critical,high          any of these priorities
+//	assignee:me | none | <username>
+//	requester:me | <username>
+//	category:<name> | none          quote names with spaces: category:"Office 365"
+//	due:overdue | week | none | any  overdue = past due and not done; week = due in the next 7 days
+//	sort:newest | oldest | updated | priority
+//	anything else                   full-text search over title, description and
+//	                                (visible) messages, with "quoted phrases",
+//	                                OR and -exclusions; IT-42 or 42 finds the ticket
+//
+// Words with an unknown key (error:404, 10:30) are searched as text, and so
+// is anything quoted as a whole ("status:open" finds that literal text).
+
+// Sort orders.
+const (
+	SortNewest   = "newest"
+	SortOldest   = "oldest"
+	SortUpdated  = "updated"
+	SortPriority = "priority"
+)
+
+// Due filters.
+const (
+	DueOverdue = "overdue"
+	DueWeek    = "week"
+	DueNone    = "none"
+	DueAny     = "any"
+)
+
+// MaxQueryLen bounds a query string (and a saved view).
+const MaxQueryLen = 2000
+
+// ParseQuery turns a query string into a Filter. me resolves "me".
+func ParseQuery(q string, me uuid.UUID) (Filter, error) {
+	if len(q) > MaxQueryLen {
+		return Filter{}, queryErr("is longer than %d characters", MaxQueryLen)
+	}
+	toks, err := tokenize(q)
+	if err != nil {
+		return Filter{}, err
+	}
+	var f Filter
+	var text []string
+	for _, t := range toks {
+		key, val, ok := splitKey(t)
+		if !ok {
+			text = append(text, t.raw)
+			continue
+		}
+		if val == "" {
+			return Filter{}, queryErr("%s: needs a value", key)
+		}
+		if err := f.apply(key, val, me); err != nil {
+			return Filter{}, err
+		}
+	}
+	f.Text = strings.Join(text, " ")
+	return f, nil
+}
+
+func queryErr(format string, args ...any) error {
+	return validate.FieldErrors{"q": fmt.Sprintf(format, args...)}
+}
+
+var queryKeys = map[string]bool{
+	"status": true, "is": true, "priority": true, "assignee": true, "requester": true,
+	"category": true, "due": true, "sort": true,
+}
+
+type token struct {
+	raw    string // as written, for free text (keeps quotes for phrase search)
+	quoted bool   // the value part was quoted
+	value  string
+}
+
+// tokenize splits on whitespace, honouring double quotes both for whole
+// phrases ("printer jam") and values (category:"Office 365").
+func tokenize(q string) ([]token, error) {
+	var out []token
+	rs := []rune(q)
+	for i := 0; i < len(rs); {
+		if unicode.IsSpace(rs[i]) {
+			i++
+			continue
+		}
+		start := i
+		var tok token
+		var b strings.Builder
+		for i < len(rs) && !unicode.IsSpace(rs[i]) {
+			if rs[i] == '"' {
+				end := i + 1
+				for end < len(rs) && rs[end] != '"' {
+					end++
+				}
+				if end == len(rs) {
+					return nil, queryErr("has an unclosed quote")
+				}
+				b.WriteString(string(rs[i+1 : end]))
+				tok.quoted = true
+				i = end + 1
+				continue
+			}
+			b.WriteRune(rs[i])
+			i++
+		}
+		tok.raw = string(rs[start:i])
+		tok.value = b.String()
+		out = append(out, tok)
+	}
+	return out, nil
+}
+
+// splitKey recognises key:value for known keys.
+func splitKey(t token) (string, string, bool) {
+	k, v, found := strings.Cut(t.raw, ":")
+	if !found || !queryKeys[strings.ToLower(k)] {
+		return "", "", false
+	}
+	if t.quoted {
+		_, v, _ = strings.Cut(t.value, ":")
+	}
+	return strings.ToLower(k), v, true
+}
+
+func (f *Filter) apply(key, val string, me uuid.UUID) error {
+	list := func() []string {
+		var out []string
+		for _, p := range strings.Split(val, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				out = append(out, strings.ToLower(p))
+			}
+		}
+		return out
+	}
+	switch key {
+	case "status":
+		for _, s := range list() {
+			if !Status(s).Valid() {
+				return queryErr("status: unknown status %q", s)
+			}
+			f.Statuses = append(f.Statuses, Status(s))
+		}
+	case "is":
+		switch strings.ToLower(val) {
+		case "open":
+			f.Statuses = append(f.Statuses, StatusNew, StatusOpen, StatusWaitingRequester, StatusWaitingThirdParty)
+		case "done":
+			f.Statuses = append(f.Statuses, StatusResolved, StatusClosed)
+		default:
+			return queryErr("is: must be open or done")
+		}
+	case "priority":
+		for _, p := range list() {
+			if !Priority(p).Valid() {
+				return queryErr("priority: unknown priority %q", p)
+			}
+			f.Priorities = append(f.Priorities, Priority(p))
+		}
+	case "assignee":
+		switch strings.ToLower(val) {
+		case "me":
+			f.Assignee, f.AssigneeName, f.Unassigned = &me, "", false
+		case "none":
+			f.Assignee, f.AssigneeName, f.Unassigned = nil, "", true
+		default:
+			f.Assignee, f.AssigneeName, f.Unassigned = nil, val, false
+		}
+	case "requester":
+		if strings.EqualFold(val, "me") {
+			f.Requester, f.RequesterName = &me, ""
+		} else {
+			f.Requester, f.RequesterName = nil, val
+		}
+	case "category":
+		if strings.EqualFold(val, "none") {
+			f.NoCategory, f.CategoryName = true, ""
+		} else {
+			f.NoCategory, f.CategoryName = false, val
+		}
+	case "due":
+		switch d := strings.ToLower(val); d {
+		case DueOverdue, DueWeek, DueNone, DueAny:
+			f.Due = d
+		default:
+			return queryErr("due: must be overdue, week, none or any")
+		}
+	case "sort":
+		switch s := strings.ToLower(val); s {
+		case SortNewest, SortOldest, SortUpdated, SortPriority:
+			f.Sort = s
+		default:
+			return queryErr("sort: must be newest, oldest, updated or priority")
+		}
+	}
+	return nil
+}

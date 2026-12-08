@@ -279,53 +279,29 @@ func toTicket(r ticketsdb.TicketDetail) Ticket {
 	return t
 }
 
-// Filter narrows List.
+// Filter narrows List. ParseQuery builds one from the query language; the
+// API's individual parameters set fields directly.
 type Filter struct {
 	Statuses   []Status
-	Assignee   *uuid.UUID
-	Unassigned bool
-	Requester  *uuid.UUID
-	Category   *uuid.UUID
-	Before     *uuid.UUID // cursor: tickets older than this ID
-	Limit      int
-}
+	Priorities []Priority
 
-// List returns tickets newest first, and the cursor for the next page.
-// Callers without ticket.read only ever see their own.
-func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, *uuid.UUID, error) {
-	limit := min(max(f.Limit, 1), MaxPageSize)
-	arg := ticketsdb.ListTicketsParams{
-		DepartmentID:  c.DepartmentID,
-		OnlyRequester: c.onlyRequester(),
-		Statuses:      []string{},
-		Unassigned:    f.Unassigned,
-		MaxRows:       int32(limit + 1), //nolint:gosec // bounded above
-	}
-	for _, st := range f.Statuses {
-		if !st.Valid() {
-			return nil, nil, validate.FieldErrors{"status": "unknown status " + string(st)}
-		}
-		arg.Statuses = append(arg.Statuses, string(st))
-	}
-	arg.Assignee = nullable(f.Assignee)
-	arg.Requester = nullable(f.Requester)
-	arg.Category = nullable(f.Category)
-	arg.Before = nullable(f.Before)
-	rows, err := s.q.ListTickets(ctx, arg)
-	if err != nil {
-		return nil, nil, fmt.Errorf("list tickets: %w", err)
-	}
-	var next *uuid.UUID
-	if len(rows) > limit {
-		rows = rows[:limit]
-		id := rows[limit-1].ID
-		next = &id
-	}
-	out := make([]Ticket, len(rows))
-	for i, r := range rows {
-		out[i] = toTicket(r)
-	}
-	return out, next, nil
+	Assignee     *uuid.UUID
+	AssigneeName string
+	Unassigned   bool
+
+	Requester     *uuid.UUID
+	RequesterName string
+
+	Category     *uuid.UUID
+	CategoryName string
+	NoCategory   bool
+
+	Due  string // DueOverdue, DueWeek, DueNone, DueAny or ""
+	Text string // full-text search
+	Sort string // SortNewest (default), SortOldest, SortUpdated, SortPriority
+
+	Cursor string // from the previous page
+	Limit  int
 }
 
 // Patch is a partial update. Assignee needs ticket.assign; everything else
@@ -491,7 +467,7 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 	return out, err
 }
 
-func priorityState(t ticketsdb.Ticket) map[string]any {
+func priorityState(t ticketsdb.LockTicketRow) map[string]any {
 	return map[string]any{
 		"impact": levelFrom(t.Impact), "urgency": levelFrom(t.Urgency),
 		"priority": priorityFrom(t.Priority), "priority_overridden": t.PriorityOverridden,
@@ -501,7 +477,7 @@ func priorityState(t ticketsdb.Ticket) map[string]any {
 // setStatus moves a ticket to a status and keeps the timestamps in step:
 // resolved_at is set on resolving and cleared on reopening, closed_at on
 // closing.
-func setStatus(t *ticketsdb.Ticket, to Status, now time.Time) {
+func setStatus(t *ticketsdb.LockTicketRow, to Status, now time.Time) {
 	t.Status = string(to)
 	switch to {
 	case StatusResolved:
@@ -517,7 +493,7 @@ func setStatus(t *ticketsdb.Ticket, to Status, now time.Time) {
 }
 
 // lock loads and locks a ticket the caller can see, refusing closed ones.
-func (s *Service) lock(ctx context.Context, q *ticketsdb.Queries, c Caller, number int64) (ticketsdb.Ticket, error) {
+func (s *Service) lock(ctx context.Context, q *ticketsdb.Queries, c Caller, number int64) (ticketsdb.LockTicketRow, error) {
 	t, err := q.LockTicket(ctx, ticketsdb.LockTicketParams{DepartmentID: c.DepartmentID, Number: number, OnlyRequester: c.onlyRequester()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
@@ -531,7 +507,7 @@ func (s *Service) lock(ctx context.Context, q *ticketsdb.Queries, c Caller, numb
 	return t, nil
 }
 
-func (s *Service) write(ctx context.Context, q *ticketsdb.Queries, t ticketsdb.Ticket) error {
+func (s *Service) write(ctx context.Context, q *ticketsdb.Queries, t ticketsdb.LockTicketRow) error {
 	err := q.UpdateTicket(ctx, ticketsdb.UpdateTicketParams{
 		ID: t.ID, DepartmentID: t.DepartmentID,
 		Title: t.Title, DescriptionMd: t.DescriptionMd, AssigneeID: t.AssigneeID, Status: t.Status,

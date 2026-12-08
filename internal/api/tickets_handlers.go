@@ -175,17 +175,37 @@ func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/v1/departments/{dept}/tickets
 //
-//	?status=open,waiting_requester  any of these statuses
-//	?assignee=<id>|me|none
-//	?requester=<id>|me
-//	?category=<id>
-//	?cursor=<id>&limit=<n>
+//	?q=<query>        the ticket query language (see tickets.ParseQuery)
+//	?view=<id>        start from a saved view's query (q adds to it)
+//	?status=a,b  ?assignee=<id>|me|none  ?requester=<id>|me  ?category=<id>
+//	                  individual filters, combined with q
+//	?sort=newest|oldest|updated|priority  ?cursor=  ?limit=
 func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 	c := caller(r)
 	qs := r.URL.Query()
-	f := tickets.Filter{Limit: 50}
 	bad := func(msg string) { writeProblem(w, http.StatusBadRequest, msg) }
 
+	query := qs.Get("q")
+	if v := qs.Get("view"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			bad("invalid view")
+			return
+		}
+		view, err := h.svc.View(r.Context(), c, id)
+		if err != nil {
+			h.writeError(w, err, "load view")
+			return
+		}
+		query = strings.TrimSpace(view.Query + " " + query)
+	}
+	f, err := tickets.ParseQuery(query, c.UserID)
+	if err != nil {
+		h.writeError(w, err, "parse query")
+		return
+	}
+
+	f.Limit = 50
 	if v := qs.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > tickets.MaxPageSize {
@@ -195,42 +215,38 @@ func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 		f.Limit = n
 	}
 	if v := qs.Get("status"); v != "" {
+		f.Statuses = nil
 		for _, s := range strings.Split(v, ",") {
 			f.Statuses = append(f.Statuses, tickets.Status(strings.TrimSpace(s)))
 		}
 	}
-	parseWho := func(key string, allowNone bool) (*uuid.UUID, bool, bool) {
+	parseID := func(key string) (*uuid.UUID, bool, bool) {
 		v := qs.Get(key)
-		switch {
-		case v == "":
+		switch v {
+		case "":
 			return nil, false, true
-		case v == "me":
-			return &c.UserID, false, true
-		case v == "none" && allowNone:
-			return nil, true, true
+		case "me":
+			return &c.UserID, true, true
 		}
 		id, err := uuid.Parse(v)
 		if err != nil {
 			return nil, false, false
 		}
-		return &id, false, true
+		return &id, true, true
 	}
-	var ok bool
-	if f.Assignee, f.Unassigned, ok = parseWho("assignee", true); !ok {
+	if v := qs.Get("assignee"); v == "none" {
+		f.Assignee, f.AssigneeName, f.Unassigned = nil, "", true
+	} else if id, set, ok := parseID("assignee"); !ok {
 		bad("assignee must be a user ID, me or none")
 		return
+	} else if set {
+		f.Assignee, f.AssigneeName, f.Unassigned = id, "", false
 	}
-	if f.Requester, _, ok = parseWho("requester", false); !ok {
+	if id, set, ok := parseID("requester"); !ok {
 		bad("requester must be a user ID or me")
 		return
-	}
-	if v := qs.Get("cursor"); v != "" {
-		id, err := uuid.Parse(v)
-		if err != nil {
-			bad("invalid cursor")
-			return
-		}
-		f.Before = &id
+	} else if set {
+		f.Requester, f.RequesterName = id, ""
 	}
 	if v := qs.Get("category"); v != "" {
 		id, err := uuid.Parse(v)
@@ -238,8 +254,12 @@ func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 			bad("invalid category")
 			return
 		}
-		f.Category = &id
+		f.Category, f.CategoryName, f.NoCategory = &id, "", false
 	}
+	if v := qs.Get("sort"); v != "" {
+		f.Sort = v
+	}
+	f.Cursor = qs.Get("cursor")
 
 	ts, next, err := h.svc.List(r.Context(), c, f)
 	if err != nil {
@@ -249,14 +269,90 @@ func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Items      []ticketJSON `json:"items"`
 		NextCursor string       `json:"next_cursor,omitempty"`
-	}{Items: make([]ticketJSON, len(ts))}
+	}{Items: make([]ticketJSON, len(ts)), NextCursor: next}
 	for i, t := range ts {
 		out.Items[i] = toTicketJSON(t)
 	}
-	if next != nil {
-		out.NextCursor = next.String()
-	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+type viewJSON struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Query     string    `json:"query"`
+	Shared    bool      `json:"shared"`
+	Editable  bool      `json:"editable"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+}
+
+func toViewJSON(v tickets.View) viewJSON {
+	return viewJSON{ID: v.ID.String(), Name: v.Name, Query: v.Query, Shared: v.Shared, Editable: v.Mine, UpdatedAt: v.UpdatedAt.UTC()}
+}
+
+// GET /api/v1/departments/{dept}/views
+func (h *ticketsHandlers) views(w http.ResponseWriter, r *http.Request) {
+	vs, err := h.svc.Views(r.Context(), caller(r))
+	if err != nil {
+		h.writeError(w, err, "list views")
+		return
+	}
+	out := make([]viewJSON, len(vs))
+	for i, v := range vs {
+		out[i] = toViewJSON(v)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// POST /api/v1/departments/{dept}/views  {name, query, shared?}
+func (h *ticketsHandlers) createView(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name   string `json:"name"`
+		Query  string `json:"query"`
+		Shared bool   `json:"shared"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	v, err := h.svc.CreateView(r.Context(), caller(r), in.Name, in.Query, in.Shared)
+	if err != nil {
+		h.writeError(w, err, "create view")
+		return
+	}
+	writeJSON(w, http.StatusCreated, toViewJSON(v))
+}
+
+// PATCH /api/v1/departments/{dept}/views/{id}  {name?, query?}
+func (h *ticketsHandlers) updateView(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Name  *string `json:"name"`
+		Query *string `json:"query"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	v, err := h.svc.UpdateView(r.Context(), caller(r), id, in.Name, in.Query)
+	if err != nil {
+		h.writeError(w, err, "update view")
+		return
+	}
+	writeJSON(w, http.StatusOK, toViewJSON(v))
+}
+
+// DELETE /api/v1/departments/{dept}/views/{id}
+func (h *ticketsHandlers) deleteView(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteView(r.Context(), caller(r), id); err != nil {
+		h.writeError(w, err, "delete view")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GET /api/v1/departments/{dept}/tickets/{number}

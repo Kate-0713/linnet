@@ -18,22 +18,34 @@ type authHandlers struct {
 
 type userJSON struct {
 	ID          string `json:"id"`
-	Email       string `json:"email"`
+	Username    string `json:"username"`
+	Email       string `json:"email,omitempty"`
 	DisplayName string `json:"display_name"`
 }
 
 type sessionJSON struct {
-	User      userJSON  `json:"user"`
-	CSRFToken string    `json:"csrf_token"`
-	ExpiresAt time.Time `json:"expires_at"`
+	User                 userJSON  `json:"user"`
+	CSRFToken            string    `json:"csrf_token"`
+	ExpiresAt            time.Time `json:"expires_at"`
+	MFAEnabled           bool      `json:"mfa_enabled"`
+	MFAEnrolmentRequired bool      `json:"mfa_enrolment_required"`
 }
 
 func toSessionJSON(s auth.Session) sessionJSON {
 	return sessionJSON{
-		User:      userJSON{ID: s.UserID.String(), Email: s.Email, DisplayName: s.DisplayName},
-		CSRFToken: s.CSRFToken,
-		ExpiresAt: s.ExpiresAt.UTC(),
+		User:                 userJSON{ID: s.UserID.String(), Username: s.Username, Email: s.Email, DisplayName: s.DisplayName},
+		CSRFToken:            s.CSRFToken,
+		ExpiresAt:            s.ExpiresAt.UTC(),
+		MFAEnabled:           s.MFAEnabled,
+		MFAEnrolmentRequired: s.MFAEnrolmentRequired,
 	}
+}
+
+// challengeJSON is the login response for users with MFA: no cookie yet.
+type challengeJSON struct {
+	MFARequired bool      `json:"mfa_required"`
+	MFAToken    string    `json:"mfa_token"`
+	ExpiresAt   time.Time `json:"expires_at"`
 }
 
 // GET /api/v1/auth/session
@@ -49,15 +61,15 @@ func (h *authHandlers) session(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/auth/login
 func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Email    string `json:"email"`
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
-	sess, err := h.auth.Login(r.Context(), in.Email, in.Password, clientMeta(r))
+	res, err := h.auth.Login(r.Context(), in.Username, in.Password, clientMeta(r))
 	if errors.Is(err, auth.ErrInvalidCredentials) {
-		writeProblem(w, http.StatusUnauthorized, "invalid email or password")
+		writeProblem(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
 	if err != nil {
@@ -65,7 +77,15 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "")
 		return
 	}
-	// Logging in over an existing session replaces it.
+	if res.Challenge != nil {
+		writeJSON(w, http.StatusOK, challengeJSON{MFARequired: true, MFAToken: res.Challenge.Token, ExpiresAt: res.Challenge.ExpiresAt.UTC()})
+		return
+	}
+	h.startSession(w, r, *res.Session)
+}
+
+// startSession replaces any existing session with sess and returns it.
+func (h *authHandlers) startSession(w http.ResponseWriter, r *http.Request, sess auth.Session) {
 	if old, err := r.Cookie(h.sessions.cookieName()); err == nil {
 		if err := h.auth.Logout(r.Context(), old.Value); err != nil {
 			h.log.Warn("end previous session", "err", err)
@@ -73,6 +93,29 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 	}
 	h.sessions.setCookie(w, sess)
 	writeJSON(w, http.StatusOK, toSessionJSON(sess))
+}
+
+// POST /api/v1/auth/login/mfa
+func (h *authHandlers) loginMFA(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		MFAToken string `json:"mfa_token"`
+		Code     string `json:"code"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	sess, err := h.auth.CompleteMFA(r.Context(), in.MFAToken, in.Code, clientMeta(r))
+	switch {
+	case errors.Is(err, auth.ErrInvalidCode):
+		writeProblem(w, http.StatusUnauthorized, "invalid code")
+	case errors.Is(err, auth.ErrChallengeInvalid):
+		writeProblem(w, http.StatusUnauthorized, "login expired, sign in again")
+	case err != nil:
+		h.log.Error("complete MFA", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+	default:
+		h.startSession(w, r, sess)
+	}
 }
 
 // POST /api/v1/auth/logout
@@ -104,6 +147,7 @@ func (h *authHandlers) setupStatus(w http.ResponseWriter, r *http.Request) {
 func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SetupToken  string `json:"setup_token"`
+		Username    string `json:"username"`
 		Email       string `json:"email"`
 		DisplayName string `json:"display_name"`
 		Password    string `json:"password"`
@@ -118,6 +162,7 @@ func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := h.auth.Setup(r.Context(), auth.SetupInput{
 		SetupToken:  in.SetupToken,
+		Username:    in.Username,
 		Email:       in.Email,
 		DisplayName: in.DisplayName,
 		Password:    in.Password,

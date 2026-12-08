@@ -67,6 +67,26 @@ type Membership struct {
 	UpdatedAt    time.Time
 }
 
+type MfaChallenge struct {
+	ID         uuid.UUID
+	TokenHash  []byte
+	UserID     uuid.UUID
+	IdentityID uuid.UUID
+	Attempts   int32
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type RecoveryCode struct {
+	ID        uuid.UUID
+	UserID    uuid.UUID
+	CodeHash  []byte
+	UsedAt    *time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 type Role struct {
 	ID              uuid.UUID
 	Key             *string
@@ -77,6 +97,7 @@ type Role struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	BuiltinBaseline []string
+	RequireMfa      bool
 }
 
 type Session struct {
@@ -101,6 +122,8 @@ type User struct {
 	MfaEnabledAt *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	Username     string
+	MfaLastStep  *int64
 }
 
 type UserGlobalRole struct {

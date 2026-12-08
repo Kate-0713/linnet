@@ -10,7 +10,9 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,8 +25,22 @@ import (
 
 const testPassword = "correct horse battery staple"
 
+// testClock is a settable clock shared by the service and the test.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *testClock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
 type harness struct {
 	t      *testing.T
+	clock  *testClock
 	srv    *httptest.Server
 	client *http.Client
 	svc    *auth.Service
@@ -45,8 +61,13 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	if err := store.EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
 	}
-	svc := auth.NewService(pool, auth.NewHasher(auth.Argon2Params{MemoryKiB: 64, Time: 1, Threads: 1}, 4),
-		[]byte("0123456789abcdef0123456789abcdef"), auth.Config{})
+	clock := &testClock{t: time.Now().Truncate(time.Second)}
+	now := clock.Now
+	svc, err := auth.NewService(pool, auth.NewHasher(auth.Argon2Params{MemoryKiB: 64, Time: 1, Threads: 1}, 4),
+		[]byte("0123456789abcdef0123456789abcdef"), auth.Config{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	h := NewHandler(Deps{DB: pool, Auth: svc, SecureCookies: tls, Log: log})
 	if extra != nil {
@@ -67,7 +88,7 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	jar, _ := cookiejar.New(nil)
 	client := srv.Client()
 	client.Jar = jar
-	return &harness{t: t, srv: srv, client: client, svc: svc, rbac: store, pool: pool}
+	return &harness{t: t, clock: clock, srv: srv, client: client, svc: svc, rbac: store, pool: pool}
 }
 
 // do sends a request; body may be a string (sent raw) or a value (JSON).
@@ -111,11 +132,20 @@ func (h *harness) do(method, path string, body any, hdr map[string]string) (*htt
 	return resp, out
 }
 
+// relaxAdminMFA stops System admin requiring MFA, for tests about other
+// things. MFA enforcement has its own tests.
+func (h *harness) relaxAdminMFA() {
+	h.t.Helper()
+	if _, err := h.pool.Exec(h.t.Context(), `UPDATE roles SET require_mfa = false WHERE key = 'system.admin'`); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func (h *harness) withCSRF() map[string]string { return map[string]string{CSRFHeader: h.csrf} }
 
 func setupBody(token string) map[string]any {
 	return map[string]any{
-		"setup_token": token, "email": "kate@example.org", "display_name": "Kate", "password": testPassword,
+		"setup_token": token, "username": "kate", "email": "kate@example.org", "display_name": "Kate", "password": testPassword,
 		"department": map[string]string{"name": "IT", "slug": "it", "ticket_prefix": "IT"},
 	}
 }
@@ -139,6 +169,7 @@ func sessionCookie(resp *http.Response) *http.Cookie {
 func TestAuthFlow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, false, nil)
+	h.relaxAdminMFA()
 
 	resp, body := h.do("GET", "/api/v1/setup", nil, nil)
 	expect(t, resp, 200)
@@ -167,7 +198,7 @@ func TestAuthFlow(t *testing.T) {
 	if c == nil || c.Name != "linnet_session" || !c.HttpOnly || c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
 		t.Fatalf("session cookie = %+v", c)
 	}
-	if user, _ := body["user"].(map[string]any); user["email"] != "kate@example.org" {
+	if user, _ := body["user"].(map[string]any); user["username"] != "kate" || user["email"] != "kate@example.org" {
 		t.Errorf("body = %v", body)
 	}
 	if strings.Contains(resp.Header.Get("Set-Cookie"), h.csrf) {
@@ -200,20 +231,20 @@ func TestAuthFlow(t *testing.T) {
 	resp, _ = h.do("GET", "/api/v1/auth/session", nil, nil)
 	expect(t, resp, 401)
 
-	resp, body = h.do("POST", "/api/v1/auth/login", map[string]string{"email": "kate@example.org", "password": "wrong password!"}, nil)
+	resp, body = h.do("POST", "/api/v1/auth/login", map[string]string{"username": "kate", "password": "wrong password!"}, nil)
 	expect(t, resp, 401)
-	if body["detail"] != "invalid email or password" {
+	if body["detail"] != "invalid username or password" {
 		t.Errorf("detail = %v", body["detail"])
 	}
-	resp, _ = h.do("POST", "/api/v1/auth/login", map[string]string{"email": "nobody@example.org", "password": testPassword}, nil)
+	resp, _ = h.do("POST", "/api/v1/auth/login", map[string]string{"username": "nobody", "password": testPassword}, nil)
 	expect(t, resp, 401)
 
-	resp, _ = h.do("POST", "/api/v1/auth/login", map[string]string{"email": "KATE@example.org", "password": testPassword}, nil)
+	resp, _ = h.do("POST", "/api/v1/auth/login", map[string]string{"username": "KATE", "password": testPassword}, nil)
 	expect(t, resp, 200)
 	first := sessionCookie(resp)
 
 	// Logging in again replaces the old session rather than adding one.
-	resp, _ = h.do("POST", "/api/v1/auth/login", map[string]string{"email": "kate@example.org", "password": testPassword}, h.withCSRF())
+	resp, _ = h.do("POST", "/api/v1/auth/login", map[string]string{"username": "kate", "password": testPassword}, h.withCSRF())
 	expect(t, resp, 200)
 	if _, err := h.svc.Authenticate(t.Context(), first.Value); err == nil {
 		t.Error("previous session still valid after re-login")
@@ -240,7 +271,7 @@ func TestRequestHardening(t *testing.T) {
 		resp, _ := h.do("POST", "/api/v1/auth/login", body, hdr)
 		return resp.StatusCode
 	}
-	creds := map[string]string{"email": "kate@example.org", "password": testPassword}
+	creds := map[string]string{"username": "kate", "password": testPassword}
 	tests := []struct {
 		name string
 		body any
@@ -250,10 +281,10 @@ func TestRequestHardening(t *testing.T) {
 		{"cross-site browser request", creds, map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
 		{"foreign Origin", creds, map[string]string{"Origin": "https://evil.example"}, 403},
 		{"form post content type", `email=kate%40example.org`, map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, 415},
-		{"text/plain content type", `{"email":"kate@example.org","password":"x"}`, map[string]string{"Content-Type": "text/plain"}, 415},
-		{"unknown field", `{"email":"a@b.c","password":"x","admin":true}`, nil, 400},
-		{"two JSON objects", `{"email":"a@b.c","password":"x"}{}`, nil, 400},
-		{"oversized body", `{"email":"` + strings.Repeat("a", maxJSONBody) + `"}`, nil, 400},
+		{"text/plain content type", `{"username":"kate","password":"x"}`, map[string]string{"Content-Type": "text/plain"}, 415},
+		{"unknown field", `{"username":"kate","password":"x","admin":true}`, nil, 400},
+		{"two JSON objects", `{"username":"kate","password":"x"}{}`, nil, 400},
+		{"oversized body", `{"username":"` + strings.Repeat("a", maxJSONBody) + `"}`, nil, 400},
 		{"same-origin browser request reaches the handler", creds, map[string]string{"Sec-Fetch-Site": "same-origin"}, 401},
 	}
 	for _, tt := range tests {
@@ -291,6 +322,7 @@ func TestSessionDrivesAuthz(t *testing.T) {
 				_, _ = w.Write([]byte(sc.UserID.String()))
 			}))))
 	})
+	h.relaxAdminMFA()
 	resp, _ := h.do("POST", "/api/v1/setup", setupBody(h.svc.SetupToken()), nil)
 	expect(t, resp, 201)
 

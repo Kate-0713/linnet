@@ -23,6 +23,39 @@ func (q *Queries) AnyUsers(ctx context.Context) (bool, error) {
 	return any, err
 }
 
+const clearTOTP = `-- name: ClearTOTP :exec
+UPDATE users SET mfa_secret = NULL, mfa_enabled_at = NULL, mfa_last_step = NULL WHERE id = $1
+`
+
+func (q *Queries) ClearTOTP(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearTOTP, id)
+	return err
+}
+
+const createMFAChallenge = `-- name: CreateMFAChallenge :exec
+INSERT INTO mfa_challenges (id, token_hash, user_id, identity_id, expires_at)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type CreateMFAChallengeParams struct {
+	ID         uuid.UUID
+	TokenHash  []byte
+	UserID     uuid.UUID
+	IdentityID uuid.UUID
+	ExpiresAt  time.Time
+}
+
+func (q *Queries) CreateMFAChallenge(ctx context.Context, arg CreateMFAChallengeParams) error {
+	_, err := q.db.Exec(ctx, createMFAChallenge,
+		arg.ID,
+		arg.TokenHash,
+		arg.UserID,
+		arg.IdentityID,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const createSession = `-- name: CreateSession :exec
 INSERT INTO sessions (id, token_hash, user_id, csrf_token, last_seen_at, expires_at, user_agent, ip)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -53,6 +86,18 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 	return err
 }
 
+const deleteExpiredChallenges = `-- name: DeleteExpiredChallenges :execrows
+DELETE FROM mfa_challenges WHERE expires_at <= $1
+`
+
+func (q *Queries) DeleteExpiredChallenges(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredChallenges, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteExpiredSessions = `-- name: DeleteExpiredSessions :execrows
 DELETE FROM sessions WHERE expires_at <= $1 OR last_seen_at <= $2
 `
@@ -68,6 +113,24 @@ func (q *Queries) DeleteExpiredSessions(ctx context.Context, arg DeleteExpiredSe
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteMFAChallenge = `-- name: DeleteMFAChallenge :exec
+DELETE FROM mfa_challenges WHERE id = $1
+`
+
+func (q *Queries) DeleteMFAChallenge(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteMFAChallenge, id)
+	return err
+}
+
+const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
+DELETE FROM recovery_codes WHERE user_id = $1
+`
+
+func (q *Queries) DeleteRecoveryCodes(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteRecoveryCodes, userID)
+	return err
 }
 
 const deleteSession = `-- name: DeleteSession :exec
@@ -88,23 +151,48 @@ func (q *Queries) DeleteSessionByToken(ctx context.Context, tokenHash []byte) er
 	return err
 }
 
+const enableTOTP = `-- name: EnableTOTP :exec
+UPDATE users SET mfa_enabled_at = $1::timestamptz, mfa_last_step = $2::bigint WHERE id = $3
+`
+
+type EnableTOTPParams struct {
+	Now  time.Time
+	Step int64
+	ID   uuid.UUID
+}
+
+func (q *Queries) EnableTOTP(ctx context.Context, arg EnableTOTPParams) error {
+	_, err := q.db.Exec(ctx, enableTOTP, arg.Now, arg.Step, arg.ID)
+	return err
+}
+
 const getSession = `-- name: GetSession :one
 SELECT s.id, s.user_id, s.csrf_token, s.last_seen_at, s.expires_at,
-       u.email, u.display_name, u.active
+       u.username, u.email, u.display_name, u.active,
+       (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
+       (u.mfa_enabled_at IS NULL AND (
+            EXISTS (SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
+                    WHERE m.user_id = u.id AND r.require_mfa)
+         OR EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id
+                    WHERE g.user_id = u.id AND r.require_mfa)
+       ))::boolean AS mfa_enrolment_required
 FROM sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = $1
 `
 
 type GetSessionRow struct {
-	ID          uuid.UUID
-	UserID      uuid.UUID
-	CsrfToken   string
-	LastSeenAt  time.Time
-	ExpiresAt   time.Time
-	Email       *string
-	DisplayName string
-	Active      bool
+	ID                   uuid.UUID
+	UserID               uuid.UUID
+	CsrfToken            string
+	LastSeenAt           time.Time
+	ExpiresAt            time.Time
+	Username             string
+	Email                *string
+	DisplayName          string
+	Active               bool
+	MfaEnabled           bool
+	MfaEnrolmentRequired bool
 }
 
 func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (GetSessionRow, error) {
@@ -116,9 +204,12 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (GetSessionR
 		&i.CsrfToken,
 		&i.LastSeenAt,
 		&i.ExpiresAt,
+		&i.Username,
 		&i.Email,
 		&i.DisplayName,
 		&i.Active,
+		&i.MfaEnabled,
+		&i.MfaEnrolmentRequired,
 	)
 	return i, err
 }
@@ -139,6 +230,15 @@ func (q *Queries) GrantGlobalRole(ctx context.Context, arg GrantGlobalRoleParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const incrementChallengeAttempts = `-- name: IncrementChallengeAttempts :exec
+UPDATE mfa_challenges SET attempts = attempts + 1 WHERE id = $1
+`
+
+func (q *Queries) IncrementChallengeAttempts(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, incrementChallengeAttempts, id)
+	return err
 }
 
 const insertDepartment = `-- name: InsertDepartment :exec
@@ -164,46 +264,89 @@ func (q *Queries) InsertDepartment(ctx context.Context, arg InsertDepartmentPara
 
 const insertLocalIdentity = `-- name: InsertLocalIdentity :exec
 INSERT INTO identities (id, user_id, provider, subject, password_hash)
-VALUES ($1, $2, 'local', $3, $4)
+VALUES ($1, $2::uuid, 'local', ($2::uuid)::text, $3)
 `
 
 type InsertLocalIdentityParams struct {
 	ID           uuid.UUID
 	UserID       uuid.UUID
-	Subject      string
 	PasswordHash *string
 }
 
+// A local identity's subject is its user ID; the login name is users.username.
 func (q *Queries) InsertLocalIdentity(ctx context.Context, arg InsertLocalIdentityParams) error {
-	_, err := q.db.Exec(ctx, insertLocalIdentity,
-		arg.ID,
-		arg.UserID,
-		arg.Subject,
-		arg.PasswordHash,
-	)
+	_, err := q.db.Exec(ctx, insertLocalIdentity, arg.ID, arg.UserID, arg.PasswordHash)
+	return err
+}
+
+const insertRecoveryCode = `-- name: InsertRecoveryCode :exec
+INSERT INTO recovery_codes (id, user_id, code_hash) VALUES ($1, $2, $3)
+`
+
+type InsertRecoveryCodeParams struct {
+	ID       uuid.UUID
+	UserID   uuid.UUID
+	CodeHash []byte
+}
+
+func (q *Queries) InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCodeParams) error {
+	_, err := q.db.Exec(ctx, insertRecoveryCode, arg.ID, arg.UserID, arg.CodeHash)
 	return err
 }
 
 const insertUser = `-- name: InsertUser :exec
-INSERT INTO users (id, email, display_name) VALUES ($1, $2, $3)
+INSERT INTO users (id, username, email, display_name) VALUES ($1, $2, $3, $4)
 `
 
 type InsertUserParams struct {
 	ID          uuid.UUID
+	Username    string
 	Email       *string
 	DisplayName string
 }
 
 func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
-	_, err := q.db.Exec(ctx, insertUser, arg.ID, arg.Email, arg.DisplayName)
+	_, err := q.db.Exec(ctx, insertUser,
+		arg.ID,
+		arg.Username,
+		arg.Email,
+		arg.DisplayName,
+	)
 	return err
 }
 
+const lockLocalIdentityByUser = `-- name: LockLocalIdentityByUser :one
+SELECT id, password_hash, failed_attempts, locked_until
+FROM identities
+WHERE user_id = $1 AND provider = 'local'
+FOR UPDATE
+`
+
+type LockLocalIdentityByUserRow struct {
+	ID             uuid.UUID
+	PasswordHash   *string
+	FailedAttempts int32
+	LockedUntil    *time.Time
+}
+
+func (q *Queries) LockLocalIdentityByUser(ctx context.Context, userID uuid.UUID) (LockLocalIdentityByUserRow, error) {
+	row := q.db.QueryRow(ctx, lockLocalIdentityByUser, userID)
+	var i LockLocalIdentityByUserRow
+	err := row.Scan(
+		&i.ID,
+		&i.PasswordHash,
+		&i.FailedAttempts,
+		&i.LockedUntil,
+	)
+	return i, err
+}
+
 const lockLocalLogin = `-- name: LockLocalLogin :one
-SELECT i.id AS identity_id, i.user_id, i.password_hash, i.failed_attempts, i.locked_until, u.active
-FROM identities i
-JOIN users u ON u.id = i.user_id
-WHERE i.provider = 'local' AND lower(i.subject) = lower($1::text)
+SELECT i.id AS identity_id, i.user_id, i.password_hash, i.failed_attempts, i.locked_until, u.active,
+       (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled
+FROM users u
+JOIN identities i ON i.user_id = u.id AND i.provider = 'local'
+WHERE lower(u.username) = lower($1::text)
 FOR UPDATE OF i
 `
 
@@ -214,11 +357,12 @@ type LockLocalLoginRow struct {
 	FailedAttempts int32
 	LockedUntil    *time.Time
 	Active         bool
+	MfaEnabled     bool
 }
 
 // Locks the identity row so concurrent guesses are counted one at a time.
-func (q *Queries) LockLocalLogin(ctx context.Context, login string) (LockLocalLoginRow, error) {
-	row := q.db.QueryRow(ctx, lockLocalLogin, login)
+func (q *Queries) LockLocalLogin(ctx context.Context, username string) (LockLocalLoginRow, error) {
+	row := q.db.QueryRow(ctx, lockLocalLogin, username)
 	var i LockLocalLoginRow
 	err := row.Scan(
 		&i.IdentityID,
@@ -227,6 +371,78 @@ func (q *Queries) LockLocalLogin(ctx context.Context, login string) (LockLocalLo
 		&i.FailedAttempts,
 		&i.LockedUntil,
 		&i.Active,
+		&i.MfaEnabled,
+	)
+	return i, err
+}
+
+const lockMFAChallenge = `-- name: LockMFAChallenge :one
+SELECT c.id, c.user_id, c.identity_id, c.attempts, c.expires_at,
+       i.failed_attempts, i.locked_until, u.active
+FROM mfa_challenges c
+JOIN identities i ON i.id = c.identity_id
+JOIN users u ON u.id = c.user_id
+WHERE c.token_hash = $1
+FOR UPDATE OF c, i
+`
+
+type LockMFAChallengeRow struct {
+	ID             uuid.UUID
+	UserID         uuid.UUID
+	IdentityID     uuid.UUID
+	Attempts       int32
+	ExpiresAt      time.Time
+	FailedAttempts int32
+	LockedUntil    *time.Time
+	Active         bool
+}
+
+func (q *Queries) LockMFAChallenge(ctx context.Context, tokenHash []byte) (LockMFAChallengeRow, error) {
+	row := q.db.QueryRow(ctx, lockMFAChallenge, tokenHash)
+	var i LockMFAChallengeRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.IdentityID,
+		&i.Attempts,
+		&i.ExpiresAt,
+		&i.FailedAttempts,
+		&i.LockedUntil,
+		&i.Active,
+	)
+	return i, err
+}
+
+const lockMFAState = `-- name: LockMFAState :one
+SELECT u.username, u.mfa_secret, u.mfa_enabled_at, u.mfa_last_step,
+       (EXISTS (SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
+                WHERE m.user_id = u.id AND r.require_mfa)
+     OR EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id
+                WHERE g.user_id = u.id AND r.require_mfa))::boolean AS mfa_required
+FROM users u
+WHERE u.id = $1
+FOR UPDATE OF u
+`
+
+type LockMFAStateRow struct {
+	Username     string
+	MfaSecret    []byte
+	MfaEnabledAt *time.Time
+	MfaLastStep  *int64
+	MfaRequired  bool
+}
+
+// Locks the user row so concurrent uses of one TOTP code serialise and the
+// replay check holds.
+func (q *Queries) LockMFAState(ctx context.Context, userID uuid.UUID) (LockMFAStateRow, error) {
+	row := q.db.QueryRow(ctx, lockMFAState, userID)
+	var i LockMFAStateRow
+	err := row.Scan(
+		&i.Username,
+		&i.MfaSecret,
+		&i.MfaEnabledAt,
+		&i.MfaLastStep,
+		&i.MfaRequired,
 	)
 	return i, err
 }
@@ -268,6 +484,48 @@ func (q *Queries) RecordLoginSuccess(ctx context.Context, arg RecordLoginSuccess
 	return err
 }
 
+const setPasswordHash = `-- name: SetPasswordHash :exec
+UPDATE identities SET password_hash = $1 WHERE id = $2
+`
+
+type SetPasswordHashParams struct {
+	PasswordHash *string
+	ID           uuid.UUID
+}
+
+func (q *Queries) SetPasswordHash(ctx context.Context, arg SetPasswordHashParams) error {
+	_, err := q.db.Exec(ctx, setPasswordHash, arg.PasswordHash, arg.ID)
+	return err
+}
+
+const setPendingTOTP = `-- name: SetPendingTOTP :exec
+UPDATE users SET mfa_secret = $1, mfa_enabled_at = NULL, mfa_last_step = NULL WHERE id = $2
+`
+
+type SetPendingTOTPParams struct {
+	Secret []byte
+	ID     uuid.UUID
+}
+
+func (q *Queries) SetPendingTOTP(ctx context.Context, arg SetPendingTOTPParams) error {
+	_, err := q.db.Exec(ctx, setPendingTOTP, arg.Secret, arg.ID)
+	return err
+}
+
+const setTOTPLastStep = `-- name: SetTOTPLastStep :exec
+UPDATE users SET mfa_last_step = $1::bigint WHERE id = $2
+`
+
+type SetTOTPLastStepParams struct {
+	Step int64
+	ID   uuid.UUID
+}
+
+func (q *Queries) SetTOTPLastStep(ctx context.Context, arg SetTOTPLastStepParams) error {
+	_, err := q.db.Exec(ctx, setTOTPLastStep, arg.Step, arg.ID)
+	return err
+}
+
 const setupLock = `-- name: SetupLock :exec
 SELECT pg_advisory_xact_lock($1::bigint)
 `
@@ -293,4 +551,23 @@ type TouchSessionParams struct {
 func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
 	_, err := q.db.Exec(ctx, touchSession, arg.Now, arg.ID, arg.StaleBefore)
 	return err
+}
+
+const useRecoveryCode = `-- name: UseRecoveryCode :execrows
+UPDATE recovery_codes SET used_at = $1::timestamptz
+WHERE user_id = $2 AND code_hash = $3 AND used_at IS NULL
+`
+
+type UseRecoveryCodeParams struct {
+	Now      time.Time
+	UserID   uuid.UUID
+	CodeHash []byte
+}
+
+func (q *Queries) UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useRecoveryCode, arg.Now, arg.UserID, arg.CodeHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

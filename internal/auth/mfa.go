@@ -1,0 +1,303 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/pquerna/otp/totp"
+
+	"github.com/kate-0713/linnet/internal/auth/authdb"
+)
+
+var (
+	// ErrMFAAlreadyEnabled means the user already has TOTP set up.
+	ErrMFAAlreadyEnabled = errors.New("auth: MFA is already enabled")
+	// ErrMFANotEnabled means the user has no confirmed TOTP.
+	ErrMFANotEnabled = errors.New("auth: MFA is not enabled")
+	// ErrNoPendingEnrolment means ConfirmTOTP was called before BeginTOTP.
+	ErrNoPendingEnrolment = errors.New("auth: no TOTP enrolment in progress")
+	// ErrInvalidCode means a TOTP or recovery code did not match.
+	ErrInvalidCode = errors.New("auth: invalid code")
+	// ErrMFARequired means MFA can't be turned off: a role requires it.
+	ErrMFARequired = errors.New("auth: MFA is required by one of your roles")
+	// ErrLocalAccountsOnly means the user has no local password. Directory
+	// and SSO accounts get MFA from their identity provider.
+	ErrLocalAccountsOnly = errors.New("auth: TOTP is for local accounts; use your identity provider's MFA")
+	// ErrChallengeInvalid means the login challenge is unknown, used up or
+	// expired. The user starts again from the password step.
+	ErrChallengeInvalid = errors.New("auth: login challenge expired or invalid")
+)
+
+func totpContext(userID uuid.UUID) string { return "totp:" + userID.String() }
+
+func (s *Service) recoveryHash(userID uuid.UUID, code string) []byte {
+	return s.box.MAC("recovery:"+userID.String(), []byte(normaliseRecoveryCode(code)))
+}
+
+// Enrolment is a TOTP secret awaiting confirmation. URL is the otpauth://
+// URI for a QR code; Secret is for manual entry.
+type Enrolment struct {
+	Secret string
+	URL    string
+}
+
+// BeginTOTP starts (or restarts) TOTP enrolment with a fresh secret. The
+// secret is stored encrypted but is inactive until ConfirmTOTP.
+//
+// The current password is required, so a stolen session can't enrol an
+// attacker's authenticator. Wrong passwords count towards the lockout.
+func (s *Service) BeginTOTP(ctx context.Context, userID uuid.UUID, password string) (Enrolment, error) {
+	var (
+		e         Enrolment
+		wrongPass bool
+	)
+	now := s.cfg.Now()
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		id, err := q.LockLocalIdentityByUser(ctx, userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrLocalAccountsOnly
+		}
+		if err != nil {
+			return fmt.Errorf("load identity: %w", err)
+		}
+		if id.PasswordHash == nil || isLocked(id.LockedUntil, now) || len(password) > MaxPasswordLen {
+			s.hasher.VerifyDummy(ctx, password)
+			return ErrInvalidCredentials
+		}
+		ok, _, err := s.hasher.Verify(ctx, password, *id.PasswordHash)
+		if err != nil {
+			return fmt.Errorf("verify password: %w", err)
+		}
+		if !ok {
+			wrongPass = true
+			return s.recordFailure(ctx, q, id.ID, id.FailedAttempts, now)
+		}
+		st, err := q.LockMFAState(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("load MFA state: %w", err)
+		}
+		if st.MfaEnabledAt != nil {
+			return ErrMFAAlreadyEnabled
+		}
+		key, err := totp.Generate(totp.GenerateOpts{
+			Issuer: s.cfg.Issuer, AccountName: st.Username,
+			Period: totpPeriod, Digits: totpDigits,
+		})
+		if err != nil {
+			return fmt.Errorf("generate TOTP secret: %w", err)
+		}
+		e = Enrolment{Secret: key.Secret(), URL: key.URL()}
+		return q.SetPendingTOTP(ctx, authdb.SetPendingTOTPParams{
+			ID: userID, Secret: s.box.Seal([]byte(e.Secret), totpContext(userID)),
+		})
+	})
+	if err != nil {
+		return Enrolment{}, err
+	}
+	if wrongPass {
+		return Enrolment{}, ErrInvalidCredentials
+	}
+	return e, nil
+}
+
+// ConfirmTOTP activates a pending enrolment once the user proves their app
+// works, and returns a fresh set of recovery codes to show once.
+func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string) ([]string, error) {
+	var codes []string
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		st, err := q.LockMFAState(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("load MFA state: %w", err)
+		}
+		if st.MfaEnabledAt != nil {
+			return ErrMFAAlreadyEnabled
+		}
+		if st.MfaSecret == nil {
+			return ErrNoPendingEnrolment
+		}
+		secret, err := s.box.Open(st.MfaSecret, totpContext(userID))
+		if err != nil {
+			return fmt.Errorf("decrypt TOTP secret: %w", err)
+		}
+		c, ok := isTOTPCode(code)
+		if !ok {
+			return ErrInvalidCode
+		}
+		step, ok := matchTOTP(string(secret), c, s.cfg.Now(), nil)
+		if !ok {
+			return ErrInvalidCode
+		}
+		if err := q.EnableTOTP(ctx, authdb.EnableTOTPParams{ID: userID, Now: s.cfg.Now(), Step: step}); err != nil {
+			return fmt.Errorf("enable TOTP: %w", err)
+		}
+		codes, err = s.replaceRecoveryCodes(ctx, q, userID)
+		return err
+	})
+	return codes, err
+}
+
+// DisableTOTP turns MFA off after a valid TOTP or recovery code, unless a
+// role the user holds requires it.
+func (s *Service) DisableTOTP(ctx context.Context, userID uuid.UUID, code string) error {
+	return s.withVerifiedMFA(ctx, userID, code, func(q *authdb.Queries, st authdb.LockMFAStateRow) error {
+		if st.MfaRequired {
+			return ErrMFARequired
+		}
+		if err := q.ClearTOTP(ctx, userID); err != nil {
+			return fmt.Errorf("clear TOTP: %w", err)
+		}
+		return q.DeleteRecoveryCodes(ctx, userID)
+	})
+}
+
+// RegenerateRecoveryCodes replaces all recovery codes after a valid code.
+func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID uuid.UUID, code string) ([]string, error) {
+	var codes []string
+	err := s.withVerifiedMFA(ctx, userID, code, func(q *authdb.Queries, _ authdb.LockMFAStateRow) error {
+		var err error
+		codes, err = s.replaceRecoveryCodes(ctx, q, userID)
+		return err
+	})
+	return codes, err
+}
+
+// withVerifiedMFA checks a TOTP or recovery code for a signed-in user, then
+// runs fn in the same transaction.
+func (s *Service) withVerifiedMFA(ctx context.Context, userID uuid.UUID, code string, fn func(*authdb.Queries, authdb.LockMFAStateRow) error) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		st, err := q.LockMFAState(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("load MFA state: %w", err)
+		}
+		if st.MfaEnabledAt == nil {
+			return ErrMFANotEnabled
+		}
+		ok, err := s.checkSecondFactor(ctx, q, userID, st, code)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrInvalidCode
+		}
+		return fn(q, st)
+	})
+}
+
+// checkSecondFactor verifies a TOTP code (with replay protection) or
+// consumes a recovery code. The caller must hold the user row lock.
+func (s *Service) checkSecondFactor(ctx context.Context, q *authdb.Queries, userID uuid.UUID, st authdb.LockMFAStateRow, input string) (bool, error) {
+	if c, ok := isTOTPCode(input); ok {
+		secret, err := s.box.Open(st.MfaSecret, totpContext(userID))
+		if err != nil {
+			return false, fmt.Errorf("decrypt TOTP secret: %w", err)
+		}
+		step, ok := matchTOTP(string(secret), c, s.cfg.Now(), st.MfaLastStep)
+		if !ok {
+			return false, nil
+		}
+		return true, q.SetTOTPLastStep(ctx, authdb.SetTOTPLastStepParams{ID: userID, Step: step})
+	}
+	if len(normaliseRecoveryCode(input)) != 10 {
+		return false, nil
+	}
+	n, err := q.UseRecoveryCode(ctx, authdb.UseRecoveryCodeParams{
+		UserID: userID, CodeHash: s.recoveryHash(userID, input), Now: s.cfg.Now(),
+	})
+	if err != nil {
+		return false, fmt.Errorf("use recovery code: %w", err)
+	}
+	return n == 1, nil
+}
+
+func (s *Service) replaceRecoveryCodes(ctx context.Context, q *authdb.Queries, userID uuid.UUID) ([]string, error) {
+	if err := q.DeleteRecoveryCodes(ctx, userID); err != nil {
+		return nil, fmt.Errorf("delete recovery codes: %w", err)
+	}
+	codes := newRecoveryCodes()
+	for _, c := range codes {
+		if err := q.InsertRecoveryCode(ctx, authdb.InsertRecoveryCodeParams{
+			ID: uuid.Must(uuid.NewV7()), UserID: userID, CodeHash: s.recoveryHash(userID, c),
+		}); err != nil {
+			return nil, fmt.Errorf("store recovery code: %w", err)
+		}
+	}
+	return codes, nil
+}
+
+// CompleteMFA exchanges a login challenge and a TOTP or recovery code for a
+// session. Wrong codes count towards the identity lockout, and a challenge
+// allows at most challengeMaxAttempts tries.
+func (s *Service) CompleteMFA(ctx context.Context, challengeToken, code string, meta Meta) (Session, error) {
+	if challengeToken == "" || len(challengeToken) > 128 {
+		return Session{}, ErrChallengeInvalid
+	}
+	now := s.cfg.Now()
+	var (
+		sess      Session
+		outcome   error // reported after commit, so counters persist
+		succeeded bool
+	)
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		ch, err := q.LockMFAChallenge(ctx, hashToken(challengeToken))
+		if errors.Is(err, pgx.ErrNoRows) {
+			outcome = ErrChallengeInvalid
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("load challenge: %w", err)
+		}
+		if !now.Before(ch.ExpiresAt) || !ch.Active {
+			outcome = ErrChallengeInvalid
+			return q.DeleteMFAChallenge(ctx, ch.ID)
+		}
+		if isLocked(ch.LockedUntil, now) {
+			outcome = ErrInvalidCode
+			return nil
+		}
+		st, err := q.LockMFAState(ctx, ch.UserID)
+		if err != nil {
+			return fmt.Errorf("load MFA state: %w", err)
+		}
+		if st.MfaEnabledAt == nil {
+			outcome = ErrChallengeInvalid
+			return q.DeleteMFAChallenge(ctx, ch.ID)
+		}
+		ok, err := s.checkSecondFactor(ctx, q, ch.UserID, st, code)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			outcome = ErrInvalidCode
+			if err := s.recordFailure(ctx, q, ch.IdentityID, ch.FailedAttempts, now); err != nil {
+				return err
+			}
+			if ch.Attempts+1 >= challengeMaxAttempts {
+				return q.DeleteMFAChallenge(ctx, ch.ID)
+			}
+			return q.IncrementChallengeAttempts(ctx, ch.ID)
+		}
+		if err := q.RecordLoginSuccess(ctx, authdb.RecordLoginSuccessParams{ID: ch.IdentityID, Now: now}); err != nil {
+			return fmt.Errorf("record success: %w", err)
+		}
+		if err := q.DeleteMFAChallenge(ctx, ch.ID); err != nil {
+			return fmt.Errorf("consume challenge: %w", err)
+		}
+		sess, err = s.createSession(ctx, q, ch.UserID, meta)
+		succeeded = err == nil
+		return err
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	if !succeeded {
+		return Session{}, outcome
+	}
+	return sess, nil
+}

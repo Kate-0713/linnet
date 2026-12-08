@@ -51,11 +51,15 @@ func newEnv(t *testing.T) env {
 		t.Fatal(err)
 	}
 	c := &clock{t: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)}
-	return env{pool: pool, clock: c, svc: NewService(pool, NewHasher(testArgon2, 4), testSecret, Config{Now: c.Now})}
+	svc, err := NewService(pool, NewHasher(testArgon2, 4), testSecret, Config{Now: c.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env{pool: pool, clock: c, svc: svc}
 }
 
 // addUser creates an active user with a local identity and returns its ID.
-func (e env) addUser(t *testing.T, email, password string, h *Hasher) uuid.UUID {
+func (e env) addUser(t *testing.T, username, password string, h *Hasher) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
 	if h == nil {
@@ -66,11 +70,11 @@ func (e env) addUser(t *testing.T, email, password string, h *Hasher) uuid.UUID 
 		t.Fatal(err)
 	}
 	id := uuid.Must(uuid.NewV7())
-	if _, err := e.pool.Exec(ctx, `INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Test')`, id, email); err != nil {
+	if _, err := e.pool.Exec(ctx, `INSERT INTO users (id, username, display_name) VALUES ($1, $2, 'Test')`, id, username); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `INSERT INTO identities (id, user_id, provider, subject, password_hash) VALUES ($1, $2, 'local', lower($3), $4)`,
-		uuid.Must(uuid.NewV7()), id, email, hash); err != nil {
+	if _, err := e.pool.Exec(ctx, `INSERT INTO identities (id, user_id, provider, subject, password_hash) VALUES ($1, $2, 'local', $2::uuid::text, $3)`,
+		uuid.Must(uuid.NewV7()), id, hash); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -92,29 +96,34 @@ func TestLogin(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
-	kate := e.addUser(t, "Kate@Example.org", pw, nil)
-	inactive := e.addUser(t, "gone@example.org", pw, nil)
+	kate := e.addUser(t, "Kate", pw, nil)
+	inactive := e.addUser(t, "gone", pw, nil)
 	if _, err := e.pool.Exec(ctx, `UPDATE users SET active = false WHERE id = $1`, inactive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE users SET email = 'kate@example.org' WHERE id = $1`, kate); err != nil {
 		t.Fatal(err)
 	}
 
 	tests := []struct {
 		name     string
-		email    string
+		username string
 		password string
 		wantUser uuid.UUID
 	}{
-		{"exact email", "Kate@Example.org", pw, kate},
-		{"email is case-insensitive and trimmed", "  kate@example.ORG ", pw, kate},
-		{"wrong password", "kate@example.org", pw + "!", uuid.Nil},
-		{"unknown account", "nobody@example.org", pw, uuid.Nil},
-		{"empty email", "", pw, uuid.Nil},
-		{"inactive user with right password", "gone@example.org", pw, uuid.Nil},
-		{"oversized password", "kate@example.org", strings.Repeat("x", MaxPasswordLen+1), uuid.Nil},
+		{"exact username", "Kate", pw, kate},
+		{"username is case-insensitive and trimmed", "  kATE ", pw, kate},
+		{"email is not a login name", "kate@example.org", pw, uuid.Nil},
+		{"local identity subject (user ID) is not a login name", kate.String(), pw, uuid.Nil},
+		{"wrong password", "kate", pw + "!", uuid.Nil},
+		{"unknown account", "nobody", pw, uuid.Nil},
+		{"empty username", "", pw, uuid.Nil},
+		{"inactive user with right password", "gone", pw, uuid.Nil},
+		{"oversized password", "kate", strings.Repeat("x", MaxPasswordLen+1), uuid.Nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, err := e.svc.Login(ctx, tt.email, tt.password, Meta{UserAgent: "test", IP: "192.0.2.1"})
+			res, err := e.svc.Login(ctx, tt.username, tt.password, Meta{UserAgent: "test", IP: "192.0.2.1"})
 			if tt.wantUser == uuid.Nil {
 				if !errors.Is(err, ErrInvalidCredentials) {
 					t.Fatalf("err = %v, want ErrInvalidCredentials", err)
@@ -124,7 +133,11 @@ func TestLogin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s.UserID != tt.wantUser || s.Token == "" || len(s.CSRFToken) < 32 || s.Email != "Kate@Example.org" {
+			if res.Session == nil || res.Challenge != nil {
+				t.Fatalf("result = %+v, want a session", res)
+			}
+			s := *res.Session
+			if s.UserID != tt.wantUser || s.Token == "" || len(s.CSRFToken) < 32 || s.Username != "Kate" || s.Email != "kate@example.org" {
 				t.Errorf("session = %+v", s)
 			}
 			// The token itself is never stored.
@@ -136,13 +149,13 @@ func TestLogin(t *testing.T) {
 	}
 
 	t.Run("success resets the failure counter", func(t *testing.T) {
-		if _, err := e.svc.Login(ctx, "kate@example.org", "wrong-password!", Meta{}); !errors.Is(err, ErrInvalidCredentials) {
+		if _, err := e.svc.Login(ctx, "kate", "wrong-password!", Meta{}); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatal(err)
 		}
 		if n, _ := e.failures(t, kate); n == 0 {
 			t.Fatal("failure was not counted")
 		}
-		if _, err := e.svc.Login(ctx, "kate@example.org", pw, Meta{}); err != nil {
+		if _, err := e.svc.Login(ctx, "kate", pw, Meta{}); err != nil {
 			t.Fatal(err)
 		}
 		if n, until := e.failures(t, kate); n != 0 || until != nil {
@@ -155,10 +168,10 @@ func TestLoginLockout(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
-	user := e.addUser(t, "kate@example.org", pw, nil)
+	user := e.addUser(t, "kate", pw, nil)
 	wrong := func() {
 		t.Helper()
-		if _, err := e.svc.Login(ctx, "kate@example.org", "wrong password!!", Meta{}); !errors.Is(err, ErrInvalidCredentials) {
+		if _, err := e.svc.Login(ctx, "kate", "wrong password!!", Meta{}); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("err = %v", err)
 		}
 	}
@@ -175,7 +188,7 @@ func TestLoginLockout(t *testing.T) {
 		t.Fatalf("after 5 failures: n=%d until=%v", n, until)
 	}
 
-	if _, err := e.svc.Login(ctx, "kate@example.org", pw, Meta{}); !errors.Is(err, ErrInvalidCredentials) {
+	if _, err := e.svc.Login(ctx, "kate", pw, Meta{}); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatal("correct password accepted while locked")
 	}
 	if n, _ := e.failures(t, user); n != 5 {
@@ -189,7 +202,7 @@ func TestLoginLockout(t *testing.T) {
 	}
 
 	e.clock.Add(121 * time.Second)
-	if _, err := e.svc.Login(ctx, "kate@example.org", pw, Meta{}); err != nil {
+	if _, err := e.svc.Login(ctx, "kate", pw, Meta{}); err != nil {
 		t.Fatalf("login after lock expired: %v", err)
 	}
 }
@@ -198,12 +211,12 @@ func TestLoginLockout(t *testing.T) {
 func TestLoginLockoutUnderConcurrency(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	user := e.addUser(t, "kate@example.org", pw, nil)
+	user := e.addUser(t, "kate", pw, nil)
 	var wg sync.WaitGroup
 	var accepted atomic.Int32
 	for range 12 {
 		wg.Go(func() {
-			if _, err := e.svc.Login(context.Background(), "kate@example.org", "wrong password!!", Meta{}); err == nil {
+			if _, err := e.svc.Login(context.Background(), "kate", "wrong password!!", Meta{}); err == nil {
 				accepted.Add(1)
 			}
 		})
@@ -236,8 +249,8 @@ func TestLoginUpgradesWeakHash(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	weak := NewHasher(Argon2Params{MemoryKiB: 32, Time: 1, Threads: 1}, 1)
-	user := e.addUser(t, "kate@example.org", pw, weak)
-	if _, err := e.svc.Login(ctx, "kate@example.org", pw, Meta{}); err != nil {
+	user := e.addUser(t, "kate", pw, weak)
+	if _, err := e.svc.Login(ctx, "kate", pw, Meta{}); err != nil {
 		t.Fatal(err)
 	}
 	var hash string
@@ -247,7 +260,7 @@ func TestLoginUpgradesWeakHash(t *testing.T) {
 	if !strings.Contains(hash, "m=64,t=1,p=1") {
 		t.Errorf("hash not upgraded: %s", hash)
 	}
-	if _, err := e.svc.Login(ctx, "kate@example.org", pw, Meta{}); err != nil {
+	if _, err := e.svc.Login(ctx, "kate", pw, Meta{}); err != nil {
 		t.Fatalf("login with upgraded hash: %v", err)
 	}
 }
@@ -256,14 +269,14 @@ func TestSessions(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
-	user := e.addUser(t, "kate@example.org", pw, nil)
+	user := e.addUser(t, "kate", pw, nil)
 	login := func() Session {
 		t.Helper()
-		s, err := e.svc.Login(ctx, "kate@example.org", pw, Meta{})
+		res, err := e.svc.Login(ctx, "kate", pw, Meta{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s
+		return *res.Session
 	}
 	lastSeen := func(id uuid.UUID) time.Time {
 		t.Helper()
@@ -384,6 +397,7 @@ func TestSessions(t *testing.T) {
 func validSetup(token string) SetupInput {
 	return SetupInput{
 		SetupToken:  token,
+		Username:    "kate",
 		Email:       "kate@example.org",
 		DisplayName: "Kate",
 		Password:    pw,
@@ -411,7 +425,7 @@ func TestSetup(t *testing.T) {
 	})
 
 	t.Run("validation lists every bad field", func(t *testing.T) {
-		in := SetupInput{SetupToken: token, Email: "Kate <kate@example.org>", Password: "short",
+		in := SetupInput{SetupToken: token, Username: "kate@example.org", Email: "Kate <kate@example.org>", Password: "short",
 			Department: DepartmentInput{Slug: "IT Dept", TicketPrefix: "it"}}
 		_, err := e.svc.Setup(ctx, in, Meta{})
 		var fe validate.FieldErrors
@@ -423,7 +437,7 @@ func TestSetup(t *testing.T) {
 			fields = append(fields, k)
 		}
 		slices.Sort(fields)
-		want := []string{"department.name", "department.slug", "department.ticket_prefix", "display_name", "email", "password"}
+		want := []string{"department.name", "department.slug", "department.ticket_prefix", "display_name", "email", "password", "username"}
 		if !slices.Equal(fields, want) {
 			t.Errorf("fields = %v, want %v", fields, want)
 		}
@@ -442,7 +456,7 @@ func TestSetup(t *testing.T) {
 			t.Fatal(err)
 		}
 		admin = s
-		if s.Token == "" || s.Email != "kate@example.org" {
+		if s.Token == "" || s.Username != "kate" || s.Email != "kate@example.org" {
 			t.Errorf("session = %+v", s)
 		}
 	})
@@ -462,14 +476,14 @@ func TestSetup(t *testing.T) {
 	})
 
 	t.Run("admin can log in", func(t *testing.T) {
-		if _, err := e.svc.Login(ctx, "KATE@example.org", pw, Meta{}); err != nil {
+		if _, err := e.svc.Login(ctx, "KATE", pw, Meta{}); err != nil {
 			t.Fatal(err)
 		}
 	})
 
 	t.Run("second setup refused", func(t *testing.T) {
 		in := validSetup(token)
-		in.Email = "mallory@example.org"
+		in.Username, in.Email = "mallory", ""
 		if _, err := e.svc.Setup(ctx, in, Meta{}); !errors.Is(err, ErrSetupDone) {
 			t.Fatalf("err = %v", err)
 		}
@@ -487,7 +501,7 @@ func TestSetupConcurrent(t *testing.T) {
 	for i := range 6 {
 		wg.Go(func() {
 			in := validSetup(e.svc.SetupToken())
-			in.Email = "admin" + string(rune('a'+i)) + "@example.org"
+			in.Username, in.Email = "admin"+string(rune('a'+i)), ""
 			in.Department.Slug, in.Department.TicketPrefix = "d"+string(rune('a'+i)), "D"+string(rune('A'+i))
 			_, err := e.svc.Setup(context.Background(), in, Meta{})
 			switch {
@@ -517,5 +531,19 @@ func TestSetupTokenDerivation(t *testing.T) {
 	}
 	if len(a) != 23 || strings.Count(a, "-") != 3 {
 		t.Errorf("format %q, want xxxxx-xxxxx-xxxxx-xxxxx", a)
+	}
+}
+
+func TestSetupWithoutEmail(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	in := validSetup(e.svc.SetupToken())
+	in.Email = ""
+	s, err := e.svc.Setup(context.Background(), in, Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Email != "" || s.Username != "kate" {
+		t.Errorf("session = %+v", s)
 	}
 }

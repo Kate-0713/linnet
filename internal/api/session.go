@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -80,8 +81,19 @@ func (s *Sessions) Middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
+		if sess.MFAEnrolmentRequired && !mfaEnrolmentAllowed(r.URL.Path) {
+			writeProblem(w, http.StatusForbidden, "MFA enrolment required: set up an authenticator app first")
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess)))
 	})
+}
+
+// mfaEnrolmentAllowed lists what a session that must enrol in MFA can
+// reach: the auth endpoints (session, logout, enrolment) and anything
+// outside the API (the SPA's static files). Fail closed for the rest.
+func mfaEnrolmentAllowed(path string) bool {
+	return strings.HasPrefix(path, "/api/v1/auth/") || !strings.HasPrefix(path, "/api/")
 }
 
 func (s *Sessions) setCookie(w http.ResponseWriter, sess auth.Session) {

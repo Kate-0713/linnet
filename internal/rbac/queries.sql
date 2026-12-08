@@ -24,8 +24,8 @@ WHERE u.id = @user_id AND d.id = @department_id;
 -- name: InsertBuiltinRole :exec
 -- Creates a built-in role on first start; an existing one is left to
 -- MergeBuiltinRole.
-INSERT INTO roles (id, key, name, scope, permissions, builtin_baseline, built_in)
-VALUES (@id, @key::text, @name, @scope, @permissions, @permissions, true)
+INSERT INTO roles (id, key, name, scope, permissions, builtin_baseline, built_in, require_mfa)
+VALUES (@id, @key::text, @name, @scope, @permissions, @permissions, true, @require_mfa)
 ON CONFLICT (key) DO NOTHING;
 
 -- name: LockBuiltinRole :one
@@ -56,3 +56,8 @@ WHERE id = @id AND NOT built_in;
 
 -- name: RoleIsBuiltin :one
 SELECT built_in FROM roles WHERE id = @id;
+
+-- name: SetRoleRequireMFA :execrows
+-- Allowed on every role, including locked built-ins: it is a security
+-- policy, not part of the role's permissions.
+UPDATE roles SET require_mfa = @require_mfa WHERE id = @id;

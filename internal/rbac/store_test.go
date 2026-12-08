@@ -70,9 +70,9 @@ func TestPermissionsFor(t *testing.T) {
 	exec(t, pool, `INSERT INTO departments (id, name, slug, ticket_prefix, archived_at) VALUES
 		($1, 'IT', 'it', 'IT', NULL), ($2, 'Facilities', 'facilities', 'FAC', NULL), ($3, 'Old', 'old', 'OLD', now())`, it, fac, archived)
 	for _, u := range []uuid.UUID{tech, requester, admin, auditor, both, nobody, rogue} {
-		exec(t, pool, `INSERT INTO users (id, display_name) VALUES ($1, 'u')`, u)
+		exec(t, pool, `INSERT INTO users (id, username, display_name) VALUES ($1, $1::uuid::text, 'u')`, u)
 	}
-	exec(t, pool, `INSERT INTO users (id, display_name, active) VALUES ($1, 'gone', false)`, inactive)
+	exec(t, pool, `INSERT INTO users (id, username, display_name, active) VALUES ($1, $1::uuid::text, 'gone', false)`, inactive)
 	// A custom department role that someone stuffed a global permission into
 	// by hand, bypassing Validate.
 	exec(t, pool, `INSERT INTO roles (id, name, scope, permissions) VALUES ($1, 'Rogue', 'department', '{ticket.read,system.admin}')`, rogueRole)
@@ -300,7 +300,7 @@ func TestUpdateRole(t *testing.T) {
 
 	t.Run("edits take effect for members", func(t *testing.T) {
 		u, d := newID(), newID()
-		exec(t, pool, `INSERT INTO users (id, display_name) VALUES ($1, 'T')`, u)
+		exec(t, pool, `INSERT INTO users (id, username, display_name) VALUES ($1, $1::uuid::text, 'T')`, u)
 		exec(t, pool, `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT')`, d)
 		exec(t, pool, `INSERT INTO memberships (user_id, department_id, role_id) VALUES ($1, $2, $3)`, u, d, roleID(t, pool, rbac.RoleTechnician))
 		got, err := store.PermissionsFor(ctx, u, d)
@@ -324,7 +324,7 @@ func TestDeleteRole(t *testing.T) {
 	unused, held := newID(), newID()
 	exec(t, pool, `INSERT INTO roles (id, name, scope) VALUES ($1, 'Unused', 'department'), ($2, 'Held', 'department')`, unused, held)
 	u, d := newID(), newID()
-	exec(t, pool, `INSERT INTO users (id, display_name) VALUES ($1, 'T')`, u)
+	exec(t, pool, `INSERT INTO users (id, username, display_name) VALUES ($1, $1::uuid::text, 'T')`, u)
 	exec(t, pool, `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT')`, d)
 	exec(t, pool, `INSERT INTO memberships (user_id, department_id, role_id) VALUES ($1, $2, $3)`, u, d, held)
 
@@ -347,4 +347,57 @@ func TestDeleteRole(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRequireMFA(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+	if err := store.EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireMFA := func(key string) bool {
+		t.Helper()
+		var v bool
+		if err := pool.QueryRow(ctx, `SELECT require_mfa FROM roles WHERE key = $1`, key).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	t.Run("initial values", func(t *testing.T) {
+		for _, r := range rbac.BuiltinRoles() {
+			if got := requireMFA(r.Key); got != (r.Key == rbac.RoleSystemAdmin) {
+				t.Errorf("%s require_mfa = %v", r.Key, got)
+			}
+		}
+	})
+
+	t.Run("settable on the locked system admin role", func(t *testing.T) {
+		if err := store.SetRequireMFA(ctx, roleID(t, pool, rbac.RoleSystemAdmin), false); err != nil {
+			t.Fatal(err)
+		}
+		if requireMFA(rbac.RoleSystemAdmin) {
+			t.Error("not changed")
+		}
+	})
+
+	t.Run("admin's setting survives restart", func(t *testing.T) {
+		if err := store.SetRequireMFA(ctx, roleID(t, pool, rbac.RoleTechnician), true); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.EnsureBuiltinRoles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if requireMFA(rbac.RoleSystemAdmin) || !requireMFA(rbac.RoleTechnician) {
+			t.Error("EnsureBuiltinRoles overwrote require_mfa")
+		}
+	})
+
+	t.Run("unknown role", func(t *testing.T) {
+		if err := store.SetRequireMFA(ctx, newID(), true); !errors.Is(err, rbac.ErrRoleNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }

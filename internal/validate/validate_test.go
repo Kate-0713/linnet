@@ -23,6 +23,20 @@ func TestEmail(t *testing.T) {
 	}
 }
 
+func TestUsername(t *testing.T) {
+	tests := map[string]bool{
+		"kate": true, "Kate.OGrady": true, "k_o-1": true, "1kate": true,
+		strings.Repeat("a", 64): true, strings.Repeat("a", 65): false,
+		"": false, ".kate": false, "-kate": false, "kate@example.org": false,
+		"kate o": false, "kat\u00e9": false, "DOMAIN\\kate": false,
+	}
+	for in, want := range tests {
+		if got := Username(in); got != want {
+			t.Errorf("Username(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 func TestSlugAndPrefix(t *testing.T) {
 	slugs := map[string]bool{"it": true, "side-work-client-a": true, "IT": false, "-it": false, "it--x": false, "": false, strings.Repeat("a", 64): false}
 	for in, want := range slugs {

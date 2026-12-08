@@ -42,7 +42,12 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/setup", ah.setup)
 	mux.HandleFunc("GET /api/v1/auth/session", ah.session)
 	mux.HandleFunc("POST /api/v1/auth/login", ah.login)
+	mux.HandleFunc("POST /api/v1/auth/login/mfa", ah.loginMFA)
 	mux.HandleFunc("POST /api/v1/auth/logout", ah.logout)
+	mux.HandleFunc("POST /api/v1/auth/mfa/totp", ah.beginTOTP)
+	mux.HandleFunc("POST /api/v1/auth/mfa/totp/confirm", ah.confirmTOTP)
+	mux.HandleFunc("POST /api/v1/auth/mfa/totp/disable", ah.disableTOTP)
+	mux.HandleFunc("POST /api/v1/auth/mfa/recovery-codes", ah.regenerateRecoveryCodes)
 
 	cop := http.NewCrossOriginProtection()
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

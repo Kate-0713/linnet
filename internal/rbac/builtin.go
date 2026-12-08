@@ -12,6 +12,9 @@ type BuiltinRole struct {
 	Scope       Scope
 	Permissions []Permission
 	Locked      bool
+	// RequireMFA is the initial require_mfa setting. Admins own it after
+	// the role is created, so upgrades never change it.
+	RequireMFA bool
 }
 
 // Built-in role keys.
@@ -57,7 +60,8 @@ func BuiltinRoles() []BuiltinRole {
 			Permissions: []Permission{SystemAdmin},
 			// Locked so there is always one role that can recover any
 			// misconfiguration.
-			Locked: true,
+			Locked:     true,
+			RequireMFA: true,
 		},
 		{
 			// Read-only across all departments, including internal notes.

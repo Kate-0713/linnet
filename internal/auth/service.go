@@ -14,12 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/auth/authdb"
+	"github.com/kate-0713/linnet/internal/secretbox"
 )
 
 var (
 	// ErrInvalidCredentials covers every failed login: unknown account,
 	// wrong password, locked or inactive. Callers must not tell them apart.
-	ErrInvalidCredentials = errors.New("auth: invalid email or password")
+	ErrInvalidCredentials = errors.New("auth: invalid username or password")
 	// ErrNoSession means the session token is missing, unknown or expired.
 	ErrNoSession = errors.New("auth: no valid session")
 )
@@ -41,6 +42,8 @@ type Config struct {
 	MaxFailures int
 	LockBase    time.Duration
 	LockMax     time.Duration
+	// Issuer names this instance in authenticator apps.
+	Issuer string
 	// Now is the clock; tests replace it.
 	Now func() time.Time
 }
@@ -61,6 +64,9 @@ func (c *Config) defaults() {
 	if c.LockMax == 0 {
 		c.LockMax = 15 * time.Minute
 	}
+	if c.Issuer == "" {
+		c.Issuer = "Linnet"
+	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
@@ -74,20 +80,26 @@ type Service struct {
 	db         DB
 	q          *authdb.Queries
 	hasher     *Hasher
+	box        *secretbox.Box
 	cfg        Config
 	setupToken string
 }
 
 // NewService returns a Service. secretKey is LINNET_SECRET_KEY.
-func NewService(db DB, hasher *Hasher, secretKey []byte, cfg Config) *Service {
+func NewService(db DB, hasher *Hasher, secretKey []byte, cfg Config) (*Service, error) {
 	cfg.defaults()
+	box, err := secretbox.New(secretKey)
+	if err != nil {
+		return nil, err
+	}
 	return &Service{
 		db:         db,
 		q:          authdb.New(db),
 		hasher:     hasher,
+		box:        box,
 		cfg:        cfg,
 		setupToken: deriveSetupToken(secretKey),
-	}
+	}, nil
 }
 
 // Meta describes the client a session was created from (shown to the user
@@ -101,30 +113,62 @@ type Meta struct {
 type Session struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
+	Username    string
 	Email       string
 	DisplayName string
 	CSRFToken   string
 	ExpiresAt   time.Time
+	MFAEnabled  bool
+	// MFAEnrolmentRequired is set when the user holds a role that requires
+	// MFA but has not enrolled. The session then only reaches the auth
+	// endpoints, so the user can enrol and nothing else.
+	MFAEnrolmentRequired bool
 	// Token is the cookie value. Set only when the session is created.
 	Token string
 }
 
-// Login checks a local email and password and starts a session.
-func (s *Service) Login(ctx context.Context, email, password string, meta Meta) (Session, error) {
-	email = strings.TrimSpace(email)
-	if email == "" || len(password) > MaxPasswordLen {
+// Challenge is the second login step for a user with MFA. Its token is
+// exchanged, with a TOTP or recovery code, for a session by CompleteMFA.
+type Challenge struct {
+	Token     string
+	ExpiresAt time.Time
+}
+
+// LoginResult holds exactly one of Session or Challenge.
+type LoginResult struct {
+	Session   *Session
+	Challenge *Challenge
+}
+
+// Challenge limits.
+const (
+	challengeTTL         = 5 * time.Minute
+	challengeMaxAttempts = 5
+)
+
+// Login checks a local username and password. Usernames are
+// case-insensitive. Users without MFA get a session; users with MFA get a
+// challenge for CompleteMFA.
+//
+// For MFA users a correct password does not reset the failure counter:
+// only a completed second factor does, so alternating password and code
+// guesses can't escape the lockout.
+func (s *Service) Login(ctx context.Context, username, password string, meta Meta) (LoginResult, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || len(username) > 64 || len(password) > MaxPasswordLen {
 		s.hasher.VerifyDummy(ctx, password)
-		return Session{}, ErrInvalidCredentials
+		return LoginResult{}, ErrInvalidCredentials
 	}
 	now := s.cfg.Now()
 
 	var (
 		userID    uuid.UUID
 		wrongPass bool
+		challenge *Challenge
 	)
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		row, err := q.LockLocalLogin(ctx, email)
+		row, err := q.LockLocalLogin(ctx, username)
 		if errors.Is(err, pgx.ErrNoRows) {
 			s.hasher.VerifyDummy(ctx, password)
 			return ErrInvalidCredentials
@@ -132,7 +176,7 @@ func (s *Service) Login(ctx context.Context, email, password string, meta Meta) 
 		if err != nil {
 			return fmt.Errorf("load identity: %w", err)
 		}
-		if row.PasswordHash == nil || !row.Active || (row.LockedUntil != nil && now.Before(*row.LockedUntil)) {
+		if row.PasswordHash == nil || !row.Active || isLocked(row.LockedUntil, now) {
 			// Same work as a real check, and no counting: a locked account
 			// is not pushed further into lockout by the attacker.
 			s.hasher.VerifyDummy(ctx, password)
@@ -143,14 +187,8 @@ func (s *Service) Login(ctx context.Context, email, password string, meta Meta) 
 			return fmt.Errorf("verify password: %w", err)
 		}
 		if !ok {
-			failed := row.FailedAttempts + 1
-			var until *time.Time
-			if lock := s.lockFor(int(failed)); lock > 0 {
-				t := now.Add(lock)
-				until = &t
-			}
-			if err := q.RecordLoginFailure(ctx, authdb.RecordLoginFailureParams{ID: row.IdentityID, FailedAttempts: failed, LockedUntil: until}); err != nil {
-				return fmt.Errorf("record failure: %w", err)
+			if err := s.recordFailure(ctx, q, row.IdentityID, row.FailedAttempts, now); err != nil {
+				return err
 			}
 			// Return nil so the counter commits; report the failure after.
 			wrongPass = true
@@ -164,19 +202,60 @@ func (s *Service) Login(ctx context.Context, email, password string, meta Meta) 
 			}
 			newHash = &h
 		}
+		if row.MfaEnabled {
+			if newHash != nil {
+				if err := q.SetPasswordHash(ctx, authdb.SetPasswordHashParams{ID: row.IdentityID, PasswordHash: newHash}); err != nil {
+					return fmt.Errorf("upgrade hash: %w", err)
+				}
+			}
+			c := Challenge{Token: randomToken(), ExpiresAt: now.Add(challengeTTL)}
+			if err := q.CreateMFAChallenge(ctx, authdb.CreateMFAChallengeParams{
+				ID: uuid.Must(uuid.NewV7()), TokenHash: hashToken(c.Token), UserID: row.UserID,
+				IdentityID: row.IdentityID, ExpiresAt: c.ExpiresAt,
+			}); err != nil {
+				return fmt.Errorf("create MFA challenge: %w", err)
+			}
+			challenge = &c
+			return nil
+		}
 		if err := q.RecordLoginSuccess(ctx, authdb.RecordLoginSuccessParams{ID: row.IdentityID, Now: now, NewHash: newHash}); err != nil {
 			return fmt.Errorf("record success: %w", err)
 		}
 		userID = row.UserID
 		return nil
 	})
+	switch {
+	case err != nil:
+		return LoginResult{}, err
+	case wrongPass:
+		return LoginResult{}, ErrInvalidCredentials
+	case challenge != nil:
+		return LoginResult{Challenge: challenge}, nil
+	}
+	sess, err := s.createSession(ctx, s.q, userID, meta)
 	if err != nil {
-		return Session{}, err
+		return LoginResult{}, err
 	}
-	if wrongPass {
-		return Session{}, ErrInvalidCredentials
+	return LoginResult{Session: &sess}, nil
+}
+
+func isLocked(until *time.Time, now time.Time) bool {
+	return until != nil && now.Before(*until)
+}
+
+// recordFailure counts a failed password or second-factor attempt and locks
+// the identity once the policy says so.
+func (s *Service) recordFailure(ctx context.Context, q *authdb.Queries, identityID uuid.UUID, previous int32, now time.Time) error {
+	failed := previous + 1
+	var until *time.Time
+	if lock := s.lockFor(int(failed)); lock > 0 {
+		t := now.Add(lock)
+		until = &t
 	}
-	return s.createSession(ctx, s.q, userID, meta)
+	if err := q.RecordLoginFailure(ctx, authdb.RecordLoginFailureParams{ID: identityID, FailedAttempts: failed, LockedUntil: until}); err != nil {
+		return fmt.Errorf("record failure: %w", err)
+	}
+	return nil
 }
 
 // lockFor returns how long to lock after the given number of consecutive
@@ -219,7 +298,8 @@ func (s *Service) createSession(ctx context.Context, q *authdb.Queries, userID u
 	if err != nil {
 		return Session{}, fmt.Errorf("load new session: %w", err)
 	}
-	sess.Email, sess.DisplayName = deref(row.Email), row.DisplayName
+	sess.Username, sess.Email, sess.DisplayName = row.Username, deref(row.Email), row.DisplayName
+	sess.MFAEnabled, sess.MFAEnrolmentRequired = row.MfaEnabled, row.MfaEnrolmentRequired
 	return sess, nil
 }
 
@@ -248,10 +328,14 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 	return Session{
 		ID:          row.ID,
 		UserID:      row.UserID,
+		Username:    row.Username,
 		Email:       deref(row.Email),
 		DisplayName: row.DisplayName,
 		CSRFToken:   row.CsrfToken,
 		ExpiresAt:   row.ExpiresAt,
+
+		MFAEnabled:           row.MfaEnabled,
+		MFAEnrolmentRequired: row.MfaEnrolmentRequired,
 	}, nil
 }
 
@@ -263,10 +347,18 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	return s.q.DeleteSessionByToken(ctx, hashToken(token))
 }
 
-// PurgeSessions deletes expired and idle sessions. Safe on every replica.
+// PurgeSessions deletes expired and idle sessions and expired MFA
+// challenges. Safe on every replica.
 func (s *Service) PurgeSessions(ctx context.Context) (int64, error) {
 	now := s.cfg.Now()
-	return s.q.DeleteExpiredSessions(ctx, authdb.DeleteExpiredSessionsParams{Now: now, IdleCutoff: now.Add(-s.cfg.IdleTimeout)})
+	n, err := s.q.DeleteExpiredSessions(ctx, authdb.DeleteExpiredSessionsParams{Now: now, IdleCutoff: now.Add(-s.cfg.IdleTimeout)})
+	if err != nil {
+		return n, err
+	}
+	if _, err := s.q.DeleteExpiredChallenges(ctx, now); err != nil {
+		return n, err
+	}
+	return n, nil
 }
 
 func randomToken() string {

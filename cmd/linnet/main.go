@@ -73,7 +73,12 @@ func run(args []string, log *slog.Logger) error {
 	}
 
 	// Four concurrent hashes at 19 MiB each bounds login memory to ~76 MiB.
-	authSvc := auth.NewService(pool, auth.NewHasher(auth.DefaultArgon2, 4), cfg.SecretKey, auth.Config{})
+	authSvc, err := auth.NewService(pool, auth.NewHasher(auth.DefaultArgon2, 4), cfg.SecretKey, auth.Config{
+		Issuer: "Linnet (" + cfg.BaseURL.Host + ")",
+	})
+	if err != nil {
+		return err
+	}
 
 	needed, err := authSvc.SetupNeeded(ctx)
 	if err != nil {

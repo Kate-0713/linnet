@@ -35,7 +35,7 @@ func TestAuthzDepartmentIsolation(t *testing.T) {
 		args []any
 	}{
 		{`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT'), ($2, 'Side work – Client A', 'client-a', 'CA')`, []any{it, clientA}},
-		{`INSERT INTO users (id, display_name) VALUES ($1, 'Tech'), ($2, 'Client')`, []any{tech, client}},
+		{`INSERT INTO users (id, username, display_name) VALUES ($1, 'tech', 'Tech'), ($2, 'client', 'Client')`, []any{tech, client}},
 		{`INSERT INTO memberships (user_id, department_id, role_id) SELECT $1, $2, id FROM roles WHERE key = 'technician'`, []any{tech, it}},
 		{`INSERT INTO memberships (user_id, department_id, role_id) SELECT $1, $2, id FROM roles WHERE key = 'requester'`, []any{client, clientA}},
 	} {

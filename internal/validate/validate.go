@@ -49,11 +49,17 @@ func Email(s string) bool {
 	return err == nil && a.Address == s && a.Name == ""
 }
 
-// These mirror the CHECK constraints on departments.
+// These mirror CHECK constraints in the schema.
 var (
+	usernameRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	slugRe         = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	ticketPrefixRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,9}$`)
 )
+
+// Username reports whether s is a valid username: 1 to 64 letters, digits,
+// dots, hyphens or underscores, starting with a letter or digit. This fits
+// AD sAMAccountName and POSIX uid conventions, and an email can't pass.
+func Username(s string) bool { return usernameRe.MatchString(s) }
 
 // Slug reports whether s is a valid department slug.
 func Slug(s string) bool { return len(s) <= 63 && slugRe.MatchString(s) }

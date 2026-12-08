@@ -141,7 +141,7 @@ func seed(t *testing.T, pool *pgxpool.Pool) fixture {
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO users (id, email, display_name) VALUES ($1, 'Kate@Example.org', 'Kate'), ($2, 'sam@example.org', 'Sam')`, []any{f.user, f.user2}},
+		{`INSERT INTO users (id, username, email, display_name) VALUES ($1, 'Kate', 'Kate@Example.org', 'Kate'), ($2, 'sam', 'sam@example.org', 'Sam')`, []any{f.user, f.user2}},
 		{`INSERT INTO auth_providers (id, kind, name) VALUES ($1, 'oidc', 'Entra'), ($2, 'ldap', 'Zentyal')`, []any{f.oidc, f.ldap}},
 		{`INSERT INTO identities (id, user_id, provider, subject, password_hash) VALUES ($1, $2, 'local', 'kate', '$argon2id$stub')`, []any{newID(), f.user}},
 		{`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT')`, []any{f.dept}},
@@ -181,9 +181,12 @@ func TestSchemaConstraints(t *testing.T) {
 		wantConstraint string
 	}{
 		// users
-		{"email unique ignoring case", `INSERT INTO users (id, email, display_name) VALUES ($1, 'kate@example.org', 'Dup')`, []any{newID()}, unique, "users_email_lower_key"},
-		{"email optional", `INSERT INTO users (id, display_name) VALUES ($1, 'No Mail')`, []any{newID()}, ok, ""},
-		{"blank email rejected", `INSERT INTO users (id, email, display_name) VALUES ($1, '  ', 'Blank')`, []any{newID()}, check, "users_email_not_blank"},
+		{"email unique ignoring case", `INSERT INTO users (id, username, email, display_name) VALUES ($1, $1::uuid::text, 'kate@example.org', 'Dup')`, []any{newID()}, unique, "users_email_lower_key"},
+		{"email optional", `INSERT INTO users (id, username, display_name) VALUES ($1, $1::uuid::text, 'No Mail')`, []any{newID()}, ok, ""},
+		{"username unique ignoring case", `INSERT INTO users (id, username, display_name) VALUES ($1, 'KATE', 'Dup')`, []any{newID()}, unique, "users_username_lower_key"},
+		{"username required", `INSERT INTO users (id, display_name) VALUES ($1, 'Anon')`, []any{newID()}, "23502", ""},
+		{"username format enforced", `INSERT INTO users (id, username, display_name) VALUES ($1, 'kate@example.org', 'At')`, []any{newID()}, check, "users_username_format"},
+		{"blank email rejected", `INSERT INTO users (id, username, email, display_name) VALUES ($1, $1::uuid::text, '  ', 'Blank')`, []any{newID()}, check, "users_email_not_blank"},
 		{"mfa enabled needs secret", `UPDATE users SET mfa_enabled_at = now() WHERE id = $1`, []any{f.user}, check, "users_mfa_enabled_needs_secret"},
 
 		// identities
@@ -268,7 +271,7 @@ func TestUpdatedAtTrigger(t *testing.T) {
 	}
 	id := newID()
 	// Backdate both columns, then update: the trigger must move updated_at only.
-	if _, err := pool.Exec(ctx, `INSERT INTO users (id, display_name, created_at, updated_at) VALUES ($1, 'T', now() - interval '1 day', now() - interval '1 day')`, id); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, username, display_name, created_at, updated_at) VALUES ($1, $1::uuid::text, 'T', now() - interval '1 day', now() - interval '1 day')`, id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE users SET display_name = 'T2' WHERE id = $1`, id); err != nil {
@@ -329,5 +332,90 @@ func TestMigration2Backfill(t *testing.T) {
 	}
 	if len(precedences) != 2 || precedences[0] == precedences[1] {
 		t.Errorf("precedences = %v, want two distinct values", precedences)
+	}
+}
+
+// Migration 00004 derives usernames for existing users and re-keys local
+// identities to the user ID.
+func TestMigration4Usernames(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t)
+	ctx := context.Background()
+	p, err := newProvider(pool, Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := p.UpTo(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	kate, kate2, odd, noLocal := newID(), newID(), newID(), newID()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO users (id, display_name) VALUES ($1, 'a'), ($2, 'b'), ($3, 'c'), ($4, 'd')`, []any{kate, kate2, odd, noLocal}},
+		{`INSERT INTO identities (id, user_id, provider, subject) VALUES
+			($1, $2, 'local', 'kate@example.org'), ($3, $4, 'local', 'KATE@other.org'), ($5, $6, 'local', '..j o+e@x')`,
+			[]any{newID(), kate, newID(), kate2, newID(), odd}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.Up(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	want := map[uuid.UUID]string{kate: "kate", kate2: "KATE-2", odd: "joe", noLocal: "user"}
+	for id, name := range want {
+		var got, subject string
+		if err := pool.QueryRow(ctx, `SELECT username FROM users WHERE id = $1`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != name {
+			t.Errorf("username = %q, want %q", got, name)
+		}
+		err := pool.QueryRow(ctx, `SELECT subject FROM identities WHERE user_id = $1 AND provider = 'local'`, id).Scan(&subject)
+		if err == nil && subject != id.String() {
+			t.Errorf("local subject = %q, want the user ID", subject)
+		}
+	}
+}
+
+// Migration 00005 turns on require_mfa for an existing System admin role.
+func TestMigration5RequireMFABackfill(t *testing.T) {
+	t.Parallel()
+	pool := pgtest.New(t)
+	ctx := context.Background()
+	p, err := newProvider(pool, Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := p.UpTo(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO roles (id, key, name, scope, built_in, builtin_baseline) VALUES
+		($1, 'system.admin', 'System admin', 'global', true, '{system.admin}'),
+		($2, 'technician', 'Technician', 'department', true, '{}')`, newID(), newID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `SELECT key, require_mfa FROM roles`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var req bool
+		if err := rows.Scan(&key, &req); err != nil {
+			t.Fatal(err)
+		}
+		if req != (key == "system.admin") {
+			t.Errorf("%s require_mfa = %v", key, req)
+		}
 	}
 }

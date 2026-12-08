@@ -73,8 +73,8 @@ func (q *Queries) GetPermissionInputs(ctx context.Context, arg GetPermissionInpu
 }
 
 const insertBuiltinRole = `-- name: InsertBuiltinRole :exec
-INSERT INTO roles (id, key, name, scope, permissions, builtin_baseline, built_in)
-VALUES ($1, $2::text, $3, $4, $5, $5, true)
+INSERT INTO roles (id, key, name, scope, permissions, builtin_baseline, built_in, require_mfa)
+VALUES ($1, $2::text, $3, $4, $5, $5, true, $6)
 ON CONFLICT (key) DO NOTHING
 `
 
@@ -84,6 +84,7 @@ type InsertBuiltinRoleParams struct {
 	Name        string
 	Scope       string
 	Permissions []string
+	RequireMfa  bool
 }
 
 // Creates a built-in role on first start; an existing one is left to
@@ -95,6 +96,7 @@ func (q *Queries) InsertBuiltinRole(ctx context.Context, arg InsertBuiltinRolePa
 		arg.Name,
 		arg.Scope,
 		arg.Permissions,
+		arg.RequireMfa,
 	)
 	return err
 }
@@ -171,6 +173,25 @@ type SetBuiltinRolePermissionsParams struct {
 func (q *Queries) SetBuiltinRolePermissions(ctx context.Context, arg SetBuiltinRolePermissionsParams) error {
 	_, err := q.db.Exec(ctx, setBuiltinRolePermissions, arg.Permissions, arg.Baseline, arg.ID)
 	return err
+}
+
+const setRoleRequireMFA = `-- name: SetRoleRequireMFA :execrows
+UPDATE roles SET require_mfa = $1 WHERE id = $2
+`
+
+type SetRoleRequireMFAParams struct {
+	RequireMfa bool
+	ID         uuid.UUID
+}
+
+// Allowed on every role, including locked built-ins: it is a security
+// policy, not part of the role's permissions.
+func (q *Queries) SetRoleRequireMFA(ctx context.Context, arg SetRoleRequireMFAParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setRoleRequireMFA, arg.RequireMfa, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateRole = `-- name: UpdateRole :exec

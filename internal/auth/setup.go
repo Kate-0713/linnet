@@ -63,7 +63,8 @@ func (s *Service) SetupNeeded(ctx context.Context) (bool, error) {
 // SetupInput is what the first-run wizard collects.
 type SetupInput struct {
 	SetupToken  string
-	Email       string
+	Username    string
+	Email       string // optional
 	DisplayName string
 	Password    string
 	Department  DepartmentInput
@@ -77,6 +78,7 @@ type DepartmentInput struct {
 }
 
 func (in *SetupInput) validate() error {
+	in.Username = strings.TrimSpace(in.Username)
 	in.Email = strings.TrimSpace(in.Email)
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
 	in.Department.Name = strings.TrimSpace(in.Department.Name)
@@ -84,7 +86,10 @@ func (in *SetupInput) validate() error {
 	in.Department.TicketPrefix = strings.TrimSpace(in.Department.TicketPrefix)
 
 	f := validate.FieldErrors{}
-	if !validate.Email(in.Email) {
+	if !validate.Username(in.Username) {
+		f.Add("username", "must be 1 to 64 letters, digits, dots, hyphens or underscores, starting with a letter or digit")
+	}
+	if in.Email != "" && !validate.Email(in.Email) {
 		f.Add("email", "must be a valid email address")
 	}
 	if !validate.NonBlank(in.DisplayName, 200) {
@@ -135,12 +140,15 @@ func (s *Service) Setup(ctx context.Context, in SetupInput, meta Meta) (Session,
 		}
 
 		userID := uuid.Must(uuid.NewV7())
-		email := in.Email
-		if err := q.InsertUser(ctx, authdb.InsertUserParams{ID: userID, Email: &email, DisplayName: in.DisplayName}); err != nil {
+		var email *string
+		if in.Email != "" {
+			email = &in.Email
+		}
+		if err := q.InsertUser(ctx, authdb.InsertUserParams{ID: userID, Username: in.Username, Email: email, DisplayName: in.DisplayName}); err != nil {
 			return fmt.Errorf("create user: %w", err)
 		}
 		if err := q.InsertLocalIdentity(ctx, authdb.InsertLocalIdentityParams{
-			ID: uuid.Must(uuid.NewV7()), UserID: userID, Subject: strings.ToLower(email), PasswordHash: &hash,
+			ID: uuid.Must(uuid.NewV7()), UserID: userID, PasswordHash: &hash,
 		}); err != nil {
 			return fmt.Errorf("create identity: %w", err)
 		}

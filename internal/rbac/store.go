@@ -109,6 +109,7 @@ func (s *Store) insertBuiltin(ctx context.Context, r BuiltinRole, def []string) 
 		Name:        r.Name,
 		Scope:       string(r.Scope),
 		Permissions: def,
+		RequireMfa:  r.RequireMFA,
 	}
 	err := s.q.InsertBuiltinRole(ctx, arg)
 	if isUnique(err, "roles_name_key") {
@@ -187,6 +188,19 @@ func (s *Store) UpdateRole(ctx context.Context, id uuid.UUID, name string, perms
 		}
 		return err
 	})
+}
+
+// SetRequireMFA sets whether holders of a role must use MFA. It works on
+// every role, locked built-ins included.
+func (s *Store) SetRequireMFA(ctx context.Context, id uuid.UUID, require bool) error {
+	n, err := s.q.SetRoleRequireMFA(ctx, rbacdb.SetRoleRequireMFAParams{ID: id, RequireMfa: require})
+	if err != nil {
+		return fmt.Errorf("set require_mfa: %w", err)
+	}
+	if n == 0 {
+		return ErrRoleNotFound
+	}
+	return nil
 }
 
 // DeleteRole deletes a custom role that nobody holds.

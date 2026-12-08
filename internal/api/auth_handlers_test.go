@@ -26,6 +26,7 @@ import (
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/tickets"
 )
 
 const testPassword = "correct horse battery staple"
@@ -52,6 +53,8 @@ type harness struct {
 	rbac   *rbac.Store
 	pool   *pgxpool.Pool
 	csrf   string
+	// lastRaw is the last response body, for checks on the raw bytes.
+	lastRaw string
 }
 
 func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessions, store *rbac.Store)) *harness {
@@ -76,7 +79,8 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	base, _ := url.Parse("https://help.example.org")
 	acc := accounts.NewService(pool, hasher, base, accounts.Config{Now: now})
 
-	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, SecureCookies: tls, Log: log})
+	ts := tickets.NewService(pool, store, now)
+	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, Tickets: ts, SecureCookies: tls, Log: log})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()
@@ -132,6 +136,7 @@ func (h *harness) do(method, path string, body any, hdr map[string]string) (*htt
 	defer resp.Body.Close()
 	var out map[string]any
 	raw, _ := io.ReadAll(resp.Body)
+	h.lastRaw = string(raw)
 	_ = json.Unmarshal(raw, &out)
 	if tok, ok := out["csrf_token"].(string); ok {
 		h.csrf = tok

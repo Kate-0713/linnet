@@ -67,3 +67,12 @@ sql:
         out: internal/accounts/accountsdb
         sql_package: pgx/v5
         overrides: *overrides
+  - engine: postgresql
+    schema: internal/database/migrations
+    queries: internal/tickets/queries.sql
+    gen:
+      go:
+        package: ticketsdb
+        out: internal/tickets/ticketsdb
+        sql_package: pgx/v5
+        overrides: *overrides

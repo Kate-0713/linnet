@@ -16,6 +16,7 @@ import (
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/tickets"
 )
 
 // Pinger reports whether a dependency (Postgres) is reachable.
@@ -29,6 +30,7 @@ type Deps struct {
 	Auth     *auth.Service
 	RBAC     *rbac.Store
 	Accounts *accounts.Service
+	Tickets  *tickets.Service
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
 	SecureCookies bool
 	Log           *slog.Logger
@@ -45,6 +47,11 @@ func NewHandler(d Deps) http.Handler {
 	uh := &usersHandlers{acc: d.Accounts, log: d.Log}
 	authz := &Authz{Resolver: d.RBAC, User: UserFromSession, Log: d.Log}
 	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
+	th := &ticketsHandlers{svc: d.Tickets, rbac: d.RBAC, log: d.Log}
+	// Department routes: Authz resolves the caller's permissions in {dept}
+	// and requires the minimum for the route; the service makes the finer
+	// checks (own versus any ticket, notes, assignment).
+	dept := func(p rbac.Permission, h http.HandlerFunc) http.Handler { return authz.Department(p, h) }
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
@@ -62,6 +69,15 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/mfa/recovery-codes", ah.regenerateRecoveryCodes)
 	mux.HandleFunc("POST /api/v1/auth/links/inspect", uh.inspectLink)
 	mux.HandleFunc("POST /api/v1/auth/links/redeem", uh.redeemLink)
+
+	mux.HandleFunc("GET /api/v1/departments", th.departments)
+	mux.Handle("POST /api/v1/departments/{dept}/tickets", dept(rbac.TicketCreate, th.create))
+	mux.Handle("GET /api/v1/departments/{dept}/tickets", dept(rbac.TicketReadOwn, th.list))
+	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}", dept(rbac.TicketReadOwn, th.get))
+	mux.Handle("PATCH /api/v1/departments/{dept}/tickets/{number}", dept(rbac.TicketReadOwn, th.update))
+	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.messages))
+	mux.Handle("POST /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.addMessage))
+	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/events", dept(rbac.TicketReadOwn, th.events))
 
 	// User management: system admins only.
 	mux.Handle("GET /api/v1/users", admin(uh.list))

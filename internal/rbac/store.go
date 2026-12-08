@@ -292,3 +292,25 @@ func setMinus(a, b []string) []string {
 	}
 	return out
 }
+
+// Department is a department a user can open.
+type Department struct {
+	ID           uuid.UUID
+	Name         string
+	Slug         string
+	TicketPrefix string
+}
+
+// DepartmentsFor lists the active departments a user can open: all of them
+// for holders of a global role, otherwise the ones they're a member of.
+func (s *Store) DepartmentsFor(ctx context.Context, userID uuid.UUID) ([]Department, error) {
+	rows, err := s.q.ListDepartmentsFor(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list departments: %w", err)
+	}
+	out := make([]Department, len(rows))
+	for i, r := range rows {
+		out[i] = Department{ID: r.ID, Name: r.Name, Slug: r.Slug, TicketPrefix: r.TicketPrefix}
+	}
+	return out, nil
+}

@@ -73,3 +73,16 @@ SELECT u.active,
        ), '{}')::text[] AS global_permissions
 FROM users u
 WHERE u.id = @user_id;
+
+-- name: ListDepartmentsFor :many
+-- Departments a user can open: every active department for holders of a
+-- global role with any permission, otherwise those they're a member of.
+SELECT d.id, d.name, d.slug, d.ticket_prefix
+FROM departments d
+JOIN users u ON u.id = @user_id
+WHERE u.active
+  AND d.archived_at IS NULL
+  AND (EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.department_id = d.id)
+    OR EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id
+               WHERE g.user_id = u.id AND cardinality(r.permissions) > 0))
+ORDER BY d.name;

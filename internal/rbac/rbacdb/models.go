@@ -91,6 +91,17 @@ type Membership struct {
 	UpdatedAt    time.Time
 }
 
+type Message struct {
+	ID           uuid.UUID
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	AuthorID     uuid.UUID
+	BodyMd       string
+	Visibility   string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type MfaChallenge struct {
 	ID         uuid.UUID
 	TokenHash  []byte
@@ -135,6 +146,70 @@ type Session struct {
 	Ip         string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+}
+
+type Ticket struct {
+	ID                 uuid.UUID
+	DepartmentID       uuid.UUID
+	Number             int64
+	Title              string
+	DescriptionMd      string
+	RequesterID        uuid.UUID
+	AssigneeID         uuid.NullUUID
+	Status             string
+	Impact             int16
+	Urgency            int16
+	Priority           int16
+	PriorityOverridden bool
+	DueAt              *time.Time
+	ResolvedAt         *time.Time
+	ClosedAt           *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+type TicketCounter struct {
+	DepartmentID uuid.UUID
+	LastNumber   int64
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type TicketDetail struct {
+	ID                   uuid.UUID
+	DepartmentID         uuid.UUID
+	Number               int64
+	Title                string
+	DescriptionMd        string
+	RequesterID          uuid.UUID
+	AssigneeID           uuid.NullUUID
+	Status               string
+	Impact               int16
+	Urgency              int16
+	Priority             int16
+	PriorityOverridden   bool
+	DueAt                *time.Time
+	ResolvedAt           *time.Time
+	ClosedAt             *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	TicketPrefix         string
+	RequesterUsername    string
+	RequesterDisplayName string
+	AssigneeUsername     *string
+	AssigneeDisplayName  *string
+}
+
+type TicketEvent struct {
+	ID           uuid.UUID
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	ActorID      uuid.NullUUID
+	Type         string
+	Visibility   string
+	Before       []byte
+	After        []byte
+	CreatedAt    time.Time
 }
 
 type User struct {

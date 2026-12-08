@@ -1,0 +1,752 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package tickets is the ticket domain: creation, the status lifecycle,
+// priority, assignment, public replies and internal notes, and the event
+// trail.
+//
+// Every method takes a Caller with a resolved department scope, and every
+// query is bound to Caller.DepartmentID. Callers without ticket.read see
+// only tickets they requested; callers without ticket.read_internal never
+// get internal notes or internal events. Both rules sit in the queries,
+// not in handlers.
+package tickets
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/tickets/ticketsdb"
+	"github.com/kate-0713/linnet/internal/validate"
+)
+
+var (
+	// ErrNotFound means no such ticket, or one the caller may not see.
+	ErrNotFound = errors.New("tickets: not found")
+	// ErrForbidden means the caller can see the ticket but not do this.
+	ErrForbidden = errors.New("tickets: not allowed")
+	// ErrClosed means the ticket is closed and read-only.
+	ErrClosed = errors.New("tickets: ticket is closed")
+	// ErrInvalidTransition means the status change isn't allowed.
+	ErrInvalidTransition = errors.New("tickets: status change not allowed")
+)
+
+// Field limits.
+const (
+	MaxTitleLen = 300
+	MaxBodyLen  = 100_000
+	MaxPageSize = 200
+)
+
+// DB is what the service needs: queries plus transactions.
+type DB interface {
+	ticketsdb.DBTX
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// PermissionResolver checks what another user may do in a department,
+// for validating requesters and assignees. *rbac.Store implements it.
+type PermissionResolver interface {
+	PermissionsFor(ctx context.Context, userID, departmentID uuid.UUID) (rbac.Set, error)
+}
+
+// Service implements the ticket domain.
+type Service struct {
+	db    DB
+	q     *ticketsdb.Queries
+	perms PermissionResolver
+	now   func() time.Time
+}
+
+// NewService returns a Service. now may be nil for the real clock.
+func NewService(db DB, perms PermissionResolver, now func() time.Time) *Service {
+	if now == nil {
+		now = time.Now
+	}
+	return &Service{db: db, q: ticketsdb.New(db), perms: perms, now: now}
+}
+
+// onlyRequester restricts queries to the caller's own tickets unless they
+// may read every ticket in the department.
+func (c Caller) onlyRequester() uuid.NullUUID {
+	if c.Perms.Has(rbac.TicketRead) {
+		return uuid.NullUUID{}
+	}
+	return uuid.NullUUID{UUID: c.UserID, Valid: true}
+}
+
+// Field is an optional patch field: Set says it was given, and a nil Value
+// clears it.
+type Field[T any] struct {
+	Set   bool
+	Value *T
+}
+
+// CreateInput is a new ticket.
+type CreateInput struct {
+	Title       string
+	Description string
+	// Requester defaults to the caller. Raising on someone else's behalf
+	// needs ticket.update.
+	Requester *uuid.UUID
+	// Assignee needs ticket.assign.
+	Assignee *uuid.UUID
+	// Impact and urgency default to medium; anyone raising a ticket may
+	// set them.
+	Impact, Urgency Level
+	// Priority overrides the matrix; needs ticket.update.
+	Priority *Priority
+	// DueAt needs ticket.update.
+	DueAt *time.Time
+}
+
+// Create raises a ticket.
+func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket, error) {
+	if !c.Perms.Has(rbac.TicketCreate) {
+		return Ticket{}, ErrForbidden
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Impact == "" {
+		in.Impact = LevelMedium
+	}
+	if in.Urgency == "" {
+		in.Urgency = LevelMedium
+	}
+	f := validate.FieldErrors{}
+	checkText(f, "title", in.Title, MaxTitleLen, true)
+	checkText(f, "description", in.Description, MaxBodyLen, false)
+	if !in.Impact.Valid() {
+		f.Add("impact", "must be high, medium or low")
+	}
+	if !in.Urgency.Valid() {
+		f.Add("urgency", "must be high, medium or low")
+	}
+	if in.Priority != nil && !in.Priority.Valid() {
+		f.Add("priority", "must be critical, high, medium, low or planning")
+	}
+	if err := f.Err(); err != nil {
+		return Ticket{}, err
+	}
+
+	requester := c.UserID
+	if in.Requester != nil && *in.Requester != c.UserID {
+		if !c.Perms.Has(rbac.TicketUpdate) {
+			return Ticket{}, ErrForbidden
+		}
+		if err := s.requireMember(ctx, c, *in.Requester, rbac.TicketReadOwn, "requester_id"); err != nil {
+			return Ticket{}, err
+		}
+		requester = *in.Requester
+	}
+	if (in.Priority != nil || in.DueAt != nil) && !c.Perms.Has(rbac.TicketUpdate) {
+		return Ticket{}, ErrForbidden
+	}
+	status := StatusNew
+	var assignee uuid.NullUUID
+	if in.Assignee != nil {
+		if !c.Perms.Has(rbac.TicketAssign) {
+			return Ticket{}, ErrForbidden
+		}
+		if err := s.requireMember(ctx, c, *in.Assignee, rbac.TicketRead, "assignee_id"); err != nil {
+			return Ticket{}, err
+		}
+		assignee = uuid.NullUUID{UUID: *in.Assignee, Valid: true}
+		status = StatusOpen // New → Open when a technician is assigned
+	}
+	priority, overridden := matrix(in.Impact, in.Urgency), false
+	if in.Priority != nil {
+		priority, overridden = *in.Priority, true
+	}
+
+	var out Ticket
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		number, err := q.NextTicketNumber(ctx, c.DepartmentID)
+		if err != nil {
+			return fmt.Errorf("allocate number: %w", err)
+		}
+		id := uuid.Must(uuid.NewV7())
+		if err := q.InsertTicket(ctx, ticketsdb.InsertTicketParams{
+			ID: id, DepartmentID: c.DepartmentID, Number: number,
+			Title: in.Title, DescriptionMd: in.Description,
+			RequesterID: requester, AssigneeID: assignee, Status: string(status),
+			Impact: levelNum[in.Impact], Urgency: levelNum[in.Urgency],
+			Priority: priorityNum[priority], PriorityOverridden: overridden, DueAt: in.DueAt,
+		}); err != nil {
+			return fmt.Errorf("insert ticket: %w", err)
+		}
+		ev := eventWriter{q: q, ticketID: id, dept: c.DepartmentID, actor: c.UserID}
+		if err := ev.add(ctx, EventCreated, nil, map[string]any{"title": in.Title, "status": status}); err != nil {
+			return err
+		}
+		if assignee.Valid {
+			if err := ev.add(ctx, EventAssigned, map[string]any{"assignee_id": nil}, map[string]any{"assignee_id": assignee.UUID}); err != nil {
+				return err
+			}
+		}
+		out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{})
+		return err
+	})
+	return out, err
+}
+
+// requireMember checks that user holds perm in the caller's department.
+func (s *Service) requireMember(ctx context.Context, c Caller, user uuid.UUID, perm rbac.Permission, field string) error {
+	p, err := s.perms.PermissionsFor(ctx, user, c.DepartmentID)
+	if errors.Is(err, rbac.ErrNotFound) || (err == nil && !p.Has(perm)) {
+		if perm == rbac.TicketRead {
+			return validate.FieldErrors{field: "must be a technician in this department"}
+		}
+		return validate.FieldErrors{field: "must be a member of this department"}
+	}
+	if err != nil {
+		return fmt.Errorf("check %s: %w", field, err)
+	}
+	return nil
+}
+
+func checkText(f validate.FieldErrors, field, v string, maxLen int, required bool) {
+	switch {
+	case required && strings.TrimSpace(v) == "":
+		f.Add(field, "is required")
+	case len(v) > maxLen:
+		f.Add(field, fmt.Sprintf("must be at most %d characters", maxLen))
+	}
+}
+
+// Get returns one ticket by its number.
+func (s *Service) Get(ctx context.Context, c Caller, number int64) (Ticket, error) {
+	return s.get(ctx, s.q, c.DepartmentID, number, c.onlyRequester())
+}
+
+func (s *Service) get(ctx context.Context, q *ticketsdb.Queries, dept uuid.UUID, number int64, only uuid.NullUUID) (Ticket, error) {
+	r, err := q.GetTicket(ctx, ticketsdb.GetTicketParams{DepartmentID: dept, Number: number, OnlyRequester: only})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Ticket{}, ErrNotFound
+	}
+	if err != nil {
+		return Ticket{}, fmt.Errorf("get ticket: %w", err)
+	}
+	return toTicket(r), nil
+}
+
+func toTicket(r ticketsdb.TicketDetail) Ticket {
+	t := Ticket{
+		ID: r.ID, DepartmentID: r.DepartmentID, Number: r.Number, Key: ticketKey(r.TicketPrefix, r.Number),
+		Title: r.Title, DescriptionMD: r.DescriptionMd,
+		Requester: Person{ID: r.RequesterID, Username: r.RequesterUsername, DisplayName: r.RequesterDisplayName},
+		Status:    Status(r.Status), Impact: levelFrom(r.Impact), Urgency: levelFrom(r.Urgency),
+		Priority: priorityFrom(r.Priority), PriorityOverridden: r.PriorityOverridden,
+		DueAt: r.DueAt, ResolvedAt: r.ResolvedAt, ClosedAt: r.ClosedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}
+	if r.AssigneeID.Valid {
+		t.Assignee = &Person{ID: r.AssigneeID.UUID, Username: deref(r.AssigneeUsername), DisplayName: deref(r.AssigneeDisplayName)}
+	}
+	return t
+}
+
+// Filter narrows List.
+type Filter struct {
+	Statuses   []Status
+	Assignee   *uuid.UUID
+	Unassigned bool
+	Requester  *uuid.UUID
+	Before     *uuid.UUID // cursor: tickets older than this ID
+	Limit      int
+}
+
+// List returns tickets newest first, and the cursor for the next page.
+// Callers without ticket.read only ever see their own.
+func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, *uuid.UUID, error) {
+	limit := min(max(f.Limit, 1), MaxPageSize)
+	arg := ticketsdb.ListTicketsParams{
+		DepartmentID:  c.DepartmentID,
+		OnlyRequester: c.onlyRequester(),
+		Statuses:      []string{},
+		Unassigned:    f.Unassigned,
+		MaxRows:       int32(limit + 1), //nolint:gosec // bounded above
+	}
+	for _, st := range f.Statuses {
+		if !st.Valid() {
+			return nil, nil, validate.FieldErrors{"status": "unknown status " + string(st)}
+		}
+		arg.Statuses = append(arg.Statuses, string(st))
+	}
+	arg.Assignee = nullable(f.Assignee)
+	arg.Requester = nullable(f.Requester)
+	arg.Before = nullable(f.Before)
+	rows, err := s.q.ListTickets(ctx, arg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list tickets: %w", err)
+	}
+	var next *uuid.UUID
+	if len(rows) > limit {
+		rows = rows[:limit]
+		id := rows[limit-1].ID
+		next = &id
+	}
+	out := make([]Ticket, len(rows))
+	for i, r := range rows {
+		out[i] = toTicket(r)
+	}
+	return out, next, nil
+}
+
+// Patch is a partial update. Assignee needs ticket.assign; everything else
+// needs ticket.update.
+type Patch struct {
+	Title       *string
+	Description *string
+	Status      *Status
+	Impact      *Level
+	Urgency     *Level
+	// Priority overrides the matrix. ResetPriority returns to the matrix.
+	Priority      *Priority
+	ResetPriority bool
+	DueAt         Field[time.Time]
+	Assignee      Field[uuid.UUID]
+}
+
+func (p Patch) needsUpdate() bool {
+	return p.Title != nil || p.Description != nil || p.Status != nil || p.Impact != nil ||
+		p.Urgency != nil || p.Priority != nil || p.ResetPriority || p.DueAt.Set
+}
+
+// Update applies a patch, recording an event for each kind of change.
+func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (Ticket, error) {
+	if p.needsUpdate() && !c.Perms.Has(rbac.TicketUpdate) {
+		return Ticket{}, ErrForbidden
+	}
+	if p.Assignee.Set && !c.Perms.Has(rbac.TicketAssign) {
+		return Ticket{}, ErrForbidden
+	}
+	f := validate.FieldErrors{}
+	if p.Title != nil {
+		*p.Title = strings.TrimSpace(*p.Title)
+		checkText(f, "title", *p.Title, MaxTitleLen, true)
+	}
+	if p.Description != nil {
+		checkText(f, "description", *p.Description, MaxBodyLen, false)
+	}
+	if p.Status != nil && !p.Status.Valid() {
+		f.Add("status", "unknown status")
+	}
+	if p.Impact != nil && !p.Impact.Valid() {
+		f.Add("impact", "must be high, medium or low")
+	}
+	if p.Urgency != nil && !p.Urgency.Valid() {
+		f.Add("urgency", "must be high, medium or low")
+	}
+	if p.Priority != nil && !p.Priority.Valid() {
+		f.Add("priority", "must be critical, high, medium, low or planning")
+	}
+	if p.Priority != nil && p.ResetPriority {
+		f.Add("priority", "can't both set and reset the priority")
+	}
+	if err := f.Err(); err != nil {
+		return Ticket{}, err
+	}
+	if p.Assignee.Set && p.Assignee.Value != nil {
+		if err := s.requireMember(ctx, c, *p.Assignee.Value, rbac.TicketRead, "assignee_id"); err != nil {
+			return Ticket{}, err
+		}
+	}
+
+	var out Ticket
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		cur, err := s.lock(ctx, q, c, number)
+		if err != nil {
+			return err
+		}
+		next := cur
+		ev := eventWriter{q: q, ticketID: cur.ID, dept: c.DepartmentID, actor: c.UserID}
+
+		before, after := map[string]any{}, map[string]any{}
+		if p.Title != nil && *p.Title != cur.Title {
+			before["title"], after["title"] = cur.Title, *p.Title
+			next.Title = *p.Title
+		}
+		if p.Description != nil && *p.Description != cur.DescriptionMd {
+			before["description"], after["description"] = cur.DescriptionMd, *p.Description
+			next.DescriptionMd = *p.Description
+		}
+		if len(after) > 0 {
+			if err := ev.add(ctx, EventFieldsChanged, before, after); err != nil {
+				return err
+			}
+		}
+
+		if p.Impact != nil {
+			next.Impact = levelNum[*p.Impact]
+		}
+		if p.Urgency != nil {
+			next.Urgency = levelNum[*p.Urgency]
+		}
+		switch {
+		case p.Priority != nil:
+			next.Priority, next.PriorityOverridden = priorityNum[*p.Priority], true
+		case p.ResetPriority:
+			next.PriorityOverridden = false
+		}
+		if !next.PriorityOverridden {
+			next.Priority = priorityNum[matrix(levelFrom(next.Impact), levelFrom(next.Urgency))]
+		}
+		if next.Impact != cur.Impact || next.Urgency != cur.Urgency || next.Priority != cur.Priority || next.PriorityOverridden != cur.PriorityOverridden {
+			if err := ev.add(ctx, EventPriorityChanged, priorityState(cur), priorityState(next)); err != nil {
+				return err
+			}
+		}
+
+		if p.DueAt.Set && !sameTime(cur.DueAt, p.DueAt.Value) {
+			next.DueAt = p.DueAt.Value
+			if err := ev.add(ctx, EventDueChanged, map[string]any{"due_at": cur.DueAt}, map[string]any{"due_at": p.DueAt.Value}); err != nil {
+				return err
+			}
+		}
+
+		if p.Assignee.Set {
+			want := nullable(p.Assignee.Value)
+			if want != cur.AssigneeID {
+				next.AssigneeID = want
+				if err := ev.add(ctx, EventAssigned, map[string]any{"assignee_id": nullID(cur.AssigneeID)}, map[string]any{"assignee_id": nullID(want)}); err != nil {
+					return err
+				}
+				if want.Valid && Status(cur.Status) == StatusNew && p.Status == nil {
+					setStatus(&next, StatusOpen, s.now())
+				}
+			}
+		}
+
+		if p.Status != nil && Status(cur.Status) != *p.Status {
+			if !canSetManually(Status(cur.Status), *p.Status) {
+				return ErrInvalidTransition
+			}
+			setStatus(&next, *p.Status, s.now())
+		}
+		if next.Status != cur.Status {
+			if err := ev.add(ctx, EventStatusChanged, map[string]any{"status": cur.Status}, map[string]any{"status": next.Status}); err != nil {
+				return err
+			}
+		}
+
+		if err := s.write(ctx, q, next); err != nil {
+			return err
+		}
+		out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{})
+		return err
+	})
+	return out, err
+}
+
+func priorityState(t ticketsdb.Ticket) map[string]any {
+	return map[string]any{
+		"impact": levelFrom(t.Impact), "urgency": levelFrom(t.Urgency),
+		"priority": priorityFrom(t.Priority), "priority_overridden": t.PriorityOverridden,
+	}
+}
+
+// setStatus moves a ticket to a status and keeps the timestamps in step:
+// resolved_at is set on resolving and cleared on reopening, closed_at on
+// closing.
+func setStatus(t *ticketsdb.Ticket, to Status, now time.Time) {
+	t.Status = string(to)
+	switch to {
+	case StatusResolved:
+		t.ResolvedAt, t.ClosedAt = &now, nil
+	case StatusClosed:
+		if t.ResolvedAt == nil {
+			t.ResolvedAt = &now
+		}
+		t.ClosedAt = &now
+	default:
+		t.ResolvedAt, t.ClosedAt = nil, nil
+	}
+}
+
+// lock loads and locks a ticket the caller can see, refusing closed ones.
+func (s *Service) lock(ctx context.Context, q *ticketsdb.Queries, c Caller, number int64) (ticketsdb.Ticket, error) {
+	t, err := q.LockTicket(ctx, ticketsdb.LockTicketParams{DepartmentID: c.DepartmentID, Number: number, OnlyRequester: c.onlyRequester()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	if err != nil {
+		return t, fmt.Errorf("lock ticket: %w", err)
+	}
+	if Status(t.Status) == StatusClosed {
+		return t, ErrClosed
+	}
+	return t, nil
+}
+
+func (s *Service) write(ctx context.Context, q *ticketsdb.Queries, t ticketsdb.Ticket) error {
+	err := q.UpdateTicket(ctx, ticketsdb.UpdateTicketParams{
+		ID: t.ID, DepartmentID: t.DepartmentID,
+		Title: t.Title, DescriptionMd: t.DescriptionMd, AssigneeID: t.AssigneeID, Status: t.Status,
+		Impact: t.Impact, Urgency: t.Urgency, Priority: t.Priority, PriorityOverridden: t.PriorityOverridden,
+		DueAt: t.DueAt, ResolvedAt: t.ResolvedAt, ClosedAt: t.ClosedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("update ticket: %w", err)
+	}
+	return nil
+}
+
+// MessageInput is a reply or note.
+type MessageInput struct {
+	Body       string
+	Visibility Visibility // default public
+	// SetStatus changes the status in the same step (for example reply and
+	// set "waiting on requester"); needs ticket.update.
+	SetStatus *Status
+}
+
+// AddMessage posts a public reply or an internal note.
+//
+//   - Internal notes need ticket.note.
+//   - Public replies need ticket.reply, or ticket.reply_own on your own
+//     ticket.
+//   - A requester's reply reopens a ticket that was waiting on them or
+//     resolved; a technician's first public reply opens a new ticket.
+func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in MessageInput) (Message, Ticket, error) {
+	if in.Visibility == "" {
+		in.Visibility = Public
+	}
+	f := validate.FieldErrors{}
+	checkText(f, "body", in.Body, MaxBodyLen, true)
+	if in.Visibility != Public && in.Visibility != Internal {
+		f.Add("visibility", "must be public or internal")
+	}
+	if in.SetStatus != nil && !in.SetStatus.Valid() {
+		f.Add("status", "unknown status")
+	}
+	if err := f.Err(); err != nil {
+		return Message{}, Ticket{}, err
+	}
+
+	var (
+		msg Message
+		out Ticket
+	)
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		cur, err := s.lock(ctx, q, c, number)
+		if err != nil {
+			return err
+		}
+		isRequester := cur.RequesterID == c.UserID
+		switch in.Visibility {
+		case Internal:
+			if !c.Perms.Has(rbac.TicketNote) {
+				return ErrForbidden
+			}
+		case Public:
+			canReply := c.Perms.Has(rbac.TicketReply) || (isRequester && c.Perms.Has(rbac.TicketReplyOwn))
+			if !canReply {
+				return ErrForbidden
+			}
+		}
+		if in.SetStatus != nil && !c.Perms.Has(rbac.TicketUpdate) {
+			return ErrForbidden
+		}
+
+		next := cur
+		now := s.now()
+		if in.Visibility == Public {
+			switch st := Status(cur.Status); {
+			case isRequester && (st == StatusWaitingRequester || st == StatusResolved):
+				setStatus(&next, StatusOpen, now)
+			case !isRequester && st == StatusNew:
+				setStatus(&next, StatusOpen, now)
+			}
+		}
+		if in.SetStatus != nil && Status(next.Status) != *in.SetStatus {
+			if !canSetManually(Status(next.Status), *in.SetStatus) {
+				return ErrInvalidTransition
+			}
+			setStatus(&next, *in.SetStatus, now)
+		}
+
+		id := uuid.Must(uuid.NewV7())
+		if err := q.InsertMessage(ctx, ticketsdb.InsertMessageParams{
+			ID: id, TicketID: cur.ID, DepartmentID: c.DepartmentID, AuthorID: c.UserID,
+			BodyMd: in.Body, Visibility: string(in.Visibility),
+		}); err != nil {
+			return fmt.Errorf("insert message: %w", err)
+		}
+		ev := eventWriter{q: q, ticketID: cur.ID, dept: c.DepartmentID, actor: c.UserID}
+		if err := ev.addWith(ctx, EventMessageAdded, in.Visibility, nil, map[string]any{"message_id": id}); err != nil {
+			return err
+		}
+		if next.Status != cur.Status {
+			if err := ev.add(ctx, EventStatusChanged, map[string]any{"status": cur.Status}, map[string]any{"status": next.Status}); err != nil {
+				return err
+			}
+		}
+		// Always written, so updated_at reflects the latest activity.
+		if err := s.write(ctx, q, next); err != nil {
+			return err
+		}
+		author, err := q.GetPerson(ctx, c.UserID)
+		if err != nil {
+			return fmt.Errorf("load author: %w", err)
+		}
+		msg = Message{
+			ID: id, Author: Person{ID: author.ID, Username: author.Username, DisplayName: author.DisplayName},
+			BodyMD: in.Body, Visibility: in.Visibility, CreatedAt: now,
+		}
+		out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{})
+		return err
+	})
+	return msg, out, err
+}
+
+// Messages returns a ticket's timeline of messages, oldest first. Internal
+// notes are included only for callers with ticket.read_internal.
+func (s *Service) Messages(ctx context.Context, c Caller, number int64) ([]Message, error) {
+	t, err := s.Get(ctx, c, number)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.q.ListMessages(ctx, ticketsdb.ListMessagesParams{
+		DepartmentID: c.DepartmentID, TicketID: t.ID, IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list messages: %w", err)
+	}
+	out := make([]Message, len(rows))
+	for i, r := range rows {
+		out[i] = Message{
+			ID: r.ID, Author: Person{ID: r.AuthorID, Username: r.AuthorUsername, DisplayName: r.AuthorDisplayName},
+			BodyMD: r.BodyMd, Visibility: Visibility(r.Visibility), CreatedAt: r.CreatedAt,
+		}
+	}
+	return out, nil
+}
+
+// Events returns a ticket's activity trail, oldest first, filtered like
+// Messages.
+func (s *Service) Events(ctx context.Context, c Caller, number int64) ([]Event, error) {
+	t, err := s.Get(ctx, c, number)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.q.ListEvents(ctx, ticketsdb.ListEventsParams{
+		DepartmentID: c.DepartmentID, TicketID: t.ID, IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list events: %w", err)
+	}
+	out := make([]Event, len(rows))
+	for i, r := range rows {
+		e := Event{ID: r.ID, Type: r.Type, Visibility: Visibility(r.Visibility), CreatedAt: r.CreatedAt}
+		_ = json.Unmarshal(r.Before, &e.Before)
+		_ = json.Unmarshal(r.After, &e.After)
+		if r.ActorID.Valid {
+			e.Actor = &Person{ID: r.ActorID.UUID, Username: deref(r.ActorUsername), DisplayName: deref(r.ActorDisplayName)}
+		}
+		out[i] = e
+	}
+	return out, nil
+}
+
+// CloseResolved closes tickets resolved longer ago than after, recording a
+// system event for each. Safe on every replica: the UPDATE's row locks
+// make concurrent runs close each ticket once.
+func (s *Service) CloseResolved(ctx context.Context, after time.Duration) (int, error) {
+	now := s.now()
+	var n int
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		rows, err := q.CloseResolved(ctx, ticketsdb.CloseResolvedParams{Now: now, Cutoff: now.Add(-after)})
+		if err != nil {
+			return fmt.Errorf("close resolved: %w", err)
+		}
+		for _, r := range rows {
+			ev := eventWriter{q: q, ticketID: r.ID, dept: r.DepartmentID}
+			if err := ev.add(ctx, EventStatusChanged, map[string]any{"status": StatusResolved}, map[string]any{"status": StatusClosed, "reason": "auto_close"}); err != nil {
+				return err
+			}
+		}
+		n = len(rows)
+		return nil
+	})
+	return n, err
+}
+
+// eventWriter appends events for one ticket.
+type eventWriter struct {
+	q        *ticketsdb.Queries
+	ticketID uuid.UUID
+	dept     uuid.UUID
+	actor    uuid.UUID // uuid.Nil for the system
+}
+
+func (w eventWriter) add(ctx context.Context, typ string, before, after map[string]any) error {
+	return w.addWith(ctx, typ, eventVisibility[typ], before, after)
+}
+
+func (w eventWriter) addWith(ctx context.Context, typ string, vis Visibility, before, after map[string]any) error {
+	if vis == "" {
+		return fmt.Errorf("event %s: no visibility", typ) // fail closed on a new event type
+	}
+	b, err := json.Marshal(orEmpty(before))
+	if err != nil {
+		return err
+	}
+	a, err := json.Marshal(orEmpty(after))
+	if err != nil {
+		return err
+	}
+	if err := w.q.InsertEvent(ctx, ticketsdb.InsertEventParams{
+		ID: uuid.Must(uuid.NewV7()), TicketID: w.ticketID, DepartmentID: w.dept,
+		ActorID: uuid.NullUUID{UUID: w.actor, Valid: w.actor != uuid.Nil},
+		Type:    typ, Visibility: string(vis), Before: b, After: a,
+	}); err != nil {
+		return fmt.Errorf("record %s event: %w", typ, err)
+	}
+	return nil
+}
+
+func orEmpty(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+func nullable(id *uuid.UUID) uuid.NullUUID {
+	if id == nil {
+		return uuid.NullUUID{}
+	}
+	return uuid.NullUUID{UUID: *id, Valid: true}
+}
+
+func nullID(n uuid.NullUUID) any {
+	if !n.Valid {
+		return nil
+	}
+	return n.UUID
+}
+
+func sameTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}

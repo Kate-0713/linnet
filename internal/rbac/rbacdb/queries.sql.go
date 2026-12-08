@@ -126,6 +126,52 @@ func (q *Queries) InsertBuiltinRole(ctx context.Context, arg InsertBuiltinRolePa
 	return err
 }
 
+const listDepartmentsFor = `-- name: ListDepartmentsFor :many
+SELECT d.id, d.name, d.slug, d.ticket_prefix
+FROM departments d
+JOIN users u ON u.id = $1
+WHERE u.active
+  AND d.archived_at IS NULL
+  AND (EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.department_id = d.id)
+    OR EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id
+               WHERE g.user_id = u.id AND cardinality(r.permissions) > 0))
+ORDER BY d.name
+`
+
+type ListDepartmentsForRow struct {
+	ID           uuid.UUID
+	Name         string
+	Slug         string
+	TicketPrefix string
+}
+
+// Departments a user can open: every active department for holders of a
+// global role with any permission, otherwise those they're a member of.
+func (q *Queries) ListDepartmentsFor(ctx context.Context, userID uuid.UUID) ([]ListDepartmentsForRow, error) {
+	rows, err := q.db.Query(ctx, listDepartmentsFor, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDepartmentsForRow
+	for rows.Next() {
+		var i ListDepartmentsForRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Slug,
+			&i.TicketPrefix,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockBuiltinRole = `-- name: LockBuiltinRole :one
 SELECT id, permissions, builtin_baseline
 FROM roles

@@ -25,6 +25,7 @@ import (
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/tickets"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -96,13 +97,16 @@ func run(args []string, log *slog.Logger) error {
 			"setup_url", cfg.BaseURL.String()+"/setup", "setup_token", authSvc.SetupToken())
 	}
 
+	ticketSvc := tickets.NewService(pool, rbacStore, nil)
 	go purgeExpired(ctx, authSvc, accSvc, log)
+	go autoClose(ctx, ticketSvc, log)
 
 	srv := api.NewServer(cfg.ListenAddr, api.NewHandler(api.Deps{
 		DB:            pool,
 		Auth:          authSvc,
 		RBAC:          rbacStore,
 		Accounts:      accSvc,
+		Tickets:       ticketSvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)
@@ -147,6 +151,33 @@ func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service,
 			}
 			if _, err := acc.PurgeLinks(ctx); err != nil {
 				log.Warn("purge account links", "err", err)
+			}
+		}
+	}
+}
+
+// autoCloseAfter is how long a resolved ticket waits before closing. The
+// spec makes it per department (default 7 days); that setting arrives with
+// department management.
+const autoCloseAfter = 7 * 24 * time.Hour
+
+// autoClose closes long-resolved tickets every 10 minutes. Every replica
+// may run it: row locks make each ticket close once.
+func autoClose(ctx context.Context, svc *tickets.Service, log *slog.Logger) {
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := svc.CloseResolved(ctx, autoCloseAfter)
+			if err != nil {
+				log.Warn("auto-close tickets", "err", err)
+				continue
+			}
+			if n > 0 {
+				log.Info("auto-closed tickets", "count", n)
 			}
 		}
 	}

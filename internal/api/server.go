@@ -39,6 +39,8 @@ type Deps struct {
 	Settings    *settings.Service
 	Recurring   *recurring.Service
 	SSO         *sso.Service
+	// Web serves the UI at every non-API path. Nil: API only.
+	Web http.Handler
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
 	SecureCookies bool
 	Log           *slog.Logger
@@ -51,7 +53,7 @@ type Deps struct {
 // session loading plus the per-session CSRF token check.
 func NewHandler(d Deps) http.Handler {
 	sessions := &Sessions{Auth: d.Auth, Secure: d.SecureCookies, Log: d.Log}
-	ah := &authHandlers{auth: d.Auth, sessions: sessions, log: d.Log}
+	ah := &authHandlers{auth: d.Auth, rbac: d.RBAC, sessions: sessions, log: d.Log}
 	oh := &oidcHandlers{auth: d.Auth, sso: d.SSO, sessions: sessions, log: d.Log}
 	uh := &usersHandlers{acc: d.Accounts, rbac: d.RBAC, log: d.Log}
 	authz := &Authz{Resolver: d.RBAC, User: UserFromSession, Log: d.Log}
@@ -176,7 +178,22 @@ func NewHandler(d Deps) http.Handler {
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeProblem(w, http.StatusForbidden, "cross-origin request rejected")
 	}))
-	return securityHeaders(cop.Handler(sessions.Middleware(mux)))
+	// Unknown API paths are a JSON 404, never the UI's page.
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeProblem(w, http.StatusNotFound, "")
+	})
+	api := securityHeaders(cop.Handler(sessions.Middleware(mux)))
+	if d.Web == nil {
+		return api
+	}
+	// The UI's files need no session, CSRF check or database: keep them
+	// out of that stack.
+	root := http.NewServeMux()
+	root.Handle("/api/", api)
+	root.Handle("/healthz", api)
+	root.Handle("/readyz", api)
+	root.Handle("/", d.Web)
+	return root
 }
 
 // NewServer returns an http.Server with conservative timeouts so slow or

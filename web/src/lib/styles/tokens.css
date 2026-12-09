@@ -1,0 +1,125 @@
+/* SPDX-FileCopyrightText: 2026 Kate O'Grady */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* Colour tokens for the four themes, chosen by data-theme on <html>.
+   Rosé Pine colours from rosepinetheme.com (MIT). */
+
+:root,
+[data-theme='standard-light'] {
+	color-scheme: light;
+	--bg: #f6f7f9;
+	--surface: #ffffff;
+	--raised: #f0f2f5;
+	--input: #ffffff;
+	--border: #e3e5e9;
+	--border-strong: #cfd3d9;
+	--text: #1b1d22;
+	--muted: #5b616e;
+	--accent: #2f5fd0;
+	--accent-strong: #2449a8;
+	--on-accent: #ffffff;
+	--accent-soft: #e8eefc;
+	--focus: #2f5fd0;
+	--danger: #b3261e;
+	--danger-soft: #fdecea;
+	--danger-border: #f3c2bd;
+	--success: #1d6b43;
+	--success-soft: #e3f3ea;
+	--warn: #8a5a00;
+	--warn-soft: #fdf1d8;
+	--note-bg: #fff8e6;
+	--note-border: #ecd292;
+	--note-text: #7a5200;
+	--shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 8px 24px rgb(0 0 0 / 0.08);
+}
+
+[data-theme='standard-dark'] {
+	color-scheme: dark;
+	--bg: #111215;
+	--surface: #1a1b1f;
+	--raised: #23252b;
+	--input: #141518;
+	--border: #2b2d33;
+	--border-strong: #3a3d45;
+	--text: #e8e9ec;
+	--muted: #a2a7b1;
+	--accent: #7aa2ff;
+	--accent-strong: #a9c2ff;
+	--on-accent: #0c1326;
+	--accent-soft: #1f2a44;
+	--focus: #7aa2ff;
+	--danger: #ff8a80;
+	--danger-soft: #2c1717;
+	--danger-border: #5a2a27;
+	--success: #8fd8ae;
+	--success-soft: #163225;
+	--warn: #f0c36a;
+	--warn-soft: #3a2e12;
+	--note-bg: #2a2414;
+	--note-border: #5c4a1f;
+	--note-text: #f0c36a;
+	--shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.45);
+}
+
+[data-theme='rosepine-dawn'] {
+	color-scheme: light;
+	--bg: #faf4ed;
+	--surface: #fffaf3;
+	--raised: #f2e9e1;
+	--input: #fffaf3;
+	--border: #dfdad9;
+	--border-strong: #cecacd;
+	--text: #575279;
+	--muted: #6e6a86;
+	--accent: #286983;
+	--accent-strong: #286983;
+	--on-accent: #fffaf3;
+	--accent-soft: #e3ecef;
+	--focus: #907aa9;
+	--danger: #b4637a;
+	--danger-soft: #f8e8ea;
+	--danger-border: #e6c3cc;
+	--success: #286983;
+	--success-soft: #e1eef0;
+	--warn: #8f5a17;
+	--warn-soft: #fbecd6;
+	--note-bg: #fbf0e0;
+	--note-border: #ecc48a;
+	--note-text: #8f5a17;
+	--shadow: 0 1px 2px rgb(87 82 121 / 0.06), 0 8px 24px rgb(87 82 121 / 0.1);
+}
+
+[data-theme='rosepine'] {
+	color-scheme: dark;
+	--bg: #191724;
+	--surface: #1f1d2e;
+	--raised: #26233a;
+	--input: #191724;
+	--border: #26233a;
+	--border-strong: #403d52;
+	--text: #e0def4;
+	--muted: #908caa;
+	--accent: #c4a7e7;
+	--accent-strong: #c4a7e7;
+	--on-accent: #191724;
+	--accent-soft: #2d2945;
+	--focus: #c4a7e7;
+	--danger: #eb6f92;
+	--danger-soft: #2a1f2e;
+	--danger-border: #4f2f45;
+	--success: #9ccfd8;
+	--success-soft: #1e3340;
+	--warn: #f6c177;
+	--warn-soft: #3a3024;
+	--note-bg: #2a2430;
+	--note-border: #6b5a3a;
+	--note-text: #f6c177;
+	--shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.45);
+}
+
+:root {
+	--font: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+	--radius: 8px;
+	--radius-lg: 12px;
+}

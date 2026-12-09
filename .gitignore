@@ -21,3 +21,7 @@ docs/
 # Frontend (added with the SvelteKit app)
 node_modules/
 /data/
+
+# Web UI build output, embedded by `make web`; the placeholder keeps go:embed happy.
+/internal/web/dist/*
+!/internal/web/dist/.gitkeep

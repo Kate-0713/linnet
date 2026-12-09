@@ -22,3 +22,13 @@ SPDX-License-Identifier = "AGPL-3.0-or-later"
 path = ["go.mod", "go.sum", "README.md"]
 SPDX-FileCopyrightText = "2026 Kate O'Grady"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+# Web UI files whose formats have no comments (JSON) or that tools rewrite.
+path = [
+  "web/package.json", "web/package-lock.json", "web/tsconfig.json", "web/.prettierrc",
+  "web/.prettierignore", "web/.gitignore", "web/src/app.html", "web/static/favicon.svg",
+  "internal/web/dist/.gitkeep",
+]
+SPDX-FileCopyrightText = "2026 Kate O'Grady"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from './api.ts';
+
+function respond(status: number, body?: unknown, type = 'application/json') {
+	return vi.fn(
+		async (_url: RequestInfo | URL, _init?: RequestInit) =>
+			new Response(body === undefined ? null : JSON.stringify(body), {
+				status,
+				headers: body === undefined ? {} : { 'Content-Type': type }
+			})
+	);
+}
+
+afterEach(() => {
+	setCsrfToken(null);
+	setUnauthorizedHandler(null);
+});
+
+describe('api', () => {
+	it('sends JSON and the CSRF token on unsafe requests only', async () => {
+		setCsrfToken('tok');
+		const f = respond(200, { ok: true });
+		await api('POST', '/things', { a: 1 }, f);
+		await api('GET', '/things', undefined, f);
+		const [url, post] = f.mock.calls[0];
+		const get = f.mock.calls[1][1]!;
+		expect(url).toBe('/api/v1/things');
+		expect(post!.headers).toMatchObject({ 'X-CSRF-Token': 'tok', 'Content-Type': 'application/json' });
+		expect(post!.body).toBe('{"a":1}');
+		expect(get.headers).not.toHaveProperty('X-CSRF-Token');
+	});
+
+	it('leaves Content-Type to the browser for uploads', async () => {
+		const f = respond(201, {});
+		await api('POST', '/x', new FormData(), f);
+		expect(f.mock.calls[0][1]!.headers).not.toHaveProperty('Content-Type');
+	});
+
+	it('returns undefined for 204', async () => {
+		expect(await api('DELETE', '/x', undefined, respond(204))).toBeUndefined();
+	});
+
+	it('turns problem JSON into ApiError with field errors', async () => {
+		const f = respond(
+			422,
+			{ status: 422, detail: 'invalid', errors: { 'department.slug': 'is reserved' } },
+			'application/problem+json'
+		);
+		const err = (await api('POST', '/setup', {}, f).catch((e: unknown) => e)) as ApiError;
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err.status).toBe(422);
+		expect(err.fields['department.slug']).toBe('is reserved');
+	});
+
+	it('reports network failures as ApiError 0', async () => {
+		const f = vi.fn(async () => {
+			throw new TypeError('offline');
+		});
+		const err = (await api('GET', '/x', undefined, f).catch((e: unknown) => e)) as ApiError;
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err.status).toBe(0);
+	});
+
+	it('signals an expired session, but not for sign-in itself', async () => {
+		const onUnauthorized = vi.fn();
+		setUnauthorizedHandler(onUnauthorized);
+		await api('GET', '/departments', undefined, respond(401, { detail: '' })).catch(() => {});
+		await api('POST', '/auth/login', {}, respond(401, { detail: '' })).catch(() => {});
+		expect(onUnauthorized).toHaveBeenCalledTimes(1);
+	});
+});

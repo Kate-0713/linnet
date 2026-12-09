@@ -1,0 +1,70 @@
+<!-- SPDX-FileCopyrightText: 2026 Kate O'Grady -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<script lang="ts">
+	import { onMount, type Snippet } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { setUnauthorizedHandler } from '#lib/api.ts';
+	import { loginHref } from '#lib/returnTo.ts';
+	import { session } from '#lib/session.svelte.ts';
+	import Logo from '#lib/ui/Logo.svelte';
+	import AccountMenu from '#lib/shell/AccountMenu.svelte';
+	import DepartmentSwitcher from '#lib/shell/DepartmentSwitcher.svelte';
+	import type { LayoutData } from './$types';
+
+	let { data, children }: { data: LayoutData; children: Snippet } = $props();
+	const current = $derived(data.departments.find((d) => d.slug === page.params.dept) ?? null);
+
+	onMount(() => {
+		// The session ended elsewhere (expired, signed out, deactivated).
+		setUnauthorizedHandler(() => {
+			session.current = null;
+			goto(loginHref(page.url.pathname + page.url.search));
+		});
+		return () => setUnauthorizedHandler(null);
+	});
+</script>
+
+<div class="shell">
+	<header>
+		<a href="/" class="home" aria-label="Linnet home"><Logo /></a>
+		{#if !session.current?.mfa_enrolment_required}
+			<DepartmentSwitcher departments={data.departments} {current} />
+		{/if}
+		<div class="spacer"></div>
+		<AccountMenu />
+	</header>
+	<div class="content">{@render children()}</div>
+</div>
+
+<style>
+	.shell {
+		min-height: 100vh;
+		display: flex;
+		flex-direction: column;
+	}
+	header {
+		position: sticky;
+		top: 0;
+		z-index: 10;
+		height: 56px;
+		padding: 0 20px;
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		background: var(--surface);
+		border-bottom: 1px solid var(--border);
+	}
+	.home {
+		color: var(--text);
+		text-decoration: none;
+	}
+	.spacer {
+		flex: 1;
+	}
+	.content {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+	}
+</style>

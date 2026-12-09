@@ -65,7 +65,17 @@ var (
 func Username(s string) bool { return usernameRe.MatchString(s) }
 
 // Slug reports whether s is a valid department slug.
-func Slug(s string) bool { return len(s) <= 63 && slugRe.MatchString(s) }
+func Slug(s string) bool { return len(s) <= 63 && slugRe.MatchString(s) && !reservedSlugs[s] }
+
+// reservedSlugs are top-level paths of the web UI, which puts departments
+// at /<slug>/…; a department can't take one.
+var reservedSlugs = map[string]bool{
+	"account": true, "admin": true, "api": true, "app": true, "healthz": true, "login": true,
+	"logout": true, "readyz": true, "set-password": true, "settings": true, "setup": true,
+}
+
+// SlugReserved reports whether s is a slug the web UI keeps for itself.
+func SlugReserved(s string) bool { return reservedSlugs[s] }
 
 // TicketPrefix reports whether s is a valid ticket-number prefix.
 func TicketPrefix(s string) bool { return ticketPrefixRe.MatchString(s) }

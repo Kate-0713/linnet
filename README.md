@@ -30,8 +30,12 @@ make run
 | `LINNET_DATA_DIR`     | no       | `data`  | Attachments live in `attachments/` here; back it up with the database |
 
 On first start with an empty database, Linnet logs a one-time **setup
-token**. The first-run setup (`POST /api/v1/setup`, and the setup page once
-the UI exists) needs it to create the first admin and department.
+token**. Open Linnet in a browser and the setup page asks for it, then
+creates the first admin and department (or use `POST /api/v1/setup`).
+
+`make run` builds the web UI (Node 22) and embeds it in the binary;
+`make build-go` builds the API alone, which then serves a short notice
+instead of the UI.
 
 Commands: `linnet serve` (default), `linnet migrate`, `linnet version`.
 
@@ -43,7 +47,12 @@ Probes: `/healthz` (liveness) and `/readyz` (database reachable).
 make test        # unit + integration tests (needs Docker for Testcontainers)
 make test-short  # unit tests only
 make lint        # golangci-lint v2
+make web-check   # UI: type check, formatting, unit tests
 ```
+
+The UI is a SvelteKit single-page app in `web/` (Svelte 5, Bits UI). For
+live reloading, run the server (`make run`) and, in `web/`, `npm run dev`:
+Vite proxies `/api` to `localhost:8080` (or `LINNET_API`).
 
 Integration tests start one Postgres container per test binary and give
 each test its own database. To use an existing server instead, set

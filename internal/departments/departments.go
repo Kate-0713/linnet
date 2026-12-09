@@ -92,7 +92,11 @@ func validateCore(f validate.FieldErrors, name, slug, prefix *string) {
 	if slug != nil {
 		*slug = strings.TrimSpace(*slug)
 		if !validate.Slug(*slug) {
-			f.Add("slug", "must be lowercase letters, digits and single hyphens")
+			if validate.SlugReserved(*slug) {
+				f.Add("slug", "is reserved by Linnet; choose another")
+			} else {
+				f.Add("slug", "must be lowercase letters, digits and single hyphens")
+			}
 		}
 	}
 	if prefix != nil {

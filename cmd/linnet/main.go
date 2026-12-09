@@ -36,6 +36,7 @@ import (
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sso"
 	"github.com/kate-0713/linnet/internal/tickets"
+	"github.com/kate-0713/linnet/internal/web"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -134,7 +135,15 @@ func run(args []string, log *slog.Logger) error {
 	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
 	go runSchedules(ctx, recurringSvc, log)
 
+	ui, err := web.New()
+	if err != nil {
+		return err
+	}
+	if !ui.Built() {
+		log.Warn("this binary has no web UI; build it with `make web`")
+	}
 	srv := api.NewServer(cfg.ListenAddr, api.NewHandler(api.Deps{
+		Web:           ui,
 		DB:            pool,
 		Auth:          authSvc,
 		RBAC:          rbacStore,

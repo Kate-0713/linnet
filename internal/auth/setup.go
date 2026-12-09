@@ -106,7 +106,11 @@ func (in *SetupInput) validate() error {
 		f.Add("department.name", "is required (at most 200 characters)")
 	}
 	if !validate.Slug(in.Department.Slug) {
-		f.Add("department.slug", "must be lowercase letters, digits and single hyphens")
+		if validate.SlugReserved(in.Department.Slug) {
+			f.Add("department.slug", "is reserved by Linnet; choose another")
+		} else {
+			f.Add("department.slug", "must be lowercase letters, digits and single hyphens")
+		}
 	}
 	if !validate.TicketPrefix(in.Department.TicketPrefix) {
 		f.Add("department.ticket_prefix", "must be 1 to 10 capital letters or digits, starting with a letter")

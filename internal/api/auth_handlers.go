@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/kate-0713/linnet/internal/auth"
+	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
 type authHandlers struct {
 	auth     *auth.Service
+	rbac     *rbac.Store
 	sessions *Sessions
 	log      *slog.Logger
 }
@@ -59,7 +61,23 @@ func (h *authHandlers) session(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusUnauthorized, "")
 		return
 	}
-	writeJSON(w, http.StatusOK, toSessionJSON(sess))
+	// What the UI may offer everywhere (admin pages); per-department
+	// permissions come with each department.
+	perms, err := h.rbac.GlobalPermissionsFor(r.Context(), sess.UserID)
+	if err != nil {
+		h.log.Error("session permissions", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+		return
+	}
+	global := []string{}
+	for _, p := range perms.List() {
+		global = append(global, string(p))
+	}
+	out := struct {
+		sessionJSON
+		GlobalPermissions []string `json:"global_permissions"`
+	}{toSessionJSON(sess), global}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // POST /api/v1/auth/login

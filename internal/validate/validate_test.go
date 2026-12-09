@@ -41,7 +41,8 @@ func TestUsername(t *testing.T) {
 }
 
 func TestSlugAndPrefix(t *testing.T) {
-	slugs := map[string]bool{"it": true, "side-work-client-a": true, "IT": false, "-it": false, "it--x": false, "": false, strings.Repeat("a", 64): false}
+	slugs := map[string]bool{"it": true, "side-work-client-a": true, "IT": false, "-it": false, "it--x": false, "": false, strings.Repeat("a", 64): false,
+		"login": false, "account": false, "setup": false, "api": false, "logins": true}
 	for in, want := range slugs {
 		if got := Slug(in); got != want {
 			t.Errorf("Slug(%q) = %v, want %v", in, got, want)

@@ -50,6 +50,34 @@ jobs:
       # Integration tests start Postgres with Testcontainers (Docker is on the runner).
       - run: go test -race -count=1 ./...
 
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm run lint
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+      # The UI builds and embeds: the binary serves it.
+      - run: npm run build
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - working-directory: .
+        run: |
+          cp -R web/build/. internal/web/dist/
+          go test ./internal/web/
+          go build ./cmd/linnet
+
   vulncheck:
     runs-on: ubuntu-latest
     steps:

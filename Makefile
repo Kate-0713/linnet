@@ -4,10 +4,22 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build generate test test-short lint vuln run
+.PHONY: build build-go web web-check generate test test-short lint vuln run
 
-build:
+# The web UI is built first and embedded in the binary.
+build: web build-go
+
+build-go:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/linnet ./cmd/linnet
+
+web:
+	cd web && npm ci --no-audit --no-fund && npm run build
+	find internal/web/dist -mindepth 1 ! -name .gitkeep -delete
+	cp -R web/build/. internal/web/dist/
+
+# Type-check, format check and unit tests for the UI.
+web-check:
+	cd web && npm ci --no-audit --no-fund && npm run check && npm run lint && npm test
 
 generate:
 	sqlc generate

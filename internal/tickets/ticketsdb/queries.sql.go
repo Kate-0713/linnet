@@ -63,6 +63,75 @@ func (q *Queries) DeleteView(ctx context.Context, arg DeleteViewParams) error {
 	return err
 }
 
+const existingAttachmentIDs = `-- name: ExistingAttachmentIDs :many
+SELECT id FROM attachments WHERE id = ANY($1::uuid[])
+`
+
+func (q *Queries) ExistingAttachmentIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, existingAttachmentIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAttachment = `-- name: GetAttachment :one
+SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.sha256, a.created_at
+FROM attachments a
+JOIN messages m ON m.id = a.message_id
+WHERE a.department_id = $1 AND a.ticket_id = $2 AND a.id = $3
+  AND ($4::boolean OR m.visibility = 'public')
+`
+
+type GetAttachmentParams struct {
+	DepartmentID    uuid.UUID
+	TicketID        uuid.UUID
+	ID              uuid.UUID
+	IncludeInternal bool
+}
+
+type GetAttachmentRow struct {
+	ID          uuid.UUID
+	MessageID   uuid.UUID
+	Filename    string
+	ContentType string
+	SizeBytes   int64
+	Sha256      []byte
+	CreatedAt   time.Time
+}
+
+func (q *Queries) GetAttachment(ctx context.Context, arg GetAttachmentParams) (GetAttachmentRow, error) {
+	row := q.db.QueryRow(ctx, getAttachment,
+		arg.DepartmentID,
+		arg.TicketID,
+		arg.ID,
+		arg.IncludeInternal,
+	)
+	var i GetAttachmentRow
+	err := row.Scan(
+		&i.ID,
+		&i.MessageID,
+		&i.Filename,
+		&i.ContentType,
+		&i.SizeBytes,
+		&i.Sha256,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getCategory = `-- name: GetCategory :one
 SELECT id, name, archived_at FROM categories WHERE id = $1 AND department_id = $2
 `
@@ -176,6 +245,38 @@ func (q *Queries) GetView(ctx context.Context, arg GetViewParams) (GetViewRow, e
 		&i.Query,
 	)
 	return i, err
+}
+
+const insertAttachment = `-- name: InsertAttachment :exec
+INSERT INTO attachments (id, department_id, ticket_id, message_id, uploader_id, filename, content_type, size_bytes, sha256)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`
+
+type InsertAttachmentParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	TicketID     uuid.UUID
+	MessageID    uuid.UUID
+	UploaderID   uuid.UUID
+	Filename     string
+	ContentType  string
+	SizeBytes    int64
+	Sha256       []byte
+}
+
+func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentParams) error {
+	_, err := q.db.Exec(ctx, insertAttachment,
+		arg.ID,
+		arg.DepartmentID,
+		arg.TicketID,
+		arg.MessageID,
+		arg.UploaderID,
+		arg.Filename,
+		arg.ContentType,
+		arg.SizeBytes,
+		arg.Sha256,
+	)
+	return err
 }
 
 const insertEvent = `-- name: InsertEvent :exec
@@ -300,6 +401,59 @@ func (q *Queries) InsertView(ctx context.Context, arg InsertViewParams) error {
 		arg.Query,
 	)
 	return err
+}
+
+const listAttachments = `-- name: ListAttachments :many
+SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.created_at
+FROM attachments a
+JOIN messages m ON m.id = a.message_id
+WHERE a.department_id = $1 AND a.ticket_id = $2
+  AND ($3::boolean OR m.visibility = 'public')
+ORDER BY a.id
+`
+
+type ListAttachmentsParams struct {
+	DepartmentID    uuid.UUID
+	TicketID        uuid.UUID
+	IncludeInternal bool
+}
+
+type ListAttachmentsRow struct {
+	ID          uuid.UUID
+	MessageID   uuid.UUID
+	Filename    string
+	ContentType string
+	SizeBytes   int64
+	CreatedAt   time.Time
+}
+
+// Attachments take their message's visibility; the filter mirrors
+// ListMessages so a file on an internal note can't be listed by requesters.
+func (q *Queries) ListAttachments(ctx context.Context, arg ListAttachmentsParams) ([]ListAttachmentsRow, error) {
+	rows, err := q.db.Query(ctx, listAttachments, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAttachmentsRow
+	for rows.Next() {
+		var i ListAttachmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MessageID,
+			&i.Filename,
+			&i.ContentType,
+			&i.SizeBytes,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listEvents = `-- name: ListEvents :many

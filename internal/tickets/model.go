@@ -169,11 +169,12 @@ const (
 
 // Message is a public reply or an internal note.
 type Message struct {
-	ID         uuid.UUID
-	Author     Person
-	BodyMD     string
-	Visibility Visibility
-	CreatedAt  time.Time
+	ID          uuid.UUID
+	Author      Person
+	BodyMD      string
+	Visibility  Visibility
+	Attachments []Attachment
+	CreatedAt   time.Time
 }
 
 // Event is one entry in a ticket's activity trail.

@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kate-0713/linnet/internal/accounts"
+	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/departments"
@@ -57,6 +58,8 @@ type harness struct {
 	csrf   string
 	// lastRaw is the last response body, for checks on the raw bytes.
 	lastRaw string
+	// attDir is the attachments directory.
+	attDir string
 }
 
 func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessions, store *rbac.Store)) *harness {
@@ -84,6 +87,12 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	ts := tickets.NewService(pool, store, now)
 	st := settings.NewService(pool)
 	ts.SetTimezone(st.Location)
+	attDir := t.TempDir()
+	attStore, err := attachments.NewFS(attDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.SetStore(attStore)
 	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
 		Departments: departments.NewService(pool, now), Settings: st, SecureCookies: tls, Log: log})
 	if extra != nil {
@@ -104,7 +113,7 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	jar, _ := cookiejar.New(nil)
 	client := srv.Client()
 	client.Jar = jar
-	return &harness{t: t, clock: clock, srv: srv, client: client, svc: svc, rbac: store, pool: pool}
+	return &harness{t: t, clock: clock, srv: srv, client: client, svc: svc, rbac: store, pool: pool, attDir: attDir}
 }
 
 // do sends a request; body may be a string (sent raw) or a value (JSON).
@@ -163,7 +172,7 @@ func (h *harness) newClient() *harness {
 	jar, _ := cookiejar.New(nil)
 	c := *h.srv.Client()
 	c.Jar = jar
-	return &harness{t: h.t, clock: h.clock, srv: h.srv, client: &c, svc: h.svc, rbac: h.rbac, pool: h.pool}
+	return &harness{t: h.t, clock: h.clock, srv: h.srv, client: &c, svc: h.svc, rbac: h.rbac, pool: h.pool, attDir: h.attDir}
 }
 
 func (h *harness) withCSRF() map[string]string { return map[string]string{CSRFHeader: h.csrf} }

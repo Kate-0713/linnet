@@ -4,7 +4,8 @@
 // Package config loads Linnet's bootstrap configuration.
 //
 // Only what is needed before the database is reachable lives here: the
-// database URL, the public base URL, the secret key and the listen address.
+// database URL, the public base URL, the secret key, the listen address
+// and the data directory.
 // Everything else is configured in the admin UI and stored in Postgres.
 package config
 
@@ -26,6 +27,9 @@ type Config struct {
 	BaseURL     *url.URL
 	SecretKey   []byte
 	ListenAddr  string
+	// DataDir holds files that live outside Postgres (attachments). Back
+	// it up together with the database.
+	DataDir string
 }
 
 // SecureCookies reports whether session cookies should carry the Secure flag.
@@ -50,6 +54,10 @@ func FromEnv(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = ":8080"
+	}
+	cfg.DataDir = get("LINNET_DATA_DIR")
+	if cfg.DataDir == "" {
+		cfg.DataDir = "data"
 	}
 
 	if cfg.DatabaseURL == "" {

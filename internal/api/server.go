@@ -113,6 +113,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("PATCH /api/v1/departments/{dept}/tickets/{number}", dept(rbac.TicketReadOwn, th.update))
 	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.messages))
 	mux.Handle("POST /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.addMessage))
+	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/attachments/{id}", dept(rbac.TicketReadOwn, th.attachment))
 	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/events", dept(rbac.TicketReadOwn, th.events))
 	mux.Handle("GET /api/v1/departments/{dept}/views", dept(rbac.TicketReadOwn, th.views))
 	mux.Handle("POST /api/v1/departments/{dept}/views", dept(rbac.TicketReadOwn, th.createView))

@@ -38,6 +38,9 @@ func TestFromEnv(t *testing.T) {
 				if c.ListenAddr != ":8080" {
 					t.Errorf("ListenAddr = %q, want :8080", c.ListenAddr)
 				}
+				if c.DataDir != "data" {
+					t.Errorf("DataDir = %q, want data", c.DataDir)
+				}
 				if got := c.BaseURL.String(); got != "https://help.example.org" {
 					t.Errorf("BaseURL = %q, trailing slash not trimmed", got)
 				}
@@ -47,12 +50,16 @@ func TestFromEnv(t *testing.T) {
 			},
 		},
 		{
-			name: "custom listen addr and http base",
+			name: "custom listen addr, data dir and http base",
 			mutate: func(m map[string]string) {
 				m["LINNET_LISTEN_ADDR"] = "127.0.0.1:9000"
 				m["LINNET_BASE_URL"] = "http://localhost:9000"
+				m["LINNET_DATA_DIR"] = "/var/lib/linnet"
 			},
 			check: func(t *testing.T, c Config) {
+				if c.DataDir != "/var/lib/linnet" {
+					t.Errorf("DataDir = %q", c.DataDir)
+				}
 				if c.ListenAddr != "127.0.0.1:9000" {
 					t.Errorf("ListenAddr = %q", c.ListenAddr)
 				}

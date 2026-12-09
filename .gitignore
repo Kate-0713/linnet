@@ -20,3 +20,4 @@ docs/
 
 # Frontend (added with the SvelteKit app)
 node_modules/
+/data/

@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/tickets/ticketsdb"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -65,6 +66,7 @@ type Service struct {
 	perms PermissionResolver
 	now   func() time.Time
 	tz    func(context.Context) (*time.Location, error)
+	store attachments.Store // nil: attachments disabled
 }
 
 // NewService returns a Service. now may be nil for the real clock.
@@ -535,56 +537,81 @@ type MessageInput struct {
 	// SetStatus changes the status in the same step (for example reply and
 	// set "waiting on requester"); needs ticket.update.
 	SetStatus *Status
+	// Uploads are files already stored by StoreUpload. A message needs
+	// text, uploads or both. AddMessage owns them from the call on: if it
+	// fails, they are discarded.
+	Uploads []Upload
 }
 
-// AddMessage posts a public reply or an internal note.
-//
-//   - Internal notes need ticket.note.
-//   - Public replies need ticket.reply, or ticket.reply_own on your own
-//     ticket.
-//   - A requester's reply reopens a ticket that was waiting on them or
-//     resolved; a technician's first public reply opens a new ticket.
-func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in MessageInput) (Message, Ticket, error) {
+func (in MessageInput) withDefaults() MessageInput {
 	if in.Visibility == "" {
 		in.Visibility = Public
 	}
+	return in
+}
+
+func (in MessageInput) validate(filesComing bool) error {
 	f := validate.FieldErrors{}
-	checkText(f, "body", in.Body, MaxBodyLen, true)
+	checkText(f, "body", in.Body, MaxBodyLen, !filesComing && len(in.Uploads) == 0)
 	if in.Visibility != Public && in.Visibility != Internal {
 		f.Add("visibility", "must be public or internal")
 	}
 	if in.SetStatus != nil && !in.SetStatus.Valid() {
 		f.Add("status", "unknown status")
 	}
-	if err := f.Err(); err != nil {
+	if len(in.Uploads) > attachments.MaxFilesPerMessage {
+		f.Add("files", fmt.Sprintf("at most %d files per message", attachments.MaxFilesPerMessage))
+	}
+	return f.Err()
+}
+
+func checkMessagePerms(c Caller, cur ticketsdb.LockTicketRow, in MessageInput) error {
+	isRequester := cur.RequesterID == c.UserID
+	switch in.Visibility {
+	case Internal:
+		if !c.Perms.Has(rbac.TicketNote) {
+			return ErrForbidden
+		}
+	case Public:
+		canReply := c.Perms.Has(rbac.TicketReply) || (isRequester && c.Perms.Has(rbac.TicketReplyOwn))
+		if !canReply {
+			return ErrForbidden
+		}
+	}
+	if in.SetStatus != nil && !c.Perms.Has(rbac.TicketUpdate) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// AddMessage posts a public reply or an internal note, with any uploads.
+//
+//   - Internal notes need ticket.note.
+//   - Public replies need ticket.reply, or ticket.reply_own on your own
+//     ticket.
+//   - A requester's reply reopens a ticket that was waiting on them or
+//     resolved; a technician's first public reply opens a new ticket.
+func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in MessageInput) (msg Message, out Ticket, err error) {
+	defer func() {
+		if err != nil && len(in.Uploads) > 0 {
+			s.DiscardUploads(in.Uploads)
+		}
+	}()
+	in = in.withDefaults()
+	if err := in.validate(false); err != nil {
 		return Message{}, Ticket{}, err
 	}
 
-	var (
-		msg Message
-		out Ticket
-	)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := s.lock(ctx, q, c, number)
 		if err != nil {
 			return err
 		}
+		if err := checkMessagePerms(c, cur, in); err != nil {
+			return err
+		}
 		isRequester := cur.RequesterID == c.UserID
-		switch in.Visibility {
-		case Internal:
-			if !c.Perms.Has(rbac.TicketNote) {
-				return ErrForbidden
-			}
-		case Public:
-			canReply := c.Perms.Has(rbac.TicketReply) || (isRequester && c.Perms.Has(rbac.TicketReplyOwn))
-			if !canReply {
-				return ErrForbidden
-			}
-		}
-		if in.SetStatus != nil && !c.Perms.Has(rbac.TicketUpdate) {
-			return ErrForbidden
-		}
 
 		next := cur
 		now := s.now()
@@ -610,8 +637,16 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 		}); err != nil {
 			return fmt.Errorf("insert message: %w", err)
 		}
+		atts, err := insertAttachments(ctx, q, c, cur.ID, id, in.Uploads)
+		if err != nil {
+			return err
+		}
 		ev := eventWriter{q: q, ticketID: cur.ID, dept: c.DepartmentID, actor: c.UserID}
-		if err := ev.addWith(ctx, EventMessageAdded, in.Visibility, nil, map[string]any{"message_id": id}); err != nil {
+		after := map[string]any{"message_id": id}
+		if len(atts) > 0 {
+			after["attachments"] = len(atts)
+		}
+		if err := ev.addWith(ctx, EventMessageAdded, in.Visibility, nil, after); err != nil {
 			return err
 		}
 		if next.Status != cur.Status {
@@ -627,9 +662,12 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 		if err != nil {
 			return fmt.Errorf("load author: %w", err)
 		}
+		for i := range atts {
+			atts[i].CreatedAt = now
+		}
 		msg = Message{
 			ID: id, Author: Person{ID: author.ID, Username: author.Username, DisplayName: author.DisplayName},
-			BodyMD: in.Body, Visibility: in.Visibility, CreatedAt: now,
+			BodyMD: in.Body, Visibility: in.Visibility, Attachments: atts, CreatedAt: now,
 		}
 		out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{})
 		return err
@@ -650,11 +688,15 @@ func (s *Service) Messages(ctx context.Context, c Caller, number int64) ([]Messa
 	if err != nil {
 		return nil, fmt.Errorf("list messages: %w", err)
 	}
+	atts, err := s.attachmentsByMessage(ctx, c, t.ID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]Message, len(rows))
 	for i, r := range rows {
 		out[i] = Message{
 			ID: r.ID, Author: Person{ID: r.AuthorID, Username: r.AuthorUsername, DisplayName: r.AuthorDisplayName},
-			BodyMD: r.BodyMd, Visibility: Visibility(r.Visibility), CreatedAt: r.CreatedAt,
+			BodyMD: r.BodyMd, Visibility: Visibility(r.Visibility), Attachments: atts[r.ID], CreatedAt: r.CreatedAt,
 		}
 	}
 	return out, nil

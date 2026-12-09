@@ -27,6 +27,7 @@ make run
 | `LINNET_BASE_URL`     | yes      |         | Public URL; `https` turns on Secure cookies                  |
 | `LINNET_SECRET_KEY`   | yes      |         | ≥ 32 bytes; encrypts secrets at rest, so back it up          |
 | `LINNET_LISTEN_ADDR`  | no       | `:8080` |                                                              |
+| `LINNET_DATA_DIR`     | no       | `data`  | Attachments live in `attachments/` here; back it up with the database |
 
 On first start with an empty database, Linnet logs a one-time **setup
 token**. The first-run setup (`POST /api/v1/setup`, and the setup page once

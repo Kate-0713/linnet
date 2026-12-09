@@ -6,6 +6,7 @@ package api
 import (
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -91,18 +92,19 @@ func toTicketJSON(t tickets.Ticket) ticketJSON {
 }
 
 type messageJSON struct {
-	ID         string     `json:"id"`
-	Author     personJSON `json:"author"`
-	BodyMD     string     `json:"body_md"`
-	BodyHTML   string     `json:"body_html"`
-	Visibility string     `json:"visibility"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID          string           `json:"id"`
+	Author      personJSON       `json:"author"`
+	BodyMD      string           `json:"body_md"`
+	BodyHTML    string           `json:"body_html"`
+	Visibility  string           `json:"visibility"`
+	Attachments []attachmentJSON `json:"attachments"`
+	CreatedAt   time.Time        `json:"created_at"`
 }
 
 func toMessageJSON(m tickets.Message) messageJSON {
 	return messageJSON{
 		ID: m.ID.String(), Author: toPersonJSON(m.Author), BodyMD: m.BodyMD, BodyHTML: markdown.ToHTML(m.BodyMD),
-		Visibility: string(m.Visibility), CreatedAt: m.CreatedAt.UTC(),
+		Visibility: string(m.Visibility), Attachments: toAttachmentsJSON(m.Attachments), CreatedAt: m.CreatedAt.UTC(),
 	}
 }
 
@@ -450,24 +452,29 @@ func (h *ticketsHandlers) messages(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/v1/departments/{dept}/tickets/{number}/messages
 //
-//	{body_md, visibility?: public|internal, status?: <set status too>}
+//	application/json:    {body_md, visibility?: public|internal, status?}
+//	multipart/form-data: that JSON as part "message", then "files" parts
 func (h *ticketsHandlers) addMessage(w http.ResponseWriter, r *http.Request) {
 	n, ok := pathNumber(w, r)
 	if !ok {
 		return
 	}
-	var in struct {
-		Body       string  `json:"body_md"`
-		Visibility string  `json:"visibility"`
-		Status     *string `json:"status"`
-	}
-	if decodeJSON(w, r, &in) != nil {
-		return
-	}
-	mi := tickets.MessageInput{Body: in.Body, Visibility: tickets.Visibility(in.Visibility)}
-	if in.Status != nil {
-		s := tickets.Status(*in.Status)
-		mi.SetStatus = &s
+	var mi tickets.MessageInput
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "multipart/form-data" {
+		// Authenticated by now (and CSRF-checked: a cross-site form can
+		// send multipart, but not the X-CSRF-Token header), so a longer
+		// read deadline can't be used by anonymous slow clients.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(transferDeadline))
+		r.Body = http.MaxBytesReader(w, r.Body, maxMultipartBody)
+		if mi, ok = h.readMultipartMessage(w, r, n); !ok {
+			return
+		}
+	} else {
+		var in messageRequest
+		if decodeJSON(w, r, &in) != nil {
+			return
+		}
+		mi = in.input()
 	}
 	m, t, err := h.svc.AddMessage(r.Context(), caller(r), n, mi)
 	if err != nil {

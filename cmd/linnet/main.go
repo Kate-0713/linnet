@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/api"
+	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/database"
@@ -106,8 +108,19 @@ func run(args []string, log *slog.Logger) error {
 	settingsSvc := settings.NewService(pool)
 	ticketSvc := tickets.NewService(pool, rbacStore, nil)
 	ticketSvc.SetTimezone(settingsSvc.Location)
+	attDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "attachments"))
+	if err != nil {
+		return err
+	}
+	attStore, err := attachments.NewFS(attDir)
+	if err != nil {
+		return err
+	}
+	ticketSvc.SetStore(attStore)
+	log.Info("attachments directory", "path", attDir)
 	go purgeExpired(ctx, authSvc, accSvc, log)
 	go autoClose(ctx, ticketSvc, log)
+	go purgeOrphanAttachments(ctx, ticketSvc, log)
 
 	srv := api.NewServer(cfg.ListenAddr, api.NewHandler(api.Deps{
 		DB:            pool,
@@ -184,6 +197,29 @@ func autoClose(ctx context.Context, svc *tickets.Service, log *slog.Logger) {
 			}
 			if n > 0 {
 				log.Info("auto-closed tickets", "count", n)
+			}
+		}
+	}
+}
+
+// purgeOrphanAttachments removes, hourly, files whose message never
+// committed (a crash mid-request) and abandoned partial uploads. The
+// grace period is well beyond the longest an upload request may take.
+func purgeOrphanAttachments(ctx context.Context, svc *tickets.Service, log *slog.Logger) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := svc.PurgeOrphanAttachments(ctx, 2*time.Hour)
+			if err != nil {
+				log.Warn("purge orphaned attachments", "err", err)
+				continue
+			}
+			if n > 0 {
+				log.Info("purged orphaned attachments", "count", n)
 			}
 		}
 	}

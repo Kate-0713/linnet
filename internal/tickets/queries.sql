@@ -100,3 +100,27 @@ UPDATE saved_views SET name = @name, query = @query WHERE id = @id AND departmen
 
 -- name: DeleteView :exec
 DELETE FROM saved_views WHERE id = @id AND department_id = @department_id;
+
+-- name: InsertAttachment :exec
+INSERT INTO attachments (id, department_id, ticket_id, message_id, uploader_id, filename, content_type, size_bytes, sha256)
+VALUES (@id, @department_id, @ticket_id, @message_id, @uploader_id, @filename, @content_type, @size_bytes, @sha256);
+
+-- name: ListAttachments :many
+-- Attachments take their message's visibility; the filter mirrors
+-- ListMessages so a file on an internal note can't be listed by requesters.
+SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.created_at
+FROM attachments a
+JOIN messages m ON m.id = a.message_id
+WHERE a.department_id = @department_id AND a.ticket_id = @ticket_id
+  AND (@include_internal::boolean OR m.visibility = 'public')
+ORDER BY a.id;
+
+-- name: GetAttachment :one
+SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.sha256, a.created_at
+FROM attachments a
+JOIN messages m ON m.id = a.message_id
+WHERE a.department_id = @department_id AND a.ticket_id = @ticket_id AND a.id = @id
+  AND (@include_internal::boolean OR m.visibility = 'public');
+
+-- name: ExistingAttachmentIDs :many
+SELECT id FROM attachments WHERE id = ANY(@ids::uuid[]);

@@ -22,6 +22,20 @@ type AccountToken struct {
 	UpdatedAt time.Time
 }
 
+type Attachment struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	TicketID     uuid.UUID
+	MessageID    uuid.UUID
+	UploaderID   uuid.UUID
+	Filename     string
+	ContentType  string
+	SizeBytes    int64
+	Sha256       []byte
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type AuditLog struct {
 	ID            uuid.UUID
 	ActorID       uuid.NullUUID

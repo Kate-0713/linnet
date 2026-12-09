@@ -9,7 +9,7 @@
 
 	onMount(() => {
 		const first = data.departments[0];
-		if (first) goto(`/${first.slug}/tickets`, { replaceState: true });
+		if (first) goto(`/${first.slug}/tickets`, { replace: true });
 	});
 </script>
 

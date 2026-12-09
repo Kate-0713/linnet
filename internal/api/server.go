@@ -100,6 +100,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("POST /api/v1/departments/{dept}/members", dept(rbac.DeptAdmin, dh.addMember))
 	mux.Handle("PUT /api/v1/departments/{dept}/members/{user}", dept(rbac.DeptAdmin, dh.setMemberRole))
 	mux.Handle("DELETE /api/v1/departments/{dept}/members/{user}", dept(rbac.DeptAdmin, dh.removeMember))
+	mux.Handle("GET /api/v1/departments/{dept}/people", authz.DepartmentAny(http.HandlerFunc(dh.people)))
 	mux.Handle("GET /api/v1/departments/{dept}/categories", authz.DepartmentAny(http.HandlerFunc(dh.categories)))
 	mux.Handle("POST /api/v1/departments/{dept}/categories", dept(rbac.DeptAdmin, dh.createCategory))
 	mux.Handle("PATCH /api/v1/departments/{dept}/categories/{id}", dept(rbac.DeptAdmin, dh.updateCategory))

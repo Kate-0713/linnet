@@ -32,11 +32,11 @@
 		try {
 			const setup = await api<{ needed: boolean }>('GET', '/setup');
 			if (setup.needed) {
-				await goto('/setup', { replaceState: true });
+				await goto('/setup', { replace: true });
 				return;
 			}
 			if (await session.load()) {
-				await goto(returnTo, { replaceState: true });
+				await goto(returnTo, { replace: true });
 				return;
 			}
 			// Only enabled providers are listed, so with none the page is
@@ -50,7 +50,7 @@
 
 	async function finish() {
 		await session.load();
-		await goto(returnTo, { replaceState: true });
+		await goto(returnTo, { replace: true });
 	}
 
 	async function signIn(event: SubmitEvent) {

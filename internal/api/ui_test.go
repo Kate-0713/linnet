@@ -81,3 +81,34 @@ func TestPreferences(t *testing.T) {
 	resp, _ = req.do("PATCH", "/api/v1/auth/preferences", map[string]string{"theme": "rosepine"}, nil)
 	expect(t, resp, 403) // no CSRF token
 }
+
+func TestPeople(t *testing.T) {
+	t.Parallel()
+	admin := newHarness(t, false, nil)
+	admin.relaxAdminMFA()
+	resp, _ := admin.do("POST", "/api/v1/setup", setupBody(admin.svc.SetupToken()), nil)
+	expect(t, resp, 201)
+	tech := admin.member("tech", "technician")
+	req := admin.member("req", "requester")
+	outsider := admin.member("outsider", "")
+	_, body := admin.do("GET", "/api/v1/departments", nil, nil)
+	path := "/api/v1/departments/" + body["items"].([]any)[0].(map[string]any)["id"].(string) + "/people"
+
+	resp, body = tech.do("GET", path, nil, nil)
+	expect(t, resp, 200)
+	got := map[string]bool{}
+	for _, p := range body["items"].([]any) {
+		m := p.(map[string]any)
+		got[m["username"].(string)] = m["technician"].(bool)
+	}
+	if !got["tech"] || got["req"] {
+		t.Errorf("people = %v", got)
+	}
+	if _, listed := got["outsider"]; listed {
+		t.Error("non-member listed")
+	}
+	resp, _ = req.do("GET", path, nil, nil)
+	expect(t, resp, 403)
+	resp, _ = outsider.do("GET", path, nil, nil)
+	expect(t, resp, 404)
+}

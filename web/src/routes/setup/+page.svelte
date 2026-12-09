@@ -32,7 +32,7 @@
 
 	onMount(async () => {
 		const s = await api<{ needed: boolean }>('GET', '/setup');
-		if (!s.needed) await goto('/login', { replaceState: true });
+		if (!s.needed) await goto('/login', { replace: true });
 	});
 
 	async function submit(event: SubmitEvent) {
@@ -54,7 +54,7 @@
 				department: { name: deptName, slug: shownSlug, ticket_prefix: shownPrefix }
 			});
 			await session.load();
-			await goto('/', { replaceState: true });
+			await goto('/', { replace: true });
 		} catch (e) {
 			if (e instanceof ApiError) {
 				fields = e.fields;

@@ -427,3 +427,44 @@ func (h *departmentsHandlers) deleteMapping(w http.ResponseWriter, r *http.Reque
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// GET /api/v1/departments/{dept}/people → {items: [{id, username, display_name, technician}]}
+//
+// Active members, for choosing an assignee or a requester. Needs
+// ticket.assign or ticket.update; the full member list (roles, sources)
+// stays with dept.admin. technician: the member's role can read every
+// ticket, so they can be assigned.
+func (h *departmentsHandlers) people(w http.ResponseWriter, r *http.Request) {
+	sc, _ := ScopeFrom(r.Context())
+	if !sc.Perms.Has(rbac.TicketAssign) && !sc.Perms.Has(rbac.TicketUpdate) {
+		writeProblem(w, http.StatusForbidden, "")
+		return
+	}
+	members, err := h.svc.Members(r.Context(), sc.DepartmentID)
+	if err != nil {
+		h.writeError(w, err, "list people")
+		return
+	}
+	roles, err := h.rbac.ListRoles(r.Context())
+	if err != nil {
+		h.writeError(w, err, "list roles")
+		return
+	}
+	tech := map[uuid.UUID]bool{}
+	for _, role := range roles {
+		tech[role.ID] = rbac.NewSet(role.Permissions...).Has(rbac.TicketRead)
+	}
+	type personOut struct {
+		ID          string `json:"id"`
+		Username    string `json:"username"`
+		DisplayName string `json:"display_name"`
+		Technician  bool   `json:"technician"`
+	}
+	out := []personOut{}
+	for _, m := range members {
+		if m.Active {
+			out = append(out, personOut{ID: m.UserID.String(), Username: m.Username, DisplayName: m.DisplayName, Technician: tech[m.RoleID]})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}

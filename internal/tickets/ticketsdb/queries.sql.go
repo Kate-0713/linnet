@@ -172,7 +172,7 @@ func (q *Queries) GetPerson(ctx context.Context, id uuid.UUID) (GetPersonRow, er
 }
 
 const getTicket = `-- name: GetTicket :one
-SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name, category_id, category_name FROM ticket_details
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name, category_id, category_name, template_id, schedule_id, catch_up FROM ticket_details
 WHERE department_id = $1 AND number = $2
   AND ($3::uuid IS NULL OR requester_id = $3::uuid)
 `
@@ -213,6 +213,9 @@ func (q *Queries) GetTicket(ctx context.Context, arg GetTicketParams) (TicketDet
 		&i.AssigneeDisplayName,
 		&i.CategoryID,
 		&i.CategoryName,
+		&i.TemplateID,
+		&i.ScheduleID,
+		&i.CatchUp,
 	)
 	return i, err
 }
@@ -337,9 +340,11 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) er
 
 const insertTicket = `-- name: InsertTicket :exec
 INSERT INTO tickets (id, department_id, number, title, description_md, requester_id, assignee_id,
-                     status, impact, urgency, priority, priority_overridden, due_at, category_id)
+                     status, impact, urgency, priority, priority_overridden, due_at, category_id,
+                     template_id, schedule_id, catch_up)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12, $13, $14)
+        $8, $9, $10, $11, $12, $13, $14,
+        $15, $16, $17)
 `
 
 type InsertTicketParams struct {
@@ -357,6 +362,9 @@ type InsertTicketParams struct {
 	PriorityOverridden bool
 	DueAt              *time.Time
 	CategoryID         uuid.NullUUID
+	TemplateID         uuid.NullUUID
+	ScheduleID         uuid.NullUUID
+	CatchUp            bool
 }
 
 func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) error {
@@ -375,6 +383,9 @@ func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) erro
 		arg.PriorityOverridden,
 		arg.DueAt,
 		arg.CategoryID,
+		arg.TemplateID,
+		arg.ScheduleID,
+		arg.CatchUp,
 	)
 	return err
 }

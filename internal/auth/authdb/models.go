@@ -154,6 +154,23 @@ type RecoveryCode struct {
 	UpdatedAt time.Time
 }
 
+type RecurringSchedule struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	TemplateID   uuid.UUID
+	Rrule        string
+	Timezone     string
+	StartsAt     time.Time
+	NextRunAt    *time.Time
+	LastRunAt    *time.Time
+	LastResult   *string
+	LastTicketID uuid.NullUUID
+	Active       bool
+	SkipIfOpen   bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type Role struct {
 	ID              uuid.UUID
 	Key             *string
@@ -210,6 +227,9 @@ type Ticket struct {
 	UpdatedAt          time.Time
 	CategoryID         uuid.NullUUID
 	SearchVector       interface{}
+	TemplateID         uuid.NullUUID
+	ScheduleID         uuid.NullUUID
+	CatchUp            bool
 }
 
 type TicketCounter struct {
@@ -244,6 +264,9 @@ type TicketDetail struct {
 	AssigneeDisplayName  *string
 	CategoryID           uuid.NullUUID
 	CategoryName         *string
+	TemplateID           uuid.NullUUID
+	ScheduleID           uuid.NullUUID
+	CatchUp              bool
 }
 
 type TicketEvent struct {
@@ -256,6 +279,23 @@ type TicketEvent struct {
 	Before       []byte
 	After        []byte
 	CreatedAt    time.Time
+}
+
+type TicketTemplate struct {
+	ID            uuid.UUID
+	DepartmentID  uuid.UUID
+	Name          string
+	Title         string
+	DescriptionMd string
+	Impact        int16
+	Urgency       int16
+	Priority      *int16
+	CategoryID    uuid.NullUUID
+	AssigneeID    uuid.NullUUID
+	RequesterID   uuid.UUID
+	DueAfterHours *int32
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 type User struct {

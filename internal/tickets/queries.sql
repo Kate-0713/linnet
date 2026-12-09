@@ -8,9 +8,11 @@ RETURNING last_number;
 
 -- name: InsertTicket :exec
 INSERT INTO tickets (id, department_id, number, title, description_md, requester_id, assignee_id,
-                     status, impact, urgency, priority, priority_overridden, due_at, category_id)
+                     status, impact, urgency, priority, priority_overridden, due_at, category_id,
+                     template_id, schedule_id, catch_up)
 VALUES (@id, @department_id, @number, @title, @description_md, @requester_id, @assignee_id,
-        @status, @impact, @urgency, @priority, @priority_overridden, @due_at, @category_id);
+        @status, @impact, @urgency, @priority, @priority_overridden, @due_at, @category_id,
+        @template_id, @schedule_id, @catch_up);
 
 -- name: GetTicket :one
 -- only_requester restricts the lookup to the caller's own tickets for

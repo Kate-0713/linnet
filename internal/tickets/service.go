@@ -179,35 +179,66 @@ func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket,
 
 	var out Ticket
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		q := s.q.WithTx(tx)
-		number, err := q.NextTicketNumber(ctx, c.DepartmentID)
-		if err != nil {
-			return fmt.Errorf("allocate number: %w", err)
-		}
-		id := uuid.Must(uuid.NewV7())
-		if err := q.InsertTicket(ctx, ticketsdb.InsertTicketParams{
-			ID: id, DepartmentID: c.DepartmentID, Number: number,
-			Title: in.Title, DescriptionMd: in.Description,
-			RequesterID: requester, AssigneeID: assignee, Status: string(status),
-			Impact: levelNum[in.Impact], Urgency: levelNum[in.Urgency],
-			Priority: priorityNum[priority], PriorityOverridden: overridden, DueAt: in.DueAt,
-			CategoryID: nullable(in.Category),
-		}); err != nil {
-			return fmt.Errorf("insert ticket: %w", err)
-		}
-		ev := eventWriter{q: q, ticketID: id, dept: c.DepartmentID, actor: c.UserID}
-		if err := ev.add(ctx, EventCreated, nil, map[string]any{"title": in.Title, "status": status}); err != nil {
-			return err
-		}
-		if assignee.Valid {
-			if err := ev.add(ctx, EventAssigned, map[string]any{"assignee_id": nil}, map[string]any{"assignee_id": assignee.UUID}); err != nil {
-				return err
-			}
-		}
-		out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{})
+		var err error
+		out, err = s.insert(ctx, s.q.WithTx(tx), newTicket{
+			dept: c.DepartmentID, actor: c.UserID, title: in.Title, description: in.Description,
+			requester: requester, assignee: assignee, status: status,
+			impact: in.Impact, urgency: in.Urgency, priority: priority, overridden: overridden,
+			dueAt: in.DueAt, category: in.Category,
+		})
 		return err
 	})
 	return out, err
+}
+
+// newTicket is a validated ticket ready to insert.
+type newTicket struct {
+	dept, actor        uuid.UUID // actor uuid.Nil for the system
+	title, description string
+	requester          uuid.UUID
+	assignee           uuid.NullUUID
+	status             Status
+	impact, urgency    Level
+	priority           Priority
+	overridden         bool
+	dueAt              *time.Time
+	category           *uuid.UUID
+	template, schedule uuid.NullUUID
+	catchUp            bool
+	createdDetails     map[string]any // extra fields for the created event
+}
+
+// insert allocates a number, writes the ticket and its opening events.
+func (s *Service) insert(ctx context.Context, q *ticketsdb.Queries, n newTicket) (Ticket, error) {
+	number, err := q.NextTicketNumber(ctx, n.dept)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("allocate number: %w", err)
+	}
+	id := uuid.Must(uuid.NewV7())
+	if err := q.InsertTicket(ctx, ticketsdb.InsertTicketParams{
+		ID: id, DepartmentID: n.dept, Number: number,
+		Title: n.title, DescriptionMd: n.description,
+		RequesterID: n.requester, AssigneeID: n.assignee, Status: string(n.status),
+		Impact: levelNum[n.impact], Urgency: levelNum[n.urgency],
+		Priority: priorityNum[n.priority], PriorityOverridden: n.overridden, DueAt: n.dueAt,
+		CategoryID: nullable(n.category), TemplateID: n.template, ScheduleID: n.schedule, CatchUp: n.catchUp,
+	}); err != nil {
+		return Ticket{}, fmt.Errorf("insert ticket: %w", err)
+	}
+	ev := eventWriter{q: q, ticketID: id, dept: n.dept, actor: n.actor}
+	after := map[string]any{"title": n.title, "status": n.status}
+	for k, v := range n.createdDetails {
+		after[k] = v
+	}
+	if err := ev.add(ctx, EventCreated, nil, after); err != nil {
+		return Ticket{}, err
+	}
+	if n.assignee.Valid {
+		if err := ev.add(ctx, EventAssigned, map[string]any{"assignee_id": nil}, map[string]any{"assignee_id": n.assignee.UUID}); err != nil {
+			return Ticket{}, err
+		}
+	}
+	return s.get(ctx, q, n.dept, number, uuid.NullUUID{})
 }
 
 // requireCategory checks that a category belongs to the department and
@@ -279,6 +310,13 @@ func toTicket(r ticketsdb.TicketDetail) Ticket {
 	if r.CategoryID.Valid {
 		t.Category = &Category{ID: r.CategoryID.UUID, Name: deref(r.CategoryName)}
 	}
+	if r.TemplateID.Valid {
+		t.TemplateID = &r.TemplateID.UUID
+	}
+	if r.ScheduleID.Valid {
+		t.ScheduleID = &r.ScheduleID.UUID
+	}
+	t.CatchUp = r.CatchUp
 	return t
 }
 

@@ -40,6 +40,16 @@ sql:
             go_type:
               type: int64
               pointer: true
+          - db_type: pg_catalog.int4
+            nullable: true
+            go_type:
+              type: int32
+              pointer: true
+          - db_type: pg_catalog.int2
+            nullable: true
+            go_type:
+              type: int16
+              pointer: true
   - engine: postgresql
     schema: internal/database/migrations
     queries: internal/auth/queries.sql
@@ -92,5 +102,14 @@ sql:
       go:
         package: settingsdb
         out: internal/settings/settingsdb
+        sql_package: pgx/v5
+        overrides: *overrides
+  - engine: postgresql
+    schema: internal/database/migrations
+    queries: internal/recurring/queries.sql
+    gen:
+      go:
+        package: recurringdb
+        out: internal/recurring/recurringdb
         sql_package: pgx/v5
         overrides: *overrides

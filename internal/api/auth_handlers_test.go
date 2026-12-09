@@ -27,6 +27,7 @@ import (
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/testutil/pgtest"
 	"github.com/kate-0713/linnet/internal/tickets"
@@ -60,6 +61,7 @@ type harness struct {
 	lastRaw string
 	// attDir is the attachments directory.
 	attDir string
+	rec    *recurring.Service
 }
 
 func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessions, store *rbac.Store)) *harness {
@@ -93,8 +95,10 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 		t.Fatal(err)
 	}
 	ts.SetStore(attStore)
+	rec := recurring.NewService(pool, ts, store, now, log)
+	rec.SetDefaultTimezone(st.Location)
 	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
-		Departments: departments.NewService(pool, now), Settings: st, SecureCookies: tls, Log: log})
+		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SecureCookies: tls, Log: log})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()
@@ -113,7 +117,7 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	jar, _ := cookiejar.New(nil)
 	client := srv.Client()
 	client.Jar = jar
-	return &harness{t: t, clock: clock, srv: srv, client: client, svc: svc, rbac: store, pool: pool, attDir: attDir}
+	return &harness{t: t, clock: clock, srv: srv, client: client, svc: svc, rbac: store, pool: pool, attDir: attDir, rec: rec}
 }
 
 // do sends a request; body may be a string (sent raw) or a value (JSON).
@@ -172,7 +176,7 @@ func (h *harness) newClient() *harness {
 	jar, _ := cookiejar.New(nil)
 	c := *h.srv.Client()
 	c.Jar = jar
-	return &harness{t: h.t, clock: h.clock, srv: h.srv, client: &c, svc: h.svc, rbac: h.rbac, pool: h.pool, attDir: h.attDir}
+	return &harness{t: h.t, clock: h.clock, srv: h.srv, client: &c, svc: h.svc, rbac: h.rbac, pool: h.pool, attDir: h.attDir, rec: h.rec}
 }
 
 func (h *harness) withCSRF() map[string]string { return map[string]string{CSRFHeader: h.csrf} }

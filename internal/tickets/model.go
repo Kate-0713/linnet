@@ -147,6 +147,12 @@ type Ticket struct {
 	ClosedAt           *time.Time
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	// Set on tickets raised by a recurring schedule. The IDs survive only
+	// while the template or schedule exists.
+	TemplateID *uuid.UUID
+	ScheduleID *uuid.UUID
+	// CatchUp marks a ticket raised late, standing in for missed runs.
+	CatchUp bool
 }
 
 func ticketKey(prefix string, number int64) string {
@@ -217,3 +223,16 @@ var eventVisibility = map[string]Visibility{
 	EventDueChanged:      Public,
 	EventCategoryChanged: Public,
 }
+
+// Num and the From functions give the stored encodings, for other
+// packages that keep levels and priorities (ticket templates).
+func (l Level) Num() int16 { return levelNum[l] }
+
+// LevelFromNum decodes a stored level.
+func LevelFromNum(n int16) Level { return levelFrom(n) }
+
+// Num gives the stored encoding of a priority.
+func (p Priority) Num() int16 { return priorityNum[p] }
+
+// PriorityFromNum decodes a stored priority.
+func PriorityFromNum(n int16) Priority { return priorityFrom(n) }

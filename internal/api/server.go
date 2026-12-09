@@ -17,6 +17,7 @@ import (
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
@@ -35,6 +36,7 @@ type Deps struct {
 	Tickets     *tickets.Service
 	Departments *departments.Service
 	Settings    *settings.Service
+	Recurring   *recurring.Service
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
 	SecureCookies bool
 	Log           *slog.Logger
@@ -53,6 +55,7 @@ func NewHandler(d Deps) http.Handler {
 	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
 	th := &ticketsHandlers{svc: d.Tickets, rbac: d.RBAC, log: d.Log}
 	dh := &departmentsHandlers{svc: d.Departments, rbac: d.RBAC, log: d.Log}
+	rech := &recurringHandlers{svc: d.Recurring, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -114,6 +117,20 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.messages))
 	mux.Handle("POST /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.addMessage))
 	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/attachments/{id}", dept(rbac.TicketReadOwn, th.attachment))
+
+	// Templates and recurring schedules: recurring.manage (Department admin).
+	rm := func(h http.HandlerFunc) http.Handler { return dept(rbac.RecurringManage, h) }
+	mux.Handle("GET /api/v1/departments/{dept}/templates", rm(rech.templates))
+	mux.Handle("POST /api/v1/departments/{dept}/templates", rm(rech.createTemplate))
+	mux.Handle("GET /api/v1/departments/{dept}/templates/{id}", rm(rech.template))
+	mux.Handle("PATCH /api/v1/departments/{dept}/templates/{id}", rm(rech.updateTemplate))
+	mux.Handle("DELETE /api/v1/departments/{dept}/templates/{id}", rm(rech.deleteTemplate))
+	mux.Handle("GET /api/v1/departments/{dept}/schedules", rm(rech.schedules))
+	mux.Handle("POST /api/v1/departments/{dept}/schedules", rm(rech.createSchedule))
+	mux.Handle("POST /api/v1/departments/{dept}/schedules/preview", rm(rech.preview))
+	mux.Handle("GET /api/v1/departments/{dept}/schedules/{id}", rm(rech.schedule))
+	mux.Handle("PATCH /api/v1/departments/{dept}/schedules/{id}", rm(rech.updateSchedule))
+	mux.Handle("DELETE /api/v1/departments/{dept}/schedules/{id}", rm(rech.deleteSchedule))
 	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/events", dept(rbac.TicketReadOwn, th.events))
 	mux.Handle("GET /api/v1/departments/{dept}/views", dept(rbac.TicketReadOwn, th.views))
 	mux.Handle("POST /api/v1/departments/{dept}/views", dept(rbac.TicketReadOwn, th.createView))

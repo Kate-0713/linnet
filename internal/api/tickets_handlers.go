@@ -62,6 +62,11 @@ type ticketJSON struct {
 	UpdatedAt          time.Time   `json:"updated_at"`
 	ResolvedAt         *time.Time  `json:"resolved_at"`
 	ClosedAt           *time.Time  `json:"closed_at"`
+	// Recurring tickets: the template and schedule that raised it (null
+	// once deleted), and whether it stands in for missed runs.
+	TemplateID *uuid.UUID `json:"template_id"`
+	ScheduleID *uuid.UUID `json:"schedule_id"`
+	CatchUp    bool       `json:"catch_up"`
 }
 
 func utc(t *time.Time) *time.Time {
@@ -80,6 +85,7 @@ func toTicketJSON(t tickets.Ticket) ticketJSON {
 		Priority: string(t.Priority), PriorityOverridden: t.PriorityOverridden, DueAt: utc(t.DueAt),
 		Requester: toPersonJSON(t.Requester), CreatedAt: t.CreatedAt.UTC(), UpdatedAt: t.UpdatedAt.UTC(),
 		ResolvedAt: utc(t.ResolvedAt), ClosedAt: utc(t.ClosedAt),
+		TemplateID: t.TemplateID, ScheduleID: t.ScheduleID, CatchUp: t.CatchUp,
 	}
 	if t.Assignee != nil {
 		p := toPersonJSON(*t.Assignee)

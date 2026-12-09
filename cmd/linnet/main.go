@@ -32,6 +32,7 @@ import (
 	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
@@ -121,6 +122,9 @@ func run(args []string, log *slog.Logger) error {
 	go purgeExpired(ctx, authSvc, accSvc, log)
 	go autoClose(ctx, ticketSvc, log)
 	go purgeOrphanAttachments(ctx, ticketSvc, log)
+	recurringSvc := recurring.NewService(pool, ticketSvc, rbacStore, nil, log)
+	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
+	go runSchedules(ctx, recurringSvc, log)
 
 	srv := api.NewServer(cfg.ListenAddr, api.NewHandler(api.Deps{
 		DB:            pool,
@@ -130,6 +134,7 @@ func run(args []string, log *slog.Logger) error {
 		Tickets:       ticketSvc,
 		Departments:   departments.NewService(pool, nil),
 		Settings:      settingsSvc,
+		Recurring:     recurringSvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)
@@ -221,6 +226,28 @@ func purgeOrphanAttachments(ctx context.Context, svc *tickets.Service, log *slog
 			if n > 0 {
 				log.Info("purged orphaned attachments", "count", n)
 			}
+		}
+	}
+}
+
+// runSchedules raises recurring tickets every minute, starting straight
+// away so runs missed while the server was down are caught up on start.
+// Every replica may run it: row locks give each run to one instance.
+func runSchedules(ctx context.Context, svc *recurring.Service, log *slog.Logger) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		res, err := svc.RunDue(ctx)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("recurring schedules", "err", err)
+		case res.Created+res.Skipped+res.Failed > 0:
+			log.Info("recurring schedules ran", "created", res.Created, "skipped", res.Skipped, "failed", res.Failed)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
 }

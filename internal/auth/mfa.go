@@ -27,9 +27,9 @@ var (
 	ErrInvalidCode = errors.New("auth: invalid code")
 	// ErrMFARequired means MFA can't be turned off: a role requires it.
 	ErrMFARequired = errors.New("auth: MFA is required by one of your roles")
-	// ErrLocalAccountsOnly means the user has no local password. Directory
-	// and SSO accounts get MFA from their identity provider.
-	ErrLocalAccountsOnly = errors.New("auth: TOTP is for local accounts; use your identity provider's MFA")
+	// ErrLocalAccountsOnly means the user has neither a local password nor
+	// a directory account: OIDC accounts get MFA from their provider.
+	ErrLocalAccountsOnly = errors.New("auth: TOTP is for local and directory accounts; use your identity provider's MFA")
 	// ErrChallengeInvalid means the login challenge is unknown, used up or
 	// expired. The user starts again from the password step.
 	ErrChallengeInvalid = errors.New("auth: login challenge expired or invalid")
@@ -57,13 +57,15 @@ func (s *Service) BeginTOTP(ctx context.Context, userID uuid.UUID, password stri
 	var (
 		e         Enrolment
 		wrongPass bool
+		directory bool
 	)
 	now := s.cfg.Now()
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		id, err := q.LockLocalIdentityByUser(ctx, userID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrLocalAccountsOnly
+			directory = true
+			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("load identity: %w", err)
@@ -80,24 +82,8 @@ func (s *Service) BeginTOTP(ctx context.Context, userID uuid.UUID, password stri
 			wrongPass = true
 			return s.recordFailure(ctx, q, id.ID, id.FailedAttempts, now)
 		}
-		st, err := q.LockMFAState(ctx, userID)
-		if err != nil {
-			return fmt.Errorf("load MFA state: %w", err)
-		}
-		if st.MfaEnabledAt != nil {
-			return ErrMFAAlreadyEnabled
-		}
-		key, err := totp.Generate(totp.GenerateOpts{
-			Issuer: s.cfg.Issuer, AccountName: st.Username,
-			Period: totpPeriod, Digits: totpDigits,
-		})
-		if err != nil {
-			return fmt.Errorf("generate TOTP secret: %w", err)
-		}
-		e = Enrolment{Secret: key.Secret(), URL: key.URL()}
-		return q.SetPendingTOTP(ctx, authdb.SetPendingTOTPParams{
-			ID: userID, Secret: s.box.Seal([]byte(e.Secret), totpContext(userID)),
-		})
+		e, err = s.startTOTP(ctx, q, userID)
+		return err
 	})
 	if err != nil {
 		return Enrolment{}, err
@@ -105,7 +91,66 @@ func (s *Service) BeginTOTP(ctx context.Context, userID uuid.UUID, password stri
 	if wrongPass {
 		return Enrolment{}, ErrInvalidCredentials
 	}
+	if directory {
+		return s.beginDirectoryTOTP(ctx, userID, password)
+	}
 	return e, nil
+}
+
+// beginDirectoryTOTP is BeginTOTP for a directory (LDAP) account: the
+// password is checked with the directory, outside a transaction, and
+// failures count towards the same lockout as sign-in. OIDC-only accounts
+// get MFA from their provider and can't enrol here.
+func (s *Service) beginDirectoryTOTP(ctx context.Context, userID uuid.UUID, password string) (Enrolment, error) {
+	id, err := s.q.DirectoryIdentityByUser(ctx, userID)
+	if errors.Is(err, pgx.ErrNoRows) || s.dir == nil {
+		return Enrolment{}, ErrLocalAccountsOnly
+	}
+	if err != nil {
+		return Enrolment{}, fmt.Errorf("load identity: %w", err)
+	}
+	if password == "" || len(password) > MaxPasswordLen || isLocked(id.LockedUntil, s.cfg.Now()) {
+		return Enrolment{}, ErrInvalidCredentials
+	}
+	err = s.dir.VerifyPassword(ctx, id.AuthProviderID.UUID, id.Username, password)
+	if errors.Is(err, ErrInvalidCredentials) {
+		if err := s.countFailure(ctx, id.ID); err != nil {
+			return Enrolment{}, err
+		}
+		return Enrolment{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return Enrolment{}, err
+	}
+	var e Enrolment
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		e, err = s.startTOTP(ctx, s.q.WithTx(tx), userID)
+		return err
+	})
+	return e, err
+}
+
+// startTOTP stores a fresh pending secret.
+func (s *Service) startTOTP(ctx context.Context, q *authdb.Queries, userID uuid.UUID) (Enrolment, error) {
+	st, err := q.LockMFAState(ctx, userID)
+	if err != nil {
+		return Enrolment{}, fmt.Errorf("load MFA state: %w", err)
+	}
+	if st.MfaEnabledAt != nil {
+		return Enrolment{}, ErrMFAAlreadyEnabled
+	}
+	key, err := totp.Generate(totp.GenerateOpts{
+		Issuer: s.cfg.Issuer, AccountName: st.Username,
+		Period: totpPeriod, Digits: totpDigits,
+	})
+	if err != nil {
+		return Enrolment{}, fmt.Errorf("generate TOTP secret: %w", err)
+	}
+	e := Enrolment{Secret: key.Secret(), URL: key.URL()}
+	return e, q.SetPendingTOTP(ctx, authdb.SetPendingTOTPParams{
+		ID: userID, Secret: s.box.Seal([]byte(e.Secret), totpContext(userID)),
+	})
 }
 
 // ConfirmTOTP activates a pending enrolment once the user proves their app

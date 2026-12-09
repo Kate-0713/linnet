@@ -19,6 +19,7 @@ import (
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
+	"github.com/kate-0713/linnet/internal/sso"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
 
@@ -37,6 +38,7 @@ type Deps struct {
 	Departments *departments.Service
 	Settings    *settings.Service
 	Recurring   *recurring.Service
+	SSO         *sso.Service
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
 	SecureCookies bool
 	Log           *slog.Logger
@@ -55,6 +57,7 @@ func NewHandler(d Deps) http.Handler {
 	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
 	th := &ticketsHandlers{svc: d.Tickets, rbac: d.RBAC, log: d.Log}
 	dh := &departmentsHandlers{svc: d.Departments, rbac: d.RBAC, log: d.Log}
+	ph := &providersHandlers{svc: d.SSO, log: d.Log}
 	rech := &recurringHandlers{svc: d.Recurring, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
@@ -100,6 +103,14 @@ func NewHandler(d Deps) http.Handler {
 	sh := &settingsHandlers{svc: d.Settings, log: d.Log}
 	mux.HandleFunc("GET /api/v1/settings", sh.get)
 	mux.Handle("PATCH /api/v1/settings", admin(sh.update))
+
+	// Identity providers (LDAP; OIDC next).
+	mux.Handle("GET /api/v1/auth-providers", admin(ph.list))
+	mux.Handle("POST /api/v1/auth-providers", admin(ph.create))
+	mux.Handle("GET /api/v1/auth-providers/{id}", admin(ph.get))
+	mux.Handle("PATCH /api/v1/auth-providers/{id}", admin(ph.update))
+	mux.Handle("DELETE /api/v1/auth-providers/{id}", admin(ph.delete))
+	mux.Handle("POST /api/v1/auth-providers/{id}/test", admin(ph.test))
 
 	rh := &rolesHandlers{rbac: d.RBAC, log: d.Log}
 	mux.HandleFunc("GET /api/v1/roles", rh.list)

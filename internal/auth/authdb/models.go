@@ -49,14 +49,16 @@ type AuditLog struct {
 }
 
 type AuthProvider struct {
-	ID        uuid.UUID
-	Kind      string
-	Name      string
-	Enabled   bool
-	Config    []byte
-	Secret    []byte
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID             uuid.UUID
+	Kind           string
+	Name           string
+	Enabled        bool
+	Config         []byte
+	Secret         []byte
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	LinkByUsername bool
+	Position       int32
 }
 
 type Category struct {

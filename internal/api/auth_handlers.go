@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kate-0713/linnet/internal/auth"
@@ -71,8 +72,7 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.auth.Login(r.Context(), in.Username, in.Password, clientMeta(r))
-	if errors.Is(err, auth.ErrInvalidCredentials) {
-		writeProblem(w, http.StatusUnauthorized, "invalid username or password")
+	if h.writeSignInError(w, err) {
 		return
 	}
 	if err != nil {
@@ -85,6 +85,23 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.startSession(w, r, *res.Session)
+}
+
+// writeSignInError answers the sign-in failures people should see. The
+// SSO-specific ones are only reachable with correct credentials, so they
+// tell an attacker nothing a password guess didn't.
+func (h *authHandlers) writeSignInError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, auth.ErrInvalidCredentials), errors.Is(err, auth.ErrProviderDisabled):
+		writeProblem(w, http.StatusUnauthorized, "invalid username or password")
+	case errors.Is(err, auth.ErrNoAccess), errors.Is(err, auth.ErrUsernameTaken), errors.Is(err, auth.ErrBadExternalUsername):
+		writeProblem(w, http.StatusForbidden, strings.TrimPrefix(err.Error(), "auth: "))
+	case errors.Is(err, auth.ErrDirectoryUnavailable):
+		writeProblem(w, http.StatusServiceUnavailable, "the sign-in directory is unavailable; try again shortly")
+	default:
+		return false
+	}
+	return true
 }
 
 // startSession replaces any existing session with sess and returns it.

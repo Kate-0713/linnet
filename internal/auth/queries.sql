@@ -138,3 +138,87 @@ SELECT id, password_hash, failed_attempts, locked_until
 FROM identities
 WHERE user_id = @user_id AND provider = 'local'
 FOR UPDATE;
+
+-- name: GetProviderPolicy :one
+SELECT kind, enabled, link_by_username FROM auth_providers WHERE id = @id;
+
+-- name: LockExternalIdentity :one
+SELECT i.id AS identity_id, i.user_id, u.active, (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled
+FROM identities i
+JOIN users u ON u.id = i.user_id
+WHERE i.auth_provider_id = @provider_id AND i.subject = @subject
+FOR UPDATE OF i, u;
+
+-- name: LockUserByUsername :one
+SELECT id, active, (mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
+       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = users.id AND i.auth_provider_id = @provider_id)::boolean AS has_provider_identity
+FROM users
+WHERE lower(username) = lower(@username::text)
+FOR UPDATE;
+
+-- name: InsertExternalIdentity :exec
+INSERT INTO identities (id, user_id, provider, auth_provider_id, subject)
+VALUES (@id, @user_id, @provider, @auth_provider_id, @subject);
+
+-- name: EmailTakenByOther :one
+SELECT EXISTS (SELECT 1 FROM users WHERE lower(email) = lower(@email::text) AND id <> @user_id)::boolean;
+
+-- name: UpdateProfile :exec
+UPDATE users SET display_name = @display_name, email = @email WHERE id = @id;
+
+-- name: GetProfile :one
+SELECT display_name, email FROM users WHERE id = @id;
+
+-- name: ProviderMappings :many
+-- Mappings for live departments only: an archived department's
+-- memberships are left as they are.
+SELECT g.department_id, g.group_name, g.role_id, g.precedence
+FROM group_mappings g
+JOIN departments d ON d.id = g.department_id
+WHERE g.auth_provider_id = @provider_id AND d.archived_at IS NULL;
+
+-- name: LockUserMemberships :many
+SELECT department_id, role_id, source FROM memberships WHERE user_id = @user_id FOR UPDATE;
+
+-- name: InsertSyncedMembership :exec
+INSERT INTO memberships (user_id, department_id, role_id, source)
+VALUES (@user_id, @department_id, @role_id, 'group_sync');
+
+-- name: UpdateSyncedMembership :exec
+UPDATE memberships SET role_id = @role_id
+WHERE user_id = @user_id AND department_id = @department_id AND source = 'group_sync';
+
+-- name: DeleteSyncedMembership :exec
+DELETE FROM memberships
+WHERE user_id = @user_id AND department_id = @department_id AND source = 'group_sync';
+
+-- name: DirectoryIdentitiesByUsername :many
+-- A Linnet user's directory identities, for the lockout check before the
+-- directory is asked.
+SELECT i.id, i.auth_provider_id, i.failed_attempts, i.locked_until, u.active
+FROM users u
+JOIN identities i ON i.user_id = u.id AND i.provider = 'ldap'
+WHERE lower(u.username) = lower(@username::text);
+
+-- name: DirectoryIdentityByUser :one
+SELECT i.id, i.auth_provider_id, i.failed_attempts, i.locked_until, u.username
+FROM identities i
+JOIN users u ON u.id = i.user_id
+WHERE i.user_id = @user_id AND i.provider = 'ldap'
+ORDER BY i.created_at
+LIMIT 1;
+
+-- name: LockIdentityFailures :one
+SELECT failed_attempts FROM identities WHERE id = @id FOR UPDATE;
+
+-- name: AnyLinkingDirectory :one
+SELECT EXISTS (SELECT 1 FROM auth_providers WHERE kind = 'ldap' AND enabled AND link_by_username)::boolean;
+
+-- name: HasExternalIdentity :one
+SELECT EXISTS (SELECT 1 FROM identities WHERE user_id = @user_id AND provider <> 'local')::boolean;
+
+-- name: ClearLocalPassword :execrows
+-- Linking moves the account to the provider: the old password must not
+-- remain as a way in (a person disabled in the directory could use it).
+UPDATE identities SET password_hash = NULL, failed_attempts = 0, locked_until = NULL
+WHERE user_id = @user_id AND provider = 'local' AND password_hash IS NOT NULL;

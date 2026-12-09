@@ -12,6 +12,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const anyLinkingDirectory = `-- name: AnyLinkingDirectory :one
+SELECT EXISTS (SELECT 1 FROM auth_providers WHERE kind = 'ldap' AND enabled AND link_by_username)::boolean
+`
+
+func (q *Queries) AnyLinkingDirectory(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, anyLinkingDirectory)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const anyUsers = `-- name: AnyUsers :one
 SELECT EXISTS (SELECT 1 FROM users) AS any
 `
@@ -21,6 +32,21 @@ func (q *Queries) AnyUsers(ctx context.Context) (bool, error) {
 	var any bool
 	err := row.Scan(&any)
 	return any, err
+}
+
+const clearLocalPassword = `-- name: ClearLocalPassword :execrows
+UPDATE identities SET password_hash = NULL, failed_attempts = 0, locked_until = NULL
+WHERE user_id = $1 AND provider = 'local' AND password_hash IS NOT NULL
+`
+
+// Linking moves the account to the provider: the old password must not
+// remain as a way in (a person disabled in the directory could use it).
+func (q *Queries) ClearLocalPassword(ctx context.Context, userID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, clearLocalPassword, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const clearTOTP = `-- name: ClearTOTP :exec
@@ -151,6 +177,110 @@ func (q *Queries) DeleteSessionByToken(ctx context.Context, tokenHash []byte) er
 	return err
 }
 
+const deleteSyncedMembership = `-- name: DeleteSyncedMembership :exec
+DELETE FROM memberships
+WHERE user_id = $1 AND department_id = $2 AND source = 'group_sync'
+`
+
+type DeleteSyncedMembershipParams struct {
+	UserID       uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) DeleteSyncedMembership(ctx context.Context, arg DeleteSyncedMembershipParams) error {
+	_, err := q.db.Exec(ctx, deleteSyncedMembership, arg.UserID, arg.DepartmentID)
+	return err
+}
+
+const directoryIdentitiesByUsername = `-- name: DirectoryIdentitiesByUsername :many
+SELECT i.id, i.auth_provider_id, i.failed_attempts, i.locked_until, u.active
+FROM users u
+JOIN identities i ON i.user_id = u.id AND i.provider = 'ldap'
+WHERE lower(u.username) = lower($1::text)
+`
+
+type DirectoryIdentitiesByUsernameRow struct {
+	ID             uuid.UUID
+	AuthProviderID uuid.NullUUID
+	FailedAttempts int32
+	LockedUntil    *time.Time
+	Active         bool
+}
+
+// A Linnet user's directory identities, for the lockout check before the
+// directory is asked.
+func (q *Queries) DirectoryIdentitiesByUsername(ctx context.Context, username string) ([]DirectoryIdentitiesByUsernameRow, error) {
+	rows, err := q.db.Query(ctx, directoryIdentitiesByUsername, username)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DirectoryIdentitiesByUsernameRow
+	for rows.Next() {
+		var i DirectoryIdentitiesByUsernameRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AuthProviderID,
+			&i.FailedAttempts,
+			&i.LockedUntil,
+			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const directoryIdentityByUser = `-- name: DirectoryIdentityByUser :one
+SELECT i.id, i.auth_provider_id, i.failed_attempts, i.locked_until, u.username
+FROM identities i
+JOIN users u ON u.id = i.user_id
+WHERE i.user_id = $1 AND i.provider = 'ldap'
+ORDER BY i.created_at
+LIMIT 1
+`
+
+type DirectoryIdentityByUserRow struct {
+	ID             uuid.UUID
+	AuthProviderID uuid.NullUUID
+	FailedAttempts int32
+	LockedUntil    *time.Time
+	Username       string
+}
+
+func (q *Queries) DirectoryIdentityByUser(ctx context.Context, userID uuid.UUID) (DirectoryIdentityByUserRow, error) {
+	row := q.db.QueryRow(ctx, directoryIdentityByUser, userID)
+	var i DirectoryIdentityByUserRow
+	err := row.Scan(
+		&i.ID,
+		&i.AuthProviderID,
+		&i.FailedAttempts,
+		&i.LockedUntil,
+		&i.Username,
+	)
+	return i, err
+}
+
+const emailTakenByOther = `-- name: EmailTakenByOther :one
+SELECT EXISTS (SELECT 1 FROM users WHERE lower(email) = lower($1::text) AND id <> $2)::boolean
+`
+
+type EmailTakenByOtherParams struct {
+	Email  string
+	UserID uuid.UUID
+}
+
+func (q *Queries) EmailTakenByOther(ctx context.Context, arg EmailTakenByOtherParams) (bool, error) {
+	row := q.db.QueryRow(ctx, emailTakenByOther, arg.Email, arg.UserID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const enableTOTP = `-- name: EnableTOTP :exec
 UPDATE users SET mfa_enabled_at = $1::timestamptz, mfa_last_step = $2::bigint WHERE id = $3
 `
@@ -164,6 +294,39 @@ type EnableTOTPParams struct {
 func (q *Queries) EnableTOTP(ctx context.Context, arg EnableTOTPParams) error {
 	_, err := q.db.Exec(ctx, enableTOTP, arg.Now, arg.Step, arg.ID)
 	return err
+}
+
+const getProfile = `-- name: GetProfile :one
+SELECT display_name, email FROM users WHERE id = $1
+`
+
+type GetProfileRow struct {
+	DisplayName string
+	Email       *string
+}
+
+func (q *Queries) GetProfile(ctx context.Context, id uuid.UUID) (GetProfileRow, error) {
+	row := q.db.QueryRow(ctx, getProfile, id)
+	var i GetProfileRow
+	err := row.Scan(&i.DisplayName, &i.Email)
+	return i, err
+}
+
+const getProviderPolicy = `-- name: GetProviderPolicy :one
+SELECT kind, enabled, link_by_username FROM auth_providers WHERE id = $1
+`
+
+type GetProviderPolicyRow struct {
+	Kind           string
+	Enabled        bool
+	LinkByUsername bool
+}
+
+func (q *Queries) GetProviderPolicy(ctx context.Context, id uuid.UUID) (GetProviderPolicyRow, error) {
+	row := q.db.QueryRow(ctx, getProviderPolicy, id)
+	var i GetProviderPolicyRow
+	err := row.Scan(&i.Kind, &i.Enabled, &i.LinkByUsername)
+	return i, err
 }
 
 const getSession = `-- name: GetSession :one
@@ -232,6 +395,17 @@ func (q *Queries) GrantGlobalRole(ctx context.Context, arg GrantGlobalRoleParams
 	return result.RowsAffected(), nil
 }
 
+const hasExternalIdentity = `-- name: HasExternalIdentity :one
+SELECT EXISTS (SELECT 1 FROM identities WHERE user_id = $1 AND provider <> 'local')::boolean
+`
+
+func (q *Queries) HasExternalIdentity(ctx context.Context, userID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasExternalIdentity, userID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const incrementChallengeAttempts = `-- name: IncrementChallengeAttempts :exec
 UPDATE mfa_challenges SET attempts = attempts + 1 WHERE id = $1
 `
@@ -258,6 +432,30 @@ func (q *Queries) InsertDepartment(ctx context.Context, arg InsertDepartmentPara
 		arg.Name,
 		arg.Slug,
 		arg.TicketPrefix,
+	)
+	return err
+}
+
+const insertExternalIdentity = `-- name: InsertExternalIdentity :exec
+INSERT INTO identities (id, user_id, provider, auth_provider_id, subject)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertExternalIdentityParams struct {
+	ID             uuid.UUID
+	UserID         uuid.UUID
+	Provider       string
+	AuthProviderID uuid.NullUUID
+	Subject        string
+}
+
+func (q *Queries) InsertExternalIdentity(ctx context.Context, arg InsertExternalIdentityParams) error {
+	_, err := q.db.Exec(ctx, insertExternalIdentity,
+		arg.ID,
+		arg.UserID,
+		arg.Provider,
+		arg.AuthProviderID,
+		arg.Subject,
 	)
 	return err
 }
@@ -294,6 +492,22 @@ func (q *Queries) InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCode
 	return err
 }
 
+const insertSyncedMembership = `-- name: InsertSyncedMembership :exec
+INSERT INTO memberships (user_id, department_id, role_id, source)
+VALUES ($1, $2, $3, 'group_sync')
+`
+
+type InsertSyncedMembershipParams struct {
+	UserID       uuid.UUID
+	DepartmentID uuid.UUID
+	RoleID       uuid.UUID
+}
+
+func (q *Queries) InsertSyncedMembership(ctx context.Context, arg InsertSyncedMembershipParams) error {
+	_, err := q.db.Exec(ctx, insertSyncedMembership, arg.UserID, arg.DepartmentID, arg.RoleID)
+	return err
+}
+
 const insertUser = `-- name: InsertUser :exec
 INSERT INTO users (id, username, email, display_name) VALUES ($1, $2, $3, $4)
 `
@@ -313,6 +527,49 @@ func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
 		arg.DisplayName,
 	)
 	return err
+}
+
+const lockExternalIdentity = `-- name: LockExternalIdentity :one
+SELECT i.id AS identity_id, i.user_id, u.active, (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled
+FROM identities i
+JOIN users u ON u.id = i.user_id
+WHERE i.auth_provider_id = $1 AND i.subject = $2
+FOR UPDATE OF i, u
+`
+
+type LockExternalIdentityParams struct {
+	ProviderID uuid.NullUUID
+	Subject    string
+}
+
+type LockExternalIdentityRow struct {
+	IdentityID uuid.UUID
+	UserID     uuid.UUID
+	Active     bool
+	MfaEnabled bool
+}
+
+func (q *Queries) LockExternalIdentity(ctx context.Context, arg LockExternalIdentityParams) (LockExternalIdentityRow, error) {
+	row := q.db.QueryRow(ctx, lockExternalIdentity, arg.ProviderID, arg.Subject)
+	var i LockExternalIdentityRow
+	err := row.Scan(
+		&i.IdentityID,
+		&i.UserID,
+		&i.Active,
+		&i.MfaEnabled,
+	)
+	return i, err
+}
+
+const lockIdentityFailures = `-- name: LockIdentityFailures :one
+SELECT failed_attempts FROM identities WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockIdentityFailures(ctx context.Context, id uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, lockIdentityFailures, id)
+	var failed_attempts int32
+	err := row.Scan(&failed_attempts)
+	return failed_attempts, err
 }
 
 const lockLocalIdentityByUser = `-- name: LockLocalIdentityByUser :one
@@ -447,6 +704,109 @@ func (q *Queries) LockMFAState(ctx context.Context, userID uuid.UUID) (LockMFASt
 	return i, err
 }
 
+const lockUserByUsername = `-- name: LockUserByUsername :one
+SELECT id, active, (mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
+       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = users.id AND i.auth_provider_id = $1)::boolean AS has_provider_identity
+FROM users
+WHERE lower(username) = lower($2::text)
+FOR UPDATE
+`
+
+type LockUserByUsernameParams struct {
+	ProviderID uuid.NullUUID
+	Username   string
+}
+
+type LockUserByUsernameRow struct {
+	ID                  uuid.UUID
+	Active              bool
+	MfaEnabled          bool
+	HasProviderIdentity bool
+}
+
+func (q *Queries) LockUserByUsername(ctx context.Context, arg LockUserByUsernameParams) (LockUserByUsernameRow, error) {
+	row := q.db.QueryRow(ctx, lockUserByUsername, arg.ProviderID, arg.Username)
+	var i LockUserByUsernameRow
+	err := row.Scan(
+		&i.ID,
+		&i.Active,
+		&i.MfaEnabled,
+		&i.HasProviderIdentity,
+	)
+	return i, err
+}
+
+const lockUserMemberships = `-- name: LockUserMemberships :many
+SELECT department_id, role_id, source FROM memberships WHERE user_id = $1 FOR UPDATE
+`
+
+type LockUserMembershipsRow struct {
+	DepartmentID uuid.UUID
+	RoleID       uuid.UUID
+	Source       string
+}
+
+func (q *Queries) LockUserMemberships(ctx context.Context, userID uuid.UUID) ([]LockUserMembershipsRow, error) {
+	rows, err := q.db.Query(ctx, lockUserMemberships, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockUserMembershipsRow
+	for rows.Next() {
+		var i LockUserMembershipsRow
+		if err := rows.Scan(&i.DepartmentID, &i.RoleID, &i.Source); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const providerMappings = `-- name: ProviderMappings :many
+SELECT g.department_id, g.group_name, g.role_id, g.precedence
+FROM group_mappings g
+JOIN departments d ON d.id = g.department_id
+WHERE g.auth_provider_id = $1 AND d.archived_at IS NULL
+`
+
+type ProviderMappingsRow struct {
+	DepartmentID uuid.UUID
+	GroupName    string
+	RoleID       uuid.UUID
+	Precedence   int32
+}
+
+// Mappings for live departments only: an archived department's
+// memberships are left as they are.
+func (q *Queries) ProviderMappings(ctx context.Context, providerID uuid.UUID) ([]ProviderMappingsRow, error) {
+	rows, err := q.db.Query(ctx, providerMappings, providerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProviderMappingsRow
+	for rows.Next() {
+		var i ProviderMappingsRow
+		if err := rows.Scan(
+			&i.DepartmentID,
+			&i.GroupName,
+			&i.RoleID,
+			&i.Precedence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordLoginFailure = `-- name: RecordLoginFailure :exec
 UPDATE identities
 SET failed_attempts = $1, locked_until = $2
@@ -550,6 +910,37 @@ type TouchSessionParams struct {
 // Updates last_seen_at at most once per interval to avoid a write per request.
 func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
 	_, err := q.db.Exec(ctx, touchSession, arg.Now, arg.ID, arg.StaleBefore)
+	return err
+}
+
+const updateProfile = `-- name: UpdateProfile :exec
+UPDATE users SET display_name = $1, email = $2 WHERE id = $3
+`
+
+type UpdateProfileParams struct {
+	DisplayName string
+	Email       *string
+	ID          uuid.UUID
+}
+
+func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) error {
+	_, err := q.db.Exec(ctx, updateProfile, arg.DisplayName, arg.Email, arg.ID)
+	return err
+}
+
+const updateSyncedMembership = `-- name: UpdateSyncedMembership :exec
+UPDATE memberships SET role_id = $1
+WHERE user_id = $2 AND department_id = $3 AND source = 'group_sync'
+`
+
+type UpdateSyncedMembershipParams struct {
+	RoleID       uuid.UUID
+	UserID       uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) UpdateSyncedMembership(ctx context.Context, arg UpdateSyncedMembershipParams) error {
+	_, err := q.db.Exec(ctx, updateSyncedMembership, arg.RoleID, arg.UserID, arg.DepartmentID)
 	return err
 }
 

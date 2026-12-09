@@ -29,6 +29,7 @@ import (
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
+	"github.com/kate-0713/linnet/internal/sso"
 	"github.com/kate-0713/linnet/internal/testutil/pgtest"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
@@ -95,10 +96,15 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 		t.Fatal(err)
 	}
 	ts.SetStore(attStore)
+	ssoSvc, err := sso.NewService(pool, []byte("0123456789abcdef0123456789abcdef"), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetDirectory(ssoSvc)
 	rec := recurring.NewService(pool, ts, store, now, log)
 	rec.SetDefaultTimezone(st.Location)
 	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
-		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SecureCookies: tls, Log: log})
+		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SecureCookies: tls, Log: log})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()

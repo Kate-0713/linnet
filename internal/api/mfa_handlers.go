@@ -35,7 +35,9 @@ func (h *authHandlers) writeMFAError(w http.ResponseWriter, err error, op string
 	case errors.Is(err, auth.ErrMFARequired):
 		writeProblem(w, http.StatusConflict, "MFA is required by one of your roles")
 	case errors.Is(err, auth.ErrLocalAccountsOnly):
-		writeProblem(w, http.StatusConflict, "TOTP is for local accounts; use your identity provider's MFA")
+		writeProblem(w, http.StatusConflict, "TOTP is for local and directory accounts; use your identity provider's MFA")
+	case errors.Is(err, auth.ErrDirectoryUnavailable):
+		writeProblem(w, http.StatusServiceUnavailable, "the sign-in directory is unavailable; try again shortly")
 	default:
 		h.log.Error(op, "err", err)
 		writeProblem(w, http.StatusInternalServerError, "")

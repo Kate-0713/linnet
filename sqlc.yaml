@@ -113,3 +113,12 @@ sql:
         out: internal/recurring/recurringdb
         sql_package: pgx/v5
         overrides: *overrides
+  - engine: postgresql
+    schema: internal/database/migrations
+    queries: internal/sso/queries.sql
+    gen:
+      go:
+        package: ssodb
+        out: internal/sso/ssodb
+        sql_package: pgx/v5
+        overrides: *overrides

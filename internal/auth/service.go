@@ -86,6 +86,7 @@ type Service struct {
 	box        *secretbox.Box
 	cfg        Config
 	setupToken string
+	dir        PasswordDirectory // nil: no directory sign-in
 }
 
 // NewService returns a Service. secretKey is LINNET_SECRET_KEY.
@@ -149,7 +150,8 @@ const (
 	challengeMaxAttempts = 5
 )
 
-// Login checks a local username and password. Usernames are
+// Login checks a username and password: a local account's, or failing
+// that, a directory's (LDAP; see loginDirectory). Usernames are
 // case-insensitive. Users without MFA get a session; users with MFA get a
 // challenge for CompleteMFA.
 //
@@ -168,16 +170,24 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Met
 		userID    uuid.UUID
 		wrongPass bool
 		challenge *Challenge
+		directory bool
 	)
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		row, err := q.LockLocalLogin(ctx, username)
 		if errors.Is(err, pgx.ErrNoRows) {
-			s.hasher.VerifyDummy(ctx, password)
-			return ErrInvalidCredentials
+			// Not a local account: perhaps a directory one.
+			directory = true
+			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("load identity: %w", err)
+		}
+		if row.PasswordHash == nil && row.Active {
+			// No local password (moved to a directory, or an invite not
+			// yet taken up): the directory decides.
+			directory = true
+			return nil
 		}
 		if row.PasswordHash == nil || !row.Active || isLocked(row.LockedUntil, now) {
 			// Same work as a real check, and no counting: a locked account
@@ -195,6 +205,7 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Met
 			}
 			// Return nil so the counter commits; report the failure after.
 			wrongPass = true
+			userID = row.UserID
 			return nil
 		}
 		var newHash *string
@@ -230,8 +241,10 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Met
 	switch {
 	case err != nil:
 		return LoginResult{}, err
+	case directory:
+		return s.loginDirectory(ctx, username, password, meta)
 	case wrongPass:
-		return LoginResult{}, ErrInvalidCredentials
+		return s.linkFallback(ctx, userID, username, password, meta)
 	case challenge != nil:
 		return LoginResult{Challenge: challenge}, nil
 	}

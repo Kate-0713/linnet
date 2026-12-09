@@ -34,6 +34,7 @@ import (
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
+	"github.com/kate-0713/linnet/internal/sso"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
 
@@ -97,6 +98,12 @@ func run(args []string, log *slog.Logger) error {
 		return err
 	}
 
+	ssoSvc, err := sso.NewService(pool, cfg.SecretKey, log)
+	if err != nil {
+		return err
+	}
+	authSvc.SetDirectory(ssoSvc)
+
 	needed, err := authSvc.SetupNeeded(ctx)
 	if err != nil {
 		return err
@@ -135,6 +142,7 @@ func run(args []string, log *slog.Logger) error {
 		Departments:   departments.NewService(pool, nil),
 		Settings:      settingsSvc,
 		Recurring:     recurringSvc,
+		SSO:           ssoSvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)

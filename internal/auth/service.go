@@ -248,7 +248,7 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Met
 	case challenge != nil:
 		return LoginResult{Challenge: challenge}, nil
 	}
-	sess, err := s.createSession(ctx, s.q, userID, meta)
+	sess, err := s.createSession(ctx, s.q, userID, meta, false)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -287,7 +287,9 @@ func (s *Service) lockFor(failures int) time.Duration {
 	return min(d, s.cfg.LockMax)
 }
 
-func (s *Service) createSession(ctx context.Context, q *authdb.Queries, userID uuid.UUID, meta Meta) (Session, error) {
+// createSession starts a session. mfaViaIdP records that an identity
+// provider did MFA, which satisfies roles that require it.
+func (s *Service) createSession(ctx context.Context, q *authdb.Queries, userID uuid.UUID, meta Meta, mfaViaIdP bool) (Session, error) {
 	now := s.cfg.Now()
 	token, csrf := randomToken(), randomToken()
 	sess := Session{
@@ -306,6 +308,7 @@ func (s *Service) createSession(ctx context.Context, q *authdb.Queries, userID u
 		ExpiresAt: sess.ExpiresAt,
 		UserAgent: truncate(meta.UserAgent, 512),
 		Ip:        truncate(meta.IP, 64),
+		MfaViaIdp: mfaViaIdP,
 	})
 	if err != nil {
 		return Session{}, fmt.Errorf("create session: %w", err)

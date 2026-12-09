@@ -102,6 +102,7 @@ func run(args []string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	ssoSvc.SetBaseURL(cfg.BaseURL.String())
 	authSvc.SetDirectory(ssoSvc)
 
 	needed, err := authSvc.SetupNeeded(ctx)
@@ -126,7 +127,7 @@ func run(args []string, log *slog.Logger) error {
 	}
 	ticketSvc.SetStore(attStore)
 	log.Info("attachments directory", "path", attDir)
-	go purgeExpired(ctx, authSvc, accSvc, log)
+	go purgeExpired(ctx, authSvc, accSvc, ssoSvc, log)
 	go autoClose(ctx, ticketSvc, log)
 	go purgeOrphanAttachments(ctx, ticketSvc, log)
 	recurringSvc := recurring.NewService(pool, ticketSvc, rbacStore, nil, log)
@@ -169,7 +170,7 @@ func run(args []string, log *slog.Logger) error {
 
 // purgeExpired deletes expired sessions, MFA challenges and account links
 // hourly. Every replica may run it; the deletes are idempotent.
-func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service, log *slog.Logger) {
+func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service, ssoSvc *sso.Service, log *slog.Logger) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -187,6 +188,9 @@ func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service,
 			}
 			if _, err := acc.PurgeLinks(ctx); err != nil {
 				log.Warn("purge account links", "err", err)
+			}
+			if _, err := ssoSvc.PurgeLogins(ctx); err != nil {
+				log.Warn("purge unfinished SSO sign-ins", "err", err)
 			}
 		}
 	}

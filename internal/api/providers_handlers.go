@@ -36,13 +36,15 @@ func (h *providersHandlers) writeError(w http.ResponseWriter, err error, op stri
 }
 
 type providerJSON struct {
-	ID             string          `json:"id"`
-	Kind           string          `json:"kind"`
-	Name           string          `json:"name"`
-	Enabled        bool            `json:"enabled"`
-	LinkByUsername bool            `json:"link_by_username"`
-	Position       int32           `json:"position"`
-	Config         *sso.LDAPConfig `json:"config"`
+	ID             string `json:"id"`
+	Kind           string `json:"kind"`
+	Name           string `json:"name"`
+	Enabled        bool   `json:"enabled"`
+	LinkByUsername bool   `json:"link_by_username"`
+	Position       int32  `json:"position"`
+	Config         any    `json:"config"`
+	// RedirectURI (OIDC) is what to register with the provider.
+	RedirectURI string `json:"redirect_uri,omitempty"`
 	// The secret itself is write-only.
 	HasSecret     bool      `json:"has_secret"`
 	IdentityCount int64     `json:"identity_count"`
@@ -50,16 +52,25 @@ type providerJSON struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-func toProviderJSON(p sso.Provider) providerJSON {
-	return providerJSON{
+func (h *providersHandlers) toJSON(p sso.Provider) providerJSON {
+	out := providerJSON{
 		ID: p.ID.String(), Kind: p.Kind, Name: p.Name, Enabled: p.Enabled, LinkByUsername: p.LinkByUsername,
-		Position: p.Position, Config: p.LDAP, HasSecret: p.HasSecret, IdentityCount: p.IdentityCount,
+		Position: p.Position, HasSecret: p.HasSecret, IdentityCount: p.IdentityCount,
 		CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC(),
 	}
+	switch {
+	case p.LDAP != nil:
+		out.Config = p.LDAP
+	case p.OIDC != nil:
+		out.Config = p.OIDC
+		out.RedirectURI = h.svc.RedirectURI()
+	}
+	return out
 }
 
 // providerRequest is the body for create and change. config is merged
-// into the saved configuration; bind_password is write-only (null clears).
+// into the saved configuration. The secret is write-only (null clears):
+// bind_password for LDAP, client_secret for OIDC.
 type providerRequest struct {
 	Kind           string           `json:"kind"`
 	Name           *string          `json:"name"`
@@ -69,6 +80,7 @@ type providerRequest struct {
 	Preset         string           `json:"preset"`
 	Config         json.RawMessage  `json:"config"`
 	BindPassword   optional[string] `json:"bind_password"`
+	ClientSecret   optional[string] `json:"client_secret"`
 }
 
 func (in providerRequest) input() sso.Input {
@@ -76,8 +88,10 @@ func (in providerRequest) input() sso.Input {
 		Kind: in.Kind, Name: in.Name, Enabled: in.Enabled, LinkByUsername: in.LinkByUsername,
 		Position: in.Position, Preset: in.Preset, Config: in.Config,
 	}
-	if in.BindPassword.Set {
-		out.Secret.Set, out.Secret.Value = true, in.BindPassword.ptr()
+	for _, sec := range []optional[string]{in.BindPassword, in.ClientSecret} {
+		if sec.Set {
+			out.Secret.Set, out.Secret.Value = true, sec.ptr()
+		}
 	}
 	return out
 }
@@ -91,7 +105,7 @@ func (h *providersHandlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]providerJSON, len(ps))
 	for i, p := range ps {
-		out[i] = toProviderJSON(p)
+		out[i] = h.toJSON(p)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
@@ -107,13 +121,15 @@ func (h *providersHandlers) get(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "get provider")
 		return
 	}
-	writeJSON(w, http.StatusOK, toProviderJSON(p))
+	writeJSON(w, http.StatusOK, h.toJSON(p))
 }
 
 // POST /api/v1/auth-providers
 //
 //	{kind: "ldap", name, preset?: active_directory|openldap, config: {...},
 //	 bind_password?, enabled?, link_by_username?, position?}
+//	{kind: "oidc", name, preset?: entra|authentik|keycloak, config: {issuer,
+//	 client_id, ...}, client_secret, enabled?, link_by_username?}
 func (h *providersHandlers) create(w http.ResponseWriter, r *http.Request) {
 	var in providerRequest
 	if decodeJSON(w, r, &in) != nil {
@@ -125,7 +141,7 @@ func (h *providersHandlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", r.URL.Path+"/"+p.ID.String())
-	writeJSON(w, http.StatusCreated, toProviderJSON(p))
+	writeJSON(w, http.StatusCreated, h.toJSON(p))
 }
 
 // PATCH /api/v1/auth-providers/{id}
@@ -143,7 +159,7 @@ func (h *providersHandlers) update(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "update provider")
 		return
 	}
-	writeJSON(w, http.StatusOK, toProviderJSON(p))
+	writeJSON(w, http.StatusOK, h.toJSON(p))
 }
 
 // DELETE /api/v1/auth-providers/{id}
@@ -161,8 +177,9 @@ func (h *providersHandlers) delete(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/v1/auth-providers/{id}/test  {username?}
 //
-// Connects with the saved settings and optionally looks someone up (no
-// password), showing what sign-in would see: their DN and groups.
+// LDAP: connects with the saved settings and optionally looks someone up
+// (no password), showing what sign-in would see: their DN and groups.
+// OIDC: fetches the discovery document.
 func (h *providersHandlers) test(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r, "id")
 	if !ok {

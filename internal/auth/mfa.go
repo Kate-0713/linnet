@@ -350,7 +350,7 @@ func (s *Service) CompleteMFA(ctx context.Context, challengeToken, code string, 
 		if err := q.DeleteMFAChallenge(ctx, ch.ID); err != nil {
 			return fmt.Errorf("consume challenge: %w", err)
 		}
-		sess, err = s.createSession(ctx, q, ch.UserID, meta)
+		sess, err = s.createSession(ctx, q, ch.UserID, meta, false)
 		succeeded = err == nil
 		return err
 	})

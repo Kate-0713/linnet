@@ -21,14 +21,14 @@ SET failed_attempts = 0,
 WHERE id = @id;
 
 -- name: CreateSession :exec
-INSERT INTO sessions (id, token_hash, user_id, csrf_token, last_seen_at, expires_at, user_agent, ip)
-VALUES (@id, @token_hash, @user_id, @csrf_token, @now, @expires_at, @user_agent, @ip);
+INSERT INTO sessions (id, token_hash, user_id, csrf_token, last_seen_at, expires_at, user_agent, ip, mfa_via_idp)
+VALUES (@id, @token_hash, @user_id, @csrf_token, @now, @expires_at, @user_agent, @ip, @mfa_via_idp);
 
 -- name: GetSession :one
 SELECT s.id, s.user_id, s.csrf_token, s.last_seen_at, s.expires_at,
        u.username, u.email, u.display_name, u.active,
        (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
-       (u.mfa_enabled_at IS NULL AND (
+       (u.mfa_enabled_at IS NULL AND NOT s.mfa_via_idp AND (
             EXISTS (SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
                     WHERE m.user_id = u.id AND r.require_mfa)
          OR EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id

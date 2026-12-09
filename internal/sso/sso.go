@@ -7,12 +7,15 @@
 package sso
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,11 +54,17 @@ type DB interface {
 
 // Service manages providers and talks to them.
 type Service struct {
-	db  DB
-	q   *ssodb.Queries
-	box *secretbox.Box
-	log *slog.Logger
-	sem chan struct{}
+	db      DB
+	q       *ssodb.Queries
+	box     *secretbox.Box
+	log     *slog.Logger
+	sem     chan struct{}
+	baseURL string
+	http    *http.Client
+	now     func() time.Time
+
+	oidcMu    sync.Mutex
+	oidcCache map[uuid.UUID]*oidcClient
 }
 
 // NewService returns a Service. secretKey is LINNET_SECRET_KEY: provider
@@ -65,8 +74,22 @@ func NewService(db DB, secretKey []byte, log *slog.Logger) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, q: ssodb.New(db), box: box, log: log, sem: make(chan struct{}, maxConcurrentLogins)}, nil
+	return &Service{
+		db: db, q: ssodb.New(db), box: box, log: log, sem: make(chan struct{}, maxConcurrentLogins),
+		http: &http.Client{Timeout: 10 * time.Second}, now: time.Now,
+		oidcCache: map[uuid.UUID]*oidcClient{},
+	}, nil
 }
+
+// SetBaseURL sets Linnet's public URL, from which the OIDC redirect URI
+// is built.
+func (s *Service) SetBaseURL(u string) { s.baseURL = strings.TrimRight(u, "/") }
+
+// SetHTTPClient replaces the client used to reach OIDC providers (tests).
+func (s *Service) SetHTTPClient(c *http.Client) { s.http = c }
+
+// SetClock replaces the clock (tests).
+func (s *Service) SetClock(now func() time.Time) { s.now = now }
 
 func secretContext(id uuid.UUID) string { return "auth_provider:" + id.String() }
 
@@ -80,6 +103,7 @@ type Provider struct {
 	LinkByUsername bool
 	Position       int32
 	LDAP           *LDAPConfig
+	OIDC           *OIDCConfig
 	HasSecret      bool
 	IdentityCount  int64
 	CreatedAt      time.Time
@@ -96,8 +120,9 @@ type Input struct {
 	LinkByUsername *bool
 	Position       *int32
 	Config         json.RawMessage
-	// Preset fills empty LDAP attribute fields ("active_directory",
-	// "openldap"). Create only.
+	// Preset fills empty configuration fields: "active_directory" or
+	// "openldap" for LDAP; "entra", "authentik" or "keycloak" for OIDC.
+	// Create only.
 	Preset string
 	// Secret: Set with nil Value clears it.
 	Secret struct {
@@ -128,12 +153,17 @@ func (s *Service) toProvider(r row) (Provider, error) {
 		Position: r.Position, HasSecret: len(r.Secret) > 0, IdentityCount: r.IdentityCount,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
-	if r.Kind == KindLDAP {
-		var c LDAPConfig
-		if err := json.Unmarshal(r.Config, &c); err != nil {
-			return Provider{}, fmt.Errorf("provider %s config: %w", r.ID, err)
-		}
-		p.LDAP = &c
+	var err error
+	switch r.Kind {
+	case KindLDAP:
+		p.LDAP = &LDAPConfig{}
+		err = json.Unmarshal(r.Config, p.LDAP)
+	case KindOIDC:
+		p.OIDC = &OIDCConfig{}
+		err = json.Unmarshal(r.Config, p.OIDC)
+	}
+	if err != nil {
+		return Provider{}, fmt.Errorf("provider %s config: %w", r.ID, err)
 	}
 	return p, nil
 }
@@ -194,34 +224,48 @@ func (s *Service) apply(r *row, in Input, creating bool) error {
 	switch r.Kind {
 	case KindLDAP:
 		var c LDAPConfig
-		if len(r.Config) > 0 {
-			if err := json.Unmarshal(r.Config, &c); err != nil {
-				return fmt.Errorf("stored config: %w", err)
-			}
-		}
-		if len(in.Config) > 0 {
-			dec := json.NewDecoder(strings.NewReader(string(in.Config)))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&c); err != nil {
-				f.Add("config", "has an unknown field or the wrong type: "+err.Error())
-				return f.Err()
-			}
+		if !mergeConfig(f, r.Config, in.Config, &c) {
+			return f.Err()
 		}
 		if creating && in.Preset != "" && !c.applyPreset(in.Preset) {
 			f.Add("preset", "must be active_directory or openldap")
 		}
 		c.check(f, len(r.Secret) > 0)
-		b, err := json.Marshal(c)
-		if err != nil {
-			return err
-		}
-		r.Config = b
+		r.Config, _ = json.Marshal(c)
 	case KindOIDC:
-		f.Add("kind", "OIDC providers arrive in the next release")
+		var c OIDCConfig
+		if !mergeConfig(f, r.Config, in.Config, &c) {
+			return f.Err()
+		}
+		if creating && in.Preset != "" && !c.applyPreset(in.Preset) {
+			f.Add("preset", "must be entra, authentik or keycloak")
+		}
+		c.check(f, len(r.Secret) > 0)
+		r.Config, _ = json.Marshal(c)
 	default:
 		f.Add("kind", "must be ldap or oidc")
 	}
 	return f.Err()
+}
+
+// mergeConfig decodes the saved configuration, then the input over it,
+// refusing unknown fields.
+func mergeConfig(f validate.FieldErrors, saved, in json.RawMessage, dst any) bool {
+	if len(saved) > 0 {
+		if err := json.Unmarshal(saved, dst); err != nil {
+			f.Add("config", "saved configuration is unreadable")
+			return false
+		}
+	}
+	if len(in) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(in))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(dst); err != nil {
+			f.Add("config", "has an unknown field or the wrong type: "+err.Error())
+			return false
+		}
+	}
+	return true
 }
 
 // Create adds a provider (enabled unless said otherwise).
@@ -463,9 +507,10 @@ type TestResult struct {
 	Identity auth.ExternalIdentity
 }
 
-// Test connects with a provider's saved settings and, given a username,
-// looks the person up (no password involved), so an admin can check the
-// configuration and see which groups would be matched.
+// Test checks a provider's saved settings. For LDAP it connects and,
+// given a username, looks the person up (no password involved), showing
+// which groups would be matched. For OIDC it fetches the discovery
+// document and checks the client secret can be read.
 func (s *Service) Test(ctx context.Context, id uuid.UUID, username string) (TestResult, error) {
 	r, err := s.q.GetProvider(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -474,8 +519,8 @@ func (s *Service) Test(ctx context.Context, id uuid.UUID, username string) (Test
 	if err != nil {
 		return TestResult{}, fmt.Errorf("load provider: %w", err)
 	}
-	if r.Kind != KindLDAP {
-		return TestResult{}, validate.FieldErrors{"kind": "only LDAP providers can be tested"}
+	if r.Kind == KindOIDC {
+		return s.testOIDC(ctx, row(r)), nil
 	}
 	p, err := s.ldapProvider(row(r))
 	if err != nil {

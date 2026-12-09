@@ -175,7 +175,7 @@ func (s *Service) Setup(ctx context.Context, in SetupInput, meta Meta) (Session,
 		}); err != nil {
 			return err
 		}
-		sess, err = s.createSession(ctx, q, userID, meta)
+		sess, err = s.createSession(ctx, q, userID, meta, false)
 		return err
 	})
 	if err != nil {

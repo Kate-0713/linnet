@@ -63,6 +63,7 @@ type harness struct {
 	// attDir is the attachments directory.
 	attDir string
 	rec    *recurring.Service
+	sso    *sso.Service
 }
 
 func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessions, store *rbac.Store)) *harness {
@@ -120,10 +121,12 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 		srv = httptest.NewServer(h)
 	}
 	t.Cleanup(srv.Close)
+	ssoSvc.SetBaseURL(srv.URL)
+	ssoSvc.SetClock(now)
 	jar, _ := cookiejar.New(nil)
 	client := srv.Client()
 	client.Jar = jar
-	return &harness{t: t, clock: clock, srv: srv, client: client, svc: svc, rbac: store, pool: pool, attDir: attDir, rec: rec}
+	return &harness{t: t, clock: clock, srv: srv, client: client, svc: svc, rbac: store, pool: pool, attDir: attDir, rec: rec, sso: ssoSvc}
 }
 
 // do sends a request; body may be a string (sent raw) or a value (JSON).
@@ -182,7 +185,7 @@ func (h *harness) newClient() *harness {
 	jar, _ := cookiejar.New(nil)
 	c := *h.srv.Client()
 	c.Jar = jar
-	return &harness{t: h.t, clock: h.clock, srv: h.srv, client: &c, svc: h.svc, rbac: h.rbac, pool: h.pool, attDir: h.attDir, rec: h.rec}
+	return &harness{t: h.t, clock: h.clock, srv: h.srv, client: &c, svc: h.svc, rbac: h.rbac, pool: h.pool, attDir: h.attDir, rec: h.rec, sso: h.sso}
 }
 
 func (h *harness) withCSRF() map[string]string { return map[string]string{CSRFHeader: h.csrf} }

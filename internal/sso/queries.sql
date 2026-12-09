@@ -23,3 +23,16 @@ WHERE id = @id;
 
 -- name: DeleteProvider :execrows
 DELETE FROM auth_providers WHERE id = @id;
+
+-- name: InsertOIDCLogin :exec
+INSERT INTO oidc_logins (id, state_hash, auth_provider_id, nonce, code_verifier, return_to, expires_at)
+VALUES (@id, @state_hash, @auth_provider_id, @nonce, @code_verifier, @return_to, @expires_at);
+
+-- name: ConsumeOIDCLogin :one
+-- Single use: the row is gone whether or not the rest of the sign-in works.
+DELETE FROM oidc_logins
+WHERE state_hash = @state_hash AND expires_at > @now::timestamptz
+RETURNING auth_provider_id, nonce, code_verifier, return_to;
+
+-- name: PurgeOIDCLogins :execrows
+DELETE FROM oidc_logins WHERE expires_at <= @now::timestamptz;

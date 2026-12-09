@@ -12,6 +12,37 @@ import (
 	"github.com/google/uuid"
 )
 
+const consumeOIDCLogin = `-- name: ConsumeOIDCLogin :one
+DELETE FROM oidc_logins
+WHERE state_hash = $1 AND expires_at > $2::timestamptz
+RETURNING auth_provider_id, nonce, code_verifier, return_to
+`
+
+type ConsumeOIDCLoginParams struct {
+	StateHash []byte
+	Now       time.Time
+}
+
+type ConsumeOIDCLoginRow struct {
+	AuthProviderID uuid.UUID
+	Nonce          string
+	CodeVerifier   string
+	ReturnTo       string
+}
+
+// Single use: the row is gone whether or not the rest of the sign-in works.
+func (q *Queries) ConsumeOIDCLogin(ctx context.Context, arg ConsumeOIDCLoginParams) (ConsumeOIDCLoginRow, error) {
+	row := q.db.QueryRow(ctx, consumeOIDCLogin, arg.StateHash, arg.Now)
+	var i ConsumeOIDCLoginRow
+	err := row.Scan(
+		&i.AuthProviderID,
+		&i.Nonce,
+		&i.CodeVerifier,
+		&i.ReturnTo,
+	)
+	return i, err
+}
+
 const deleteProvider = `-- name: DeleteProvider :execrows
 DELETE FROM auth_providers WHERE id = $1
 `
@@ -98,6 +129,34 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (GetProviderRow
 	return i, err
 }
 
+const insertOIDCLogin = `-- name: InsertOIDCLogin :exec
+INSERT INTO oidc_logins (id, state_hash, auth_provider_id, nonce, code_verifier, return_to, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+`
+
+type InsertOIDCLoginParams struct {
+	ID             uuid.UUID
+	StateHash      []byte
+	AuthProviderID uuid.UUID
+	Nonce          string
+	CodeVerifier   string
+	ReturnTo       string
+	ExpiresAt      time.Time
+}
+
+func (q *Queries) InsertOIDCLogin(ctx context.Context, arg InsertOIDCLoginParams) error {
+	_, err := q.db.Exec(ctx, insertOIDCLogin,
+		arg.ID,
+		arg.StateHash,
+		arg.AuthProviderID,
+		arg.Nonce,
+		arg.CodeVerifier,
+		arg.ReturnTo,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const insertProvider = `-- name: InsertProvider :exec
 INSERT INTO auth_providers (id, kind, name, enabled, config, secret, link_by_username, position)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -178,6 +237,18 @@ func (q *Queries) ListProviders(ctx context.Context) ([]ListProvidersRow, error)
 		return nil, err
 	}
 	return items, nil
+}
+
+const purgeOIDCLogins = `-- name: PurgeOIDCLogins :execrows
+DELETE FROM oidc_logins WHERE expires_at <= $1::timestamptz
+`
+
+func (q *Queries) PurgeOIDCLogins(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeOIDCLogins, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateProvider = `-- name: UpdateProvider :exec

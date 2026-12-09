@@ -52,6 +52,7 @@ type Deps struct {
 func NewHandler(d Deps) http.Handler {
 	sessions := &Sessions{Auth: d.Auth, Secure: d.SecureCookies, Log: d.Log}
 	ah := &authHandlers{auth: d.Auth, sessions: sessions, log: d.Log}
+	oh := &oidcHandlers{auth: d.Auth, sso: d.SSO, sessions: sessions, log: d.Log}
 	uh := &usersHandlers{acc: d.Accounts, rbac: d.RBAC, log: d.Log}
 	authz := &Authz{Resolver: d.RBAC, User: UserFromSession, Log: d.Log}
 	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
@@ -74,6 +75,9 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", ah.login)
 	mux.HandleFunc("POST /api/v1/auth/login/mfa", ah.loginMFA)
 	mux.HandleFunc("POST /api/v1/auth/logout", ah.logout)
+	mux.HandleFunc("GET /api/v1/auth/oidc/providers", oh.providers)
+	mux.HandleFunc("GET /api/v1/auth/oidc/{id}/start", oh.start)
+	mux.HandleFunc("GET /api/v1/auth/oidc/callback", oh.callback)
 	mux.HandleFunc("POST /api/v1/auth/mfa/totp", ah.beginTOTP)
 	mux.HandleFunc("POST /api/v1/auth/mfa/totp/confirm", ah.confirmTOTP)
 	mux.HandleFunc("POST /api/v1/auth/mfa/totp/disable", ah.disableTOTP)
@@ -104,7 +108,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/v1/settings", sh.get)
 	mux.Handle("PATCH /api/v1/settings", admin(sh.update))
 
-	// Identity providers (LDAP; OIDC next).
+	// Identity providers.
 	mux.Handle("GET /api/v1/auth-providers", admin(ph.list))
 	mux.Handle("POST /api/v1/auth-providers", admin(ph.create))
 	mux.Handle("GET /api/v1/auth-providers/{id}", admin(ph.get))

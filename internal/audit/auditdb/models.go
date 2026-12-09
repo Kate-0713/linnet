@@ -147,6 +147,18 @@ type MfaChallenge struct {
 	UpdatedAt  time.Time
 }
 
+type OidcLogin struct {
+	ID             uuid.UUID
+	StateHash      []byte
+	AuthProviderID uuid.UUID
+	Nonce          string
+	CodeVerifier   string
+	ReturnTo       string
+	ExpiresAt      time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 type RecoveryCode struct {
 	ID        uuid.UUID
 	UserID    uuid.UUID
@@ -207,6 +219,7 @@ type Session struct {
 	Ip         string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	MfaViaIdp  bool
 }
 
 type Ticket struct {

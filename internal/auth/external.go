@@ -46,6 +46,10 @@ type ExternalIdentity struct {
 	// Groups are matched case-insensitively against group mappings. LDAP
 	// gives each group's DN and its CN, so a mapping can use either.
 	Groups []string
+	// GroupsIncomplete means the provider said there were more groups than
+	// it would list (Entra ID's "overage"). Memberships are then left as
+	// they are rather than synced to a partial list.
+	GroupsIncomplete bool
 }
 
 // PasswordDirectory checks usernames and passwords against directories
@@ -213,7 +217,7 @@ func (s *Service) SignIn(ctx context.Context, ext ExternalIdentity, meta Meta, m
 		if err := q.RecordLoginSuccess(ctx, authdb.RecordLoginSuccessParams{ID: identityID, Now: now}); err != nil {
 			return fmt.Errorf("record success: %w", err)
 		}
-		sess, err := s.createSession(ctx, q, userID, meta)
+		sess, err := s.createSession(ctx, q, userID, meta, mfaDone)
 		if err != nil {
 			return err
 		}
@@ -337,7 +341,7 @@ func strEq(a, b *string) bool {
 func (s *Service) syncGroups(ctx context.Context, tx pgx.Tx, q *authdb.Queries, actor audit.Actor, userID uuid.UUID,
 	ext ExternalIdentity, mappings []authdb.ProviderMappingsRow,
 ) error {
-	if len(mappings) == 0 {
+	if len(mappings) == 0 || ext.GroupsIncomplete {
 		return nil
 	}
 	rows, err := q.LockUserMemberships(ctx, userID)

@@ -30,7 +30,7 @@
 				<DropdownMenu.GroupHeading class="menu-heading">Theme</DropdownMenu.GroupHeading>
 				<DropdownMenu.RadioGroup
 					value={appearance.family}
-					onValueChange={(v) => appearance.set(v as Family, appearance.mode)}
+					onValueChange={(v) => session.savePreferences(v as Family, appearance.mode)}
 				>
 					{#each families as f (f.value)}
 						<DropdownMenu.RadioItem class="menu-item" value={f.value} closeOnSelect={false}>
@@ -45,7 +45,7 @@
 				<DropdownMenu.GroupHeading class="menu-heading">Mode</DropdownMenu.GroupHeading>
 				<DropdownMenu.RadioGroup
 					value={appearance.mode}
-					onValueChange={(v) => appearance.set(appearance.family, v as Mode)}
+					onValueChange={(v) => session.savePreferences(appearance.family, v as Mode)}
 				>
 					{#each modes as m (m.value)}
 						<DropdownMenu.RadioItem class="menu-item" value={m.value} closeOnSelect={false}>

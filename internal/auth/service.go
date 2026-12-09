@@ -127,6 +127,8 @@ type Session struct {
 	// MFA but has not enrolled. The session then only reaches the auth
 	// endpoints, so the user can enrol and nothing else.
 	MFAEnrolmentRequired bool
+	// Preferences are the user's appearance settings.
+	Preferences Preferences
 	// Token is the cookie value. Set only when the session is created.
 	Token string
 }
@@ -319,6 +321,7 @@ func (s *Service) createSession(ctx context.Context, q *authdb.Queries, userID u
 	}
 	sess.Username, sess.Email, sess.DisplayName = row.Username, deref(row.Email), row.DisplayName
 	sess.MFAEnabled, sess.MFAEnrolmentRequired = row.MfaEnabled, row.MfaEnrolmentRequired
+	sess.Preferences = prefsFrom(row.UiTheme, row.UiMode)
 	return sess, nil
 }
 
@@ -355,6 +358,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 
 		MFAEnabled:           row.MfaEnabled,
 		MFAEnrolmentRequired: row.MfaEnrolmentRequired,
+		Preferences:          prefsFrom(row.UiTheme, row.UiMode),
 	}, nil
 }
 

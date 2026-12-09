@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { api, ApiError, setCsrfToken } from './api.ts';
+import { appearance } from './appearance.svelte.ts';
+import type { Family, Mode } from './theme.ts';
 
 export type User = { id: string; username: string; display_name: string; email: string | null };
 
@@ -12,6 +14,7 @@ export type Session = {
 	mfa_enabled: boolean;
 	mfa_enrolment_required: boolean;
 	global_permissions: string[];
+	preferences: { theme: Family; mode: Mode };
 };
 
 class SessionStore {
@@ -29,8 +32,21 @@ class SessionStore {
 			this.current = null;
 		}
 		setCsrfToken(this.current?.csrf_token ?? null);
+		if (this.current) {
+			appearance.fromAccount(this.current.preferences);
+		}
 		this.loaded = true;
 		return this.current;
+	}
+
+	/** Applies and saves appearance settings to the account. */
+	async savePreferences(theme: Family, mode: Mode) {
+		appearance.set(theme, mode);
+		if (!this.current) return;
+		this.current.preferences = await api<{ theme: Family; mode: Mode }>('PATCH', '/auth/preferences', {
+			theme,
+			mode
+		});
 	}
 
 	can(permission: string): boolean {

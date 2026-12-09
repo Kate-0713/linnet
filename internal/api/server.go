@@ -77,6 +77,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", ah.login)
 	mux.HandleFunc("POST /api/v1/auth/login/mfa", ah.loginMFA)
 	mux.HandleFunc("POST /api/v1/auth/logout", ah.logout)
+	mux.HandleFunc("PATCH /api/v1/auth/preferences", ah.setPreferences)
 	mux.HandleFunc("GET /api/v1/auth/oidc/providers", oh.providers)
 	mux.HandleFunc("GET /api/v1/auth/oidc/{id}/start", oh.start)
 	mux.HandleFunc("GET /api/v1/auth/oidc/callback", oh.callback)

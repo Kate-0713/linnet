@@ -37,3 +37,47 @@ func TestUISupport(t *testing.T) {
 		}
 	})
 }
+
+func TestPreferences(t *testing.T) {
+	t.Parallel()
+	admin := newHarness(t, false, nil)
+	admin.relaxAdminMFA()
+	resp, _ := admin.do("POST", "/api/v1/setup", setupBody(admin.svc.SetupToken()), nil)
+	expect(t, resp, 201)
+	req := admin.member("req", "requester")
+
+	_, sess := req.do("GET", "/api/v1/auth/session", nil, nil)
+	if p := sess["preferences"].(map[string]any); p["theme"] != "standard" || p["mode"] != "system" {
+		t.Errorf("defaults = %v", p)
+	}
+	resp, body := req.do("PATCH", "/api/v1/auth/preferences", map[string]string{"theme": "rosepine"}, req.withCSRF())
+	expect(t, resp, 200)
+	if body["theme"] != "rosepine" || body["mode"] != "system" {
+		t.Errorf("after theme change = %v", body)
+	}
+	resp, _ = req.do("PATCH", "/api/v1/auth/preferences", map[string]string{"mode": "dark"}, req.withCSRF())
+	expect(t, resp, 200)
+	resp, body = req.do("PATCH", "/api/v1/auth/preferences", map[string]string{"mode": "sepia"}, req.withCSRF())
+	expect(t, resp, 422)
+	if body["errors"].(map[string]any)["mode"] == nil {
+		t.Errorf("errors = %v", body)
+	}
+
+	// They follow the account to a new sign-in, and are only the user's own.
+	c := admin.newClient()
+	resp, _ = c.do("POST", "/api/v1/auth/login", map[string]string{"username": "req", "password": testPassword}, nil)
+	expect(t, resp, 200)
+	_, sess = c.do("GET", "/api/v1/auth/session", nil, nil)
+	if p := sess["preferences"].(map[string]any); p["theme"] != "rosepine" || p["mode"] != "dark" {
+		t.Errorf("new session = %v", p)
+	}
+	_, sess = admin.do("GET", "/api/v1/auth/session", nil, nil)
+	if p := sess["preferences"].(map[string]any); p["theme"] != "standard" {
+		t.Errorf("admin's preferences changed: %v", p)
+	}
+
+	resp, _ = admin.newClient().do("PATCH", "/api/v1/auth/preferences", map[string]string{"theme": "rosepine"}, nil)
+	expect(t, resp, 401)
+	resp, _ = req.do("PATCH", "/api/v1/auth/preferences", map[string]string{"theme": "rosepine"}, nil)
+	expect(t, resp, 403) // no CSRF token
+}

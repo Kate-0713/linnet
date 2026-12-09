@@ -11,7 +11,11 @@ function storage(): Storage | null {
 	}
 }
 
-/** The viewer's appearance settings, saved in this browser. */
+/**
+ * The viewer's appearance settings. They belong to the account (see
+ * session.svelte.ts); this browser keeps a copy so the right theme paints
+ * before the app loads, and on the sign-in page.
+ */
 class Appearance {
 	family = $state<Family>('standard');
 	mode = $state<Mode>('system');
@@ -24,6 +28,12 @@ class Appearance {
 		this.#media = window.matchMedia('(prefers-color-scheme: dark)');
 		this.#media.addEventListener('change', () => this.apply());
 		this.apply();
+	}
+
+	/** Takes the account's settings, without saving them back. */
+	fromAccount(prefs: { theme: string; mode: string }) {
+		const p = readPrefs((k) => (k === FAMILY_KEY ? prefs.theme : prefs.mode));
+		this.set(p.family, p.mode);
 	}
 
 	set(family: Family, mode: Mode) {

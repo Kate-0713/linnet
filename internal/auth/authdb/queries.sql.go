@@ -333,7 +333,7 @@ func (q *Queries) GetProviderPolicy(ctx context.Context, id uuid.UUID) (GetProvi
 
 const getSession = `-- name: GetSession :one
 SELECT s.id, s.user_id, s.csrf_token, s.last_seen_at, s.expires_at,
-       u.username, u.email, u.display_name, u.active,
+       u.username, u.email, u.display_name, u.active, u.ui_theme, u.ui_mode,
        (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
        (u.mfa_enabled_at IS NULL AND NOT s.mfa_via_idp AND (
             EXISTS (SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
@@ -356,6 +356,8 @@ type GetSessionRow struct {
 	Email                *string
 	DisplayName          string
 	Active               bool
+	UiTheme              *string
+	UiMode               *string
 	MfaEnabled           bool
 	MfaEnrolmentRequired bool
 }
@@ -373,6 +375,8 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (GetSessionR
 		&i.Email,
 		&i.DisplayName,
 		&i.Active,
+		&i.UiTheme,
+		&i.UiMode,
 		&i.MfaEnabled,
 		&i.MfaEnrolmentRequired,
 	)
@@ -871,6 +875,21 @@ type SetPendingTOTPParams struct {
 
 func (q *Queries) SetPendingTOTP(ctx context.Context, arg SetPendingTOTPParams) error {
 	_, err := q.db.Exec(ctx, setPendingTOTP, arg.Secret, arg.ID)
+	return err
+}
+
+const setPreferences = `-- name: SetPreferences :exec
+UPDATE users SET ui_theme = $1, ui_mode = $2 WHERE id = $3
+`
+
+type SetPreferencesParams struct {
+	UiTheme *string
+	UiMode  *string
+	ID      uuid.UUID
+}
+
+func (q *Queries) SetPreferences(ctx context.Context, arg SetPreferencesParams) error {
+	_, err := q.db.Exec(ctx, setPreferences, arg.UiTheme, arg.UiMode, arg.ID)
 	return err
 }
 

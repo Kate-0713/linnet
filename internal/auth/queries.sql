@@ -26,7 +26,7 @@ VALUES (@id, @token_hash, @user_id, @csrf_token, @now, @expires_at, @user_agent,
 
 -- name: GetSession :one
 SELECT s.id, s.user_id, s.csrf_token, s.last_seen_at, s.expires_at,
-       u.username, u.email, u.display_name, u.active,
+       u.username, u.email, u.display_name, u.active, u.ui_theme, u.ui_mode,
        (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
        (u.mfa_enabled_at IS NULL AND NOT s.mfa_via_idp AND (
             EXISTS (SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
@@ -222,3 +222,6 @@ SELECT EXISTS (SELECT 1 FROM identities WHERE user_id = @user_id AND provider <>
 -- remain as a way in (a person disabled in the directory could use it).
 UPDATE identities SET password_hash = NULL, failed_attempts = 0, locked_until = NULL
 WHERE user_id = @user_id AND provider = 'local' AND password_hash IS NOT NULL;
+
+-- name: SetPreferences :exec
+UPDATE users SET ui_theme = @ui_theme, ui_mode = @ui_mode WHERE id = @id;

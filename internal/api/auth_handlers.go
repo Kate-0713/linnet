@@ -35,6 +35,12 @@ type sessionJSON struct {
 	ExpiresAt            time.Time `json:"expires_at"`
 	MFAEnabled           bool      `json:"mfa_enabled"`
 	MFAEnrolmentRequired bool      `json:"mfa_enrolment_required"`
+	Preferences          prefsJSON `json:"preferences"`
+}
+
+type prefsJSON struct {
+	Theme string `json:"theme"`
+	Mode  string `json:"mode"`
 }
 
 func toSessionJSON(s auth.Session) sessionJSON {
@@ -44,6 +50,7 @@ func toSessionJSON(s auth.Session) sessionJSON {
 		ExpiresAt:            s.ExpiresAt.UTC(),
 		MFAEnabled:           s.MFAEnabled,
 		MFAEnrolmentRequired: s.MFAEnrolmentRequired,
+		Preferences:          prefsJSON{Theme: s.Preferences.Theme, Mode: s.Preferences.Mode},
 	}
 }
 
@@ -120,6 +127,35 @@ func (h *authHandlers) writeSignInError(w http.ResponseWriter, err error) bool {
 		return false
 	}
 	return true
+}
+
+// PATCH /api/v1/auth/preferences  {theme?, mode?} → {theme, mode}
+//
+// The signed-in user's own appearance settings. Under /auth/ so a session
+// that must still enrol in MFA can use it too.
+func (h *authHandlers) setPreferences(w http.ResponseWriter, r *http.Request) {
+	sess, ok := requireSession(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Theme *string `json:"theme"`
+		Mode  *string `json:"mode"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	p, err := h.auth.SetPreferences(r.Context(), sess.UserID, sess.Preferences, auth.PreferencesPatch{Theme: in.Theme, Mode: in.Mode})
+	var fe validate.FieldErrors
+	switch {
+	case errors.As(err, &fe):
+		writeValidation(w, fe)
+	case err != nil:
+		h.log.Error("set preferences", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+	default:
+		writeJSON(w, http.StatusOK, prefsJSON{Theme: p.Theme, Mode: p.Mode})
+	}
 }
 
 // startSession replaces any existing session with sess and returns it.

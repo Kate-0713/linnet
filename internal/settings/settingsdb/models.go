@@ -324,6 +324,8 @@ type User struct {
 	UpdatedAt    time.Time
 	Username     string
 	MfaLastStep  *int64
+	UiTheme      *string
+	UiMode       *string
 }
 
 type UserGlobalRole struct {

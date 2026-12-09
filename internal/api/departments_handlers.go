@@ -415,6 +415,47 @@ func (h *departmentsHandlers) updateMapping(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, toMappingJSON(m))
 }
 
+// GET /api/v1/departments/{dept}/group-mappings/providers
+//
+// The providers a department admin can map groups from. Names only: their
+// settings are for system admins.
+func (h *departmentsHandlers) mappingProviders(w http.ResponseWriter, r *http.Request) {
+	ps, err := h.svc.MappingProviders(r.Context())
+	if err != nil {
+		h.writeError(w, err, "list providers")
+		return
+	}
+	type providerJSON struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Kind    string `json:"kind"`
+		Enabled bool   `json:"enabled"`
+	}
+	out := make([]providerJSON, len(ps))
+	for i, p := range ps {
+		out[i] = providerJSON{ID: p.ID.String(), Name: p.Name, Kind: p.Kind, Enabled: p.Enabled}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// PUT /api/v1/departments/{dept}/group-mappings/order  {provider_id, ids}
+//
+// Sets the order of one provider's mappings, highest precedence first.
+func (h *departmentsHandlers) reorderMappings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProviderID uuid.UUID   `json:"provider_id"`
+		IDs        []uuid.UUID `json:"ids"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	if err := h.svc.ReorderGroupMappings(r.Context(), actorFrom(r), caller(r).DepartmentID, in.ProviderID, in.IDs); err != nil {
+		h.writeError(w, err, "reorder mappings")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // DELETE /api/v1/departments/{dept}/group-mappings/{id}
 func (h *departmentsHandlers) deleteMapping(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r, "id")
@@ -436,7 +477,9 @@ func (h *departmentsHandlers) deleteMapping(w http.ResponseWriter, r *http.Reque
 // ticket, so they can be assigned.
 func (h *departmentsHandlers) people(w http.ResponseWriter, r *http.Request) {
 	sc, _ := ScopeFrom(r.Context())
-	if !sc.Perms.Has(rbac.TicketAssign) && !sc.Perms.Has(rbac.TicketUpdate) {
+	// Pickers for assignees and requesters: on tickets, and on the
+	// templates recurring tickets are raised from.
+	if !sc.Perms.Has(rbac.TicketAssign) && !sc.Perms.Has(rbac.TicketUpdate) && !sc.Perms.Has(rbac.RecurringManage) {
 		writeProblem(w, http.StatusForbidden, "")
 		return
 	}

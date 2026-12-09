@@ -14,3 +14,18 @@ export type Department = DepartmentBrief & {
 export function can(d: Department | null | undefined, permission: string): boolean {
 	return !!d && d.my_permissions.includes(permission);
 }
+
+/** The settings pages of a department, with the permission each needs. */
+export function settingsSections(slug: string) {
+	return [
+		{ href: `/${slug}/settings/members`, label: 'Members', permission: 'dept.admin' },
+		{ href: `/${slug}/settings/groups`, label: 'Group mappings', permission: 'dept.admin' },
+		{ href: `/${slug}/settings/details`, label: 'Details and categories', permission: 'dept.admin' },
+		{ href: `/${slug}/settings/recurring`, label: 'Recurring tickets', permission: 'recurring.manage' }
+	];
+}
+
+/** The settings pages the viewer may open. */
+export function mySettingsSections(d: Department) {
+	return settingsSections(d.slug).filter((s) => can(d, s.permission));
+}

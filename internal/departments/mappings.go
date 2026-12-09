@@ -4,9 +4,11 @@
 package departments
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -168,6 +170,67 @@ func (s *Service) DeleteGroupMapping(ctx context.Context, actor audit.Actor, dep
 		return audit.Record(ctx, tx, audit.Entry{
 			Actor: actor, Action: "department.group_mapping_deleted", TargetType: "department", TargetID: dept,
 			Details: map[string]any{"mapping_id": id},
+		})
+	})
+}
+
+// MappingProvider is a provider as a department admin sees it: enough to
+// pick one for a mapping, none of its settings.
+type MappingProvider struct {
+	ID      uuid.UUID
+	Name    string
+	Kind    string
+	Enabled bool
+}
+
+// MappingProviders lists every provider in sign-in page order.
+func (s *Service) MappingProviders(ctx context.Context) ([]MappingProvider, error) {
+	rows, err := s.q.ListMappingProviders(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list providers: %w", err)
+	}
+	out := make([]MappingProvider, len(rows))
+	for i, r := range rows {
+		out[i] = MappingProvider{ID: r.ID, Name: r.Name, Kind: r.Kind, Enabled: r.Enabled}
+	}
+	return out, nil
+}
+
+// ReorderGroupMappings sets the order of one provider's mappings in a
+// department, highest precedence first. ids must list each of them once.
+// Precedence is unique per provider, so the mappings move out of the way
+// first; nobody sees the in-between state.
+func (s *Service) ReorderGroupMappings(ctx context.Context, actor audit.Actor, dept, provider uuid.UUID, ids []uuid.UUID) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		have, err := q.LockProviderMappings(ctx, departmentsdb.LockProviderMappingsParams{DepartmentID: dept, AuthProviderID: provider})
+		if err != nil {
+			return fmt.Errorf("lock mappings: %w", err)
+		}
+		want := slices.Clone(ids)
+		slices.SortFunc(want, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		// have is unique and sorted, so equality also rules out repeats.
+		if len(have) == 0 || !slices.Equal(have, want) {
+			return validate.FieldErrors{"ids": "must list each of the provider's mappings in this department once"}
+		}
+		// Out of the way: below anything the API accepts.
+		for i, id := range ids {
+			if err := q.SetMappingPrecedence(ctx, departmentsdb.SetMappingPrecedenceParams{
+				ID: id, DepartmentID: dept, Precedence: int32(-2_000_000 - i), //nolint:gosec // i < len(ids), a few hundred at most
+			}); err != nil {
+				return fmt.Errorf("move mapping: %w", err)
+			}
+		}
+		for i, id := range ids {
+			if err := q.SetMappingPrecedence(ctx, departmentsdb.SetMappingPrecedenceParams{
+				ID: id, DepartmentID: dept, Precedence: int32(len(ids) - i), //nolint:gosec // as above
+			}); err != nil {
+				return fmt.Errorf("set precedence: %w", err)
+			}
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor: actor, Action: "department.group_mappings_reordered", TargetType: "department", TargetID: dept,
+			Details: map[string]any{"provider_id": provider, "order": ids},
 		})
 	})
 }

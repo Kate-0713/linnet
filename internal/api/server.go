@@ -106,6 +106,8 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("PATCH /api/v1/departments/{dept}/categories/{id}", dept(rbac.DeptAdmin, dh.updateCategory))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.mappings))
 	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
+	mux.Handle("GET /api/v1/departments/{dept}/group-mappings/providers", dept(rbac.DeptAdmin, dh.mappingProviders))
+	mux.Handle("PUT /api/v1/departments/{dept}/group-mappings/order", dept(rbac.DeptAdmin, dh.reorderMappings))
 	mux.Handle("PUT /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.updateMapping))
 	mux.Handle("DELETE /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.deleteMapping))
 	sh := &settingsHandlers{svc: d.Settings, log: d.Log}
@@ -122,6 +124,7 @@ func NewHandler(d Deps) http.Handler {
 
 	rh := &rolesHandlers{rbac: d.RBAC, log: d.Log}
 	mux.HandleFunc("GET /api/v1/roles", rh.list)
+	mux.Handle("GET /api/v1/permissions", admin(rh.permissions))
 	mux.Handle("POST /api/v1/roles", admin(rh.create))
 	mux.Handle("PATCH /api/v1/roles/{id}", admin(rh.update))
 	mux.Handle("DELETE /api/v1/roles/{id}", admin(rh.delete))

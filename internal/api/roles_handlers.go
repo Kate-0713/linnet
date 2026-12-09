@@ -85,6 +85,29 @@ func (h *rolesHandlers) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+// GET /api/v1/permissions   (system admins: the role editor)
+//
+// Every permission with its scope and the permissions it grants directly,
+// so the editor never needs its own copy of the rules.
+func (h *rolesHandlers) permissions(w http.ResponseWriter, _ *http.Request) {
+	type permissionJSON struct {
+		Name    string   `json:"name"`
+		Scope   string   `json:"scope"`
+		Implies []string `json:"implies"`
+	}
+	all := rbac.All()
+	out := make([]permissionJSON, len(all))
+	for i, p := range all {
+		imp := p.Implies()
+		names := make([]string, len(imp))
+		for j, q := range imp {
+			names[j] = string(q)
+		}
+		out[i] = permissionJSON{Name: string(p), Scope: string(p.Scope()), Implies: names}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
 // POST /api/v1/roles  {name, scope, permissions, require_mfa?}
 //
 // To clone a role, send its permissions under a new name.

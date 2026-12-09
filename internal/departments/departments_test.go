@@ -6,6 +6,7 @@ package departments_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -337,4 +338,66 @@ func TestGroupMappings(t *testing.T) {
 			t.Errorf("second delete: %v", err)
 		}
 	})
+}
+
+func TestReorderGroupMappings(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	it, fac := e.dept("IT", "it", "IT"), e.dept("Facilities", "fac", "FAC")
+	ldap, oidc := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	e.exec(`INSERT INTO auth_providers (id, kind, name) VALUES ($1, 'ldap', 'Zentyal'), ($2, 'oidc', 'Entra')`, ldap, oidc)
+	tech := e.role(rbac.RoleTechnician)
+	add := func(d uuid.UUID, p uuid.UUID, group string, prec int) uuid.UUID {
+		m, err := e.svc.CreateGroupMapping(ctx, e.actor, d, departments.MappingInput{ProviderID: p, GroupName: group, RoleID: tech, Precedence: prec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	a, b, c := add(it.ID, ldap, "A", 1), add(it.ID, ldap, "B", 2), add(it.ID, ldap, "C", 3)
+	other := add(it.ID, oidc, "X", 1)
+	elsewhere := add(fac.ID, ldap, "A", 1)
+	order := func(d, p uuid.UUID) []string {
+		ms, _ := e.svc.GroupMappings(ctx, d)
+		var out []string
+		for _, m := range ms {
+			if m.ProviderID == p {
+				out = append(out, fmt.Sprintf("%s=%d", m.GroupName, m.Precedence))
+			}
+		}
+		return out
+	}
+
+	// A full swap, which one-at-a-time updates couldn't do.
+	if err := e.svc.ReorderGroupMappings(ctx, e.actor, it.ID, ldap, []uuid.UUID{a, b, c}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(order(it.ID, ldap)); got != "[A=3 B=2 C=1]" {
+		t.Errorf("order = %s", got)
+	}
+
+	for _, tc := range []struct {
+		name string
+		dept uuid.UUID
+		ids  []uuid.UUID
+	}{
+		{"missing one", it.ID, []uuid.UUID{a, b}},
+		{"repeated", it.ID, []uuid.UUID{a, b, b}},
+		{"another provider's mapping", it.ID, []uuid.UUID{a, b, other}},
+		{"another department's mapping", it.ID, []uuid.UUID{a, b, elsewhere}},
+		{"none at all", it.ID, nil},
+		{"through another department", fac.ID, []uuid.UUID{a, b, c}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := e.svc.ReorderGroupMappings(ctx, e.actor, tc.dept, ldap, tc.ids)
+			fieldErr(t, err, "ids")
+			if got := fmt.Sprint(order(it.ID, ldap)); got != "[A=3 B=2 C=1]" {
+				t.Errorf("changed anyway: %s", got)
+			}
+		})
+	}
+	if got := fmt.Sprint(order(fac.ID, ldap), order(it.ID, oidc)); got != "[A=1] [X=1]" {
+		t.Errorf("others changed: %s", got)
+	}
 }

@@ -102,3 +102,32 @@ func TestRuleMissed(t *testing.T) {
 		})
 	}
 }
+
+// The schedule editor's picker (web/src/lib/recurrence.ts) makes these
+// shapes; each must parse and recur.
+func TestPickerRules(t *testing.T) {
+	t.Parallel()
+	loc, _ := time.LoadLocation("Europe/London")
+	start := time.Date(2026, 12, 1, 8, 0, 0, 0, loc)
+	for _, rule := range []string{
+		"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+		"FREQ=WEEKLY",
+		"FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR",
+		"FREQ=DAILY",
+		"FREQ=DAILY;INTERVAL=3",
+		"FREQ=MONTHLY;BYMONTHDAY=15",
+		"FREQ=MONTHLY;BYMONTHDAY=31",
+		"FREQ=MONTHLY;INTERVAL=3;BYDAY=2TU",
+		"FREQ=MONTHLY;BYDAY=-1FR",
+		"FREQ=YEARLY",
+	} {
+		r, err := ParseRule(rule, loc, start)
+		if err != nil {
+			t.Errorf("%s: %v", rule, err)
+			continue
+		}
+		if got := r.Upcoming(start, 3); len(got) != 3 {
+			t.Errorf("%s: upcoming = %v", rule, got)
+		}
+	}
+}

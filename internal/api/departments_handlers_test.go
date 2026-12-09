@@ -103,6 +103,7 @@ func TestDepartmentAdminOverHTTP(t *testing.T) {
 		}
 		for _, c := range []struct{ method, path string }{
 			{"GET", ca + "/members"}, {"POST", ca + "/categories"}, {"GET", ca + "/group-mappings"}, {"PATCH", ca},
+			{"GET", ca + "/group-mappings/providers"}, {"PUT", ca + "/group-mappings/order"},
 		} {
 			resp, _ := carl.do(c.method, c.path, map[string]any{}, carl.withCSRF())
 			if resp.StatusCode != http.StatusForbidden {
@@ -130,6 +131,38 @@ func TestDepartmentAdminOverHTTP(t *testing.T) {
 		resp, _ := dana.do("POST", ca+"/group-mappings", in, dana.withCSRF())
 		expect(t, resp, 201)
 		resp, _ = dana.do("POST", ca+"/group-mappings", map[string]any{"provider_id": provider, "group_name": "Other", "role_id": dana.roleID("requester"), "precedence": 1}, dana.withCSRF())
+		expect(t, resp, 422)
+
+		// A department admin can pick providers but not read their settings.
+		resp, body := dana.do("GET", ca+"/group-mappings/providers", nil, nil)
+		expect(t, resp, 200)
+		items := body["items"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("providers = %v", items)
+		}
+		if p := items[0].(map[string]any); p["name"] != "Client A AD" || p["kind"] != "ldap" || len(p) != 4 {
+			t.Errorf("provider = %v (want id, name, kind and enabled only)", p)
+		}
+		resp, _ = dana.do("GET", "/api/v1/auth-providers", nil, nil)
+		expect(t, resp, 403)
+
+		resp, body = dana.do("POST", ca+"/group-mappings", map[string]any{"provider_id": provider, "group_name": "IT", "role_id": dana.roleID("technician"), "precedence": 2}, dana.withCSRF())
+		expect(t, resp, 201)
+		itID := body["id"]
+		_, body = dana.do("GET", ca+"/group-mappings", nil, nil)
+		var staffID any
+		for _, it := range body["items"].([]any) {
+			if m := it.(map[string]any); m["group_name"] == "Staff" {
+				staffID = m["id"]
+			}
+		}
+		resp, _ = dana.do("PUT", ca+"/group-mappings/order", map[string]any{"provider_id": provider, "ids": []any{staffID, itID}}, dana.withCSRF())
+		expect(t, resp, 204)
+		_, body = dana.do("GET", ca+"/group-mappings", nil, nil)
+		if first := body["items"].([]any)[0].(map[string]any); first["group_name"] != "Staff" || first["precedence"] != float64(2) {
+			t.Errorf("after reorder, first = %v", first)
+		}
+		resp, _ = dana.do("PUT", ca+"/group-mappings/order", map[string]any{"provider_id": provider, "ids": []any{staffID}}, dana.withCSRF())
 		expect(t, resp, 422)
 	})
 

@@ -52,14 +52,17 @@ func (h *usersHandlers) withGlobalRoles(r *http.Request, users []adminUserJSON) 
 }
 
 type adminUserJSON struct {
-	ID          string    `json:"id"`
-	Username    string    `json:"username"`
-	DisplayName string    `json:"display_name"`
-	Email       string    `json:"email,omitempty"`
-	Status      string    `json:"status"`
-	Source      string    `json:"source"` // "local" or "external"
-	MFAEnabled  bool      `json:"mfa_enabled"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Email       string `json:"email,omitempty"`
+	Status      string `json:"status"`
+	Source      string `json:"source"` // "local" or "external"
+	// Providers names the directories and identity providers the user
+	// signs in with; empty for local-only users.
+	Providers  []string  `json:"providers"`
+	MFAEnabled bool      `json:"mfa_enabled"`
+	CreatedAt  time.Time `json:"created_at"`
 	// GlobalRoles (System admin, Auditor, custom global roles).
 	GlobalRoles []globalRoleJSON `json:"global_roles"`
 }
@@ -69,9 +72,12 @@ func toAdminUserJSON(u accounts.User) adminUserJSON {
 	if u.Local {
 		src = "local"
 	}
+	if u.Providers == nil {
+		u.Providers = []string{}
+	}
 	return adminUserJSON{
 		ID: u.ID.String(), Username: u.Username, DisplayName: u.DisplayName, Email: u.Email,
-		Status: string(u.Status), Source: src, MFAEnabled: u.MFAEnabled, CreatedAt: u.CreatedAt.UTC(),
+		Status: string(u.Status), Source: src, Providers: u.Providers, MFAEnabled: u.MFAEnabled, CreatedAt: u.CreatedAt.UTC(),
 		GlobalRoles: []globalRoleJSON{},
 	}
 }
@@ -136,7 +142,7 @@ func pathUserID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return id, true
 }
 
-// GET /api/v1/users?cursor=<id>&limit=<n>
+// GET /api/v1/users?q=<search>&cursor=<id>&limit=<n>
 func (h *usersHandlers) list(w http.ResponseWriter, r *http.Request) {
 	limit := 50
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -156,7 +162,7 @@ func (h *usersHandlers) list(w http.ResponseWriter, r *http.Request) {
 		}
 		after = &id
 	}
-	users, next, err := h.acc.ListUsers(r.Context(), after, limit)
+	users, next, err := h.acc.ListUsers(r.Context(), after, r.URL.Query().Get("q"), limit)
 	if err != nil {
 		h.writeError(w, err, "list users")
 		return

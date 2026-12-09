@@ -3,7 +3,10 @@
 
 package api
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestRolesAndGrantsOverHTTP(t *testing.T) {
 	t.Parallel()
@@ -18,6 +21,32 @@ func TestRolesAndGrantsOverHTTP(t *testing.T) {
 	_, depts := admin.do("GET", "/api/v1/departments", nil, nil)
 	itTickets := "/api/v1/departments/" + depts["items"].([]any)[0].(map[string]any)["id"].(string) + "/tickets"
 	adminRole, auditor, tech := admin.roleID("system.admin"), admin.roleID("auditor"), admin.roleID("technician")
+
+	t.Run("permission catalogue", func(t *testing.T) {
+		resp, _ := sam.do("GET", "/api/v1/permissions", nil, nil)
+		expect(t, resp, 403)
+		resp, body := admin.do("GET", "/api/v1/permissions", nil, nil)
+		expect(t, resp, 200)
+		byName := map[string]map[string]any{}
+		for _, it := range body["items"].([]any) {
+			p := it.(map[string]any)
+			byName[p["name"].(string)] = p
+		}
+		for name, want := range map[string]string{
+			"ticket.note":   "department [ticket.read_internal]",
+			"ticket.reply":  "department [ticket.read ticket.reply_own]",
+			"dept.admin":    "department []",
+			"ticket.create": "department []",
+		} {
+			p := byName[name]
+			if got := fmt.Sprint(p["scope"], " ", p["implies"]); got != want {
+				t.Errorf("%s = %s, want %s", name, got, want)
+			}
+		}
+		if p := byName["system.admin"]; p["scope"] != "global" || len(p["implies"].([]any)) < 10 {
+			t.Errorf("system.admin = %v", p)
+		}
+	})
 
 	t.Run("custom roles", func(t *testing.T) {
 		in := map[string]any{"name": "Triage", "scope": "department", "permissions": []string{"ticket.read", "ticket.assign"}}

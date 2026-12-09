@@ -3,9 +3,17 @@
 SELECT u.id, u.username, u.display_name, u.email, u.active, u.created_at,
        (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
        EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local')::boolean AS is_local,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password
+       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password,
+       COALESCE((SELECT array_agg(p.name ORDER BY p.position, p.name) FROM identities i
+                 JOIN auth_providers p ON p.id = i.auth_provider_id
+                 WHERE i.user_id = u.id), '{}')::text[] AS providers
 FROM users u
-WHERE sqlc.narg(after)::uuid IS NULL OR u.id > sqlc.narg(after)::uuid
+WHERE (sqlc.narg(after)::uuid IS NULL OR u.id > sqlc.narg(after)::uuid)
+  -- @pattern is a LIKE pattern with the caller's wildcards escaped.
+  AND (sqlc.narg(pattern)::text IS NULL
+       OR u.username ILIKE sqlc.narg(pattern)::text
+       OR u.display_name ILIKE sqlc.narg(pattern)::text
+       OR u.email ILIKE sqlc.narg(pattern)::text)
 ORDER BY u.id
 LIMIT @max_rows;
 
@@ -13,7 +21,10 @@ LIMIT @max_rows;
 SELECT u.id, u.username, u.display_name, u.email, u.active, u.created_at,
        (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
        EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local')::boolean AS is_local,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password
+       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password,
+       COALESCE((SELECT array_agg(p.name ORDER BY p.position, p.name) FROM identities i
+                 JOIN auth_providers p ON p.id = i.auth_provider_id
+                 WHERE i.user_id = u.id), '{}')::text[] AS providers
 FROM users u
 WHERE u.id = @id;
 

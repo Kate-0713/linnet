@@ -1,0 +1,188 @@
+/* SPDX-FileCopyrightText: 2026 Kate O'Grady */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* Shared by the administration and department settings pages. */
+
+.settings {
+	flex: 1;
+	display: flex;
+	flex-wrap: wrap;
+}
+.settings-main {
+	flex: 999 1 560px;
+	min-width: 0;
+	max-width: 1180px;
+	padding: 24px 28px 48px;
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+.card {
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	background: var(--surface);
+}
+.card.padded {
+	padding: 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+.card h2,
+.section-title {
+	font-size: 17px;
+	font-weight: 600;
+	margin: 0;
+}
+.table-wrap {
+	overflow-x: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	background: var(--surface);
+}
+.data-table {
+	width: 100%;
+	border-collapse: collapse;
+}
+.data-table th {
+	text-align: left;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--muted);
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--border);
+	white-space: nowrap;
+}
+.data-table td {
+	padding: 12px 14px;
+	border-bottom: 1px solid var(--border);
+	vertical-align: middle;
+}
+.data-table tr:last-child td {
+	border-bottom: 0;
+}
+.data-table td.actions {
+	text-align: right;
+	white-space: nowrap;
+}
+.muted {
+	color: var(--muted);
+}
+.help {
+	margin: 0;
+	font-size: 13px;
+	color: var(--muted);
+	line-height: 1.5;
+}
+.mono {
+	font-family: var(--mono);
+	font-size: 13px;
+}
+.pill {
+	display: inline-block;
+	font-size: 12px;
+	font-weight: 500;
+	padding: 3px 8px;
+	border-radius: 999px;
+	white-space: nowrap;
+	background: var(--raised);
+	color: var(--muted);
+}
+.pill.ok {
+	background: var(--success-soft);
+	color: var(--success);
+}
+.pill.warn {
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+.field-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+	gap: 14px;
+}
+.check-row {
+	display: flex;
+	gap: 10px;
+	align-items: flex-start;
+	padding: 6px 0;
+}
+.check-row input {
+	width: 16px;
+	height: 16px;
+	margin: 2px 0 0;
+	accent-color: var(--accent);
+	flex: none;
+}
+.check-row > span {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.form-actions {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+.form-actions .grow {
+	flex: 1;
+}
+.small-btn {
+	height: 30px;
+	padding: 0 10px;
+	border-radius: 6px;
+	border: 1px solid var(--border);
+	background: var(--surface);
+	color: var(--text);
+	font-size: 13px;
+	font-weight: 500;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.small-btn:hover:not(:disabled) {
+	background: var(--raised);
+}
+.small-btn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+.small-btn.danger {
+	color: var(--danger);
+	border-color: var(--danger-border);
+}
+.field-label {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-weight: 500;
+}
+.field-label input,
+.field-label select,
+.field-label textarea,
+.input {
+	height: 40px;
+	padding: 0 12px;
+	border-radius: var(--radius);
+	border: 1px solid var(--border-strong);
+	background: var(--input);
+	font-weight: 400;
+	min-width: 0;
+}
+.field-label textarea {
+	height: auto;
+	padding: 8px 12px;
+	resize: vertical;
+}
+.field-label [aria-invalid='true'] {
+	border-color: var(--danger);
+}
+.field-error {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 400;
+	color: var(--danger);
+}

@@ -111,4 +111,15 @@ func TestPeople(t *testing.T) {
 	expect(t, resp, 403)
 	resp, _ = outsider.do("GET", path, nil, nil)
 	expect(t, resp, 404)
+
+	// Someone who only manages recurring tickets picks requesters and
+	// assignees for templates.
+	resp, body = admin.do("POST", "/api/v1/roles", map[string]any{
+		"name": "Scheduler", "scope": "department", "permissions": []string{"recurring.manage"},
+	}, admin.withCSRF())
+	expect(t, resp, 201)
+	resp, _ = admin.do("POST", strings.TrimSuffix(path, "/people")+"/members", map[string]any{"username": "outsider", "role_id": body["id"]}, admin.withCSRF())
+	expect(t, resp, 201)
+	resp, _ = outsider.do("GET", path, nil, nil)
+	expect(t, resp, 200)
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -490,7 +491,7 @@ func TestListUsers(t *testing.T) {
 	var all []accounts.User
 	var cursor *uuid.UUID
 	for pages := 0; ; pages++ {
-		page, next, err := e.acc.ListUsers(ctx, cursor, 2)
+		page, next, err := e.acc.ListUsers(ctx, cursor, "", 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -513,5 +514,45 @@ func TestListUsers(t *testing.T) {
 	}
 	if all[0].Username != "root" || all[0].Status != accounts.StatusActive {
 		t.Errorf("first = %+v", all[0])
+	}
+}
+
+func TestListUsersSearch(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	for _, in := range []accounts.InviteInput{
+		{Username: "alice", DisplayName: "Alice Smith", Email: "a.smith@example.org"},
+		{Username: "bob_1", DisplayName: "Bob One"},
+		{Username: "bobx1", DisplayName: "Bob X"},
+	} {
+		if _, _, err := e.acc.Invite(ctx, e.admin, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		q    string
+		want []string
+	}{
+		{"SMITH", []string{"alice"}},        // display name, any case
+		{"a.smith@", []string{"alice"}},     // email
+		{"bob", []string{"bob_1", "bobx1"}}, // username
+		{"b_1", []string{"bob_1"}},          // _ is literal, not "any character"
+		{"%", nil},                          // % is literal too
+		{`\`, nil},                          // a lone backslash is not an escape error
+		{"  alice  ", []string{"alice"}},    // trimmed
+		{"nobody", nil},
+	} {
+		got, _, err := e.acc.ListUsers(ctx, nil, tc.q, 50)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.q, err)
+		}
+		var names []string
+		for _, u := range got {
+			names = append(names, u.Username)
+		}
+		if !slices.Equal(names, tc.want) {
+			t.Errorf("%q: got %v, want %v", tc.q, names, tc.want)
+		}
 	}
 }

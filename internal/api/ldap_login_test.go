@@ -4,6 +4,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -138,6 +139,33 @@ func TestLDAPSignIn(t *testing.T) {
 		expect(t, resp, 200)
 		if n := w.count(`SELECT count(*) FROM audit_log WHERE action IN ('auth.user_provisioned', 'auth.groups_synced')`); n != 2 {
 			t.Errorf("audit entries = %d", n)
+		}
+	})
+
+	t.Run("the users list names the directory", func(t *testing.T) {
+		resp, body := w.admin.do("GET", "/api/v1/users?q=alice", nil, nil)
+		expect(t, resp, 200)
+		items := body["items"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("items = %v", items)
+		}
+		u := items[0].(map[string]any)
+		if u["source"] != "external" || fmt.Sprint(u["providers"]) != "[Example AD]" {
+			t.Errorf("alice = %v", u)
+		}
+		resp, body = w.admin.do("GET", "/api/v1/users", nil, nil)
+		expect(t, resp, 200)
+		locals := 0
+		for _, it := range body["items"].([]any) {
+			if u := it.(map[string]any); u["source"] == "local" {
+				locals++
+				if fmt.Sprint(u["providers"]) != "[]" {
+					t.Errorf("local user providers = %v", u["providers"])
+				}
+			}
+		}
+		if locals == 0 {
+			t.Error("no local users listed")
 		}
 	})
 

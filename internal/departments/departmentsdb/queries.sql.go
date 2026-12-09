@@ -405,6 +405,43 @@ func (q *Queries) ListGroupMappings(ctx context.Context, departmentID uuid.UUID)
 	return items, nil
 }
 
+const listMappingProviders = `-- name: ListMappingProviders :many
+SELECT id, name, kind, enabled FROM auth_providers ORDER BY position, name
+`
+
+type ListMappingProvidersRow struct {
+	ID      uuid.UUID
+	Name    string
+	Kind    string
+	Enabled bool
+}
+
+// The providers a department admin can map groups from: names only.
+func (q *Queries) ListMappingProviders(ctx context.Context) ([]ListMappingProvidersRow, error) {
+	rows, err := q.db.Query(ctx, listMappingProviders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMappingProvidersRow
+	for rows.Next() {
+		var i ListMappingProvidersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Kind,
+			&i.Enabled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMembers = `-- name: ListMembers :many
 SELECT u.id AS user_id, u.username, u.display_name, u.active,
        r.id AS role_id, r.name AS role_name, r.key AS role_key, m.source, m.created_at
@@ -490,6 +527,38 @@ func (q *Queries) LockDepartment(ctx context.Context, id uuid.UUID) (LockDepartm
 	return i, err
 }
 
+const lockProviderMappings = `-- name: LockProviderMappings :many
+SELECT id FROM group_mappings
+WHERE department_id = $1 AND auth_provider_id = $2
+ORDER BY id
+FOR UPDATE
+`
+
+type LockProviderMappingsParams struct {
+	DepartmentID   uuid.UUID
+	AuthProviderID uuid.UUID
+}
+
+func (q *Queries) LockProviderMappings(ctx context.Context, arg LockProviderMappingsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockProviderMappings, arg.DepartmentID, arg.AuthProviderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setDepartmentArchived = `-- name: SetDepartmentArchived :exec
 UPDATE departments SET archived_at = $1 WHERE id = $2
 `
@@ -501,6 +570,21 @@ type SetDepartmentArchivedParams struct {
 
 func (q *Queries) SetDepartmentArchived(ctx context.Context, arg SetDepartmentArchivedParams) error {
 	_, err := q.db.Exec(ctx, setDepartmentArchived, arg.ArchivedAt, arg.ID)
+	return err
+}
+
+const setMappingPrecedence = `-- name: SetMappingPrecedence :exec
+UPDATE group_mappings SET precedence = $1 WHERE id = $2 AND department_id = $3
+`
+
+type SetMappingPrecedenceParams struct {
+	Precedence   int32
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) SetMappingPrecedence(ctx context.Context, arg SetMappingPrecedenceParams) error {
+	_, err := q.db.Exec(ctx, setMappingPrecedence, arg.Precedence, arg.ID, arg.DepartmentID)
 	return err
 }
 

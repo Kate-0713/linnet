@@ -4,7 +4,7 @@
 	import { Dialog } from 'bits-ui';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { api, ApiError } from '#lib/api.ts';
-	import { can } from '#lib/departments.ts';
+	import { can, mySettingsSections } from '#lib/departments.ts';
 	import type { Ticket, View } from '#lib/tickets.ts';
 	import { due, relative } from '#lib/time.ts';
 	import StatusPill from '#lib/tickets/StatusPill.svelte';
@@ -17,6 +17,7 @@
 
 	let { data }: { data: PageData } = $props();
 	const dept = $derived(data.department);
+	const settings = $derived(mySettingsSections(dept));
 	const base = $derived(`/${dept.slug}/tickets`);
 
 	// Search box: edits stay local until submitted.
@@ -87,7 +88,7 @@
 			saveOpen = false;
 			viewName = '';
 			viewShared = false;
-			await goto(href(v.query, v.id), { invalidateAll: true });
+			await goto(href(v.query, v.id), { refreshAll: true });
 		} catch (e) {
 			saveError = e instanceof ApiError ? (Object.values(e.fields)[0] ?? e.message) : String(e);
 		} finally {
@@ -98,7 +99,7 @@
 	async function deleteView(v: View) {
 		if (!confirm(`Delete the view "${v.name}"?`)) return;
 		await api('DELETE', `/departments/${dept.id}/views/${v.id}`);
-		await goto(base, { invalidateAll: true });
+		await goto(base, { refreshAll: true });
 	}
 </script>
 
@@ -125,6 +126,14 @@
 				<h2>Shared</h2>
 				{#each shared as v (v.id)}
 					<a href={href(v.query, v.id)} aria-current={data.v === v.id ? 'page' : undefined}>{v.name}</a>
+				{/each}
+			</div>
+		{/if}
+		{#if settings.length}
+			<div class="group">
+				<h2>{dept.name} department</h2>
+				{#each settings as l (l.href)}
+					<a href={l.href}>{l.label}</a>
 				{/each}
 			</div>
 		{/if}
@@ -423,37 +432,6 @@
 		display: flex;
 		justify-content: center;
 	}
-	:global(.overlay) {
-		position: fixed;
-		inset: 0;
-		background: rgb(0 0 0 / 0.35);
-		z-index: 40;
-	}
-	:global(.dialog) {
-		position: fixed;
-		left: 50%;
-		top: 20vh;
-		transform: translateX(-50%);
-		width: min(440px, calc(100vw - 32px));
-		background: var(--surface);
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow);
-		padding: 24px;
-		z-index: 50;
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-	}
-	:global(.dialog-title) {
-		font-size: 18px;
-		font-weight: 600;
-		margin: 0;
-	}
-	:global(.dialog-desc) {
-		margin: 0;
-		color: var(--muted);
-	}
 	.dialog-form {
 		display: flex;
 		flex-direction: column;
@@ -469,15 +447,5 @@
 		display: flex;
 		justify-content: flex-end;
 		gap: 8px;
-	}
-	:global(.btn-plain) {
-		height: 40px;
-		padding: 0 16px;
-		border-radius: var(--radius);
-		border: 1px solid var(--border-strong);
-		background: var(--surface);
-		color: var(--text);
-		font-weight: 500;
-		cursor: pointer;
 	}
 </style>

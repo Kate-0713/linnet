@@ -57,6 +57,11 @@
 				</DropdownMenu.RadioGroup>
 			</DropdownMenu.Group>
 			<DropdownMenu.Separator class="menu-separator" />
+			{#if session.current?.global_permissions.includes('system.admin')}
+				<DropdownMenu.Item class="menu-item" onSelect={() => goto('/admin')}>
+					Administration
+				</DropdownMenu.Item>
+			{/if}
 			<DropdownMenu.Item class="menu-item" onSelect={() => goto('/account/security')}>
 				Security
 			</DropdownMenu.Item>

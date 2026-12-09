@@ -98,3 +98,16 @@ WHERE id = @id AND department_id = @department_id;
 
 -- name: DeleteGroupMapping :execrows
 DELETE FROM group_mappings WHERE id = @id AND department_id = @department_id;
+
+-- name: ListMappingProviders :many
+-- The providers a department admin can map groups from: names only.
+SELECT id, name, kind, enabled FROM auth_providers ORDER BY position, name;
+
+-- name: LockProviderMappings :many
+SELECT id FROM group_mappings
+WHERE department_id = @department_id AND auth_provider_id = @auth_provider_id
+ORDER BY id
+FOR UPDATE;
+
+-- name: SetMappingPrecedence :exec
+UPDATE group_mappings SET precedence = @precedence WHERE id = @id AND department_id = @department_id;

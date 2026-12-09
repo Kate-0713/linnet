@@ -135,7 +135,10 @@ const getUser = `-- name: GetUser :one
 SELECT u.id, u.username, u.display_name, u.email, u.active, u.created_at,
        (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
        EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local')::boolean AS is_local,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password
+       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password,
+       COALESCE((SELECT array_agg(p.name ORDER BY p.position, p.name) FROM identities i
+                 JOIN auth_providers p ON p.id = i.auth_provider_id
+                 WHERE i.user_id = u.id), '{}')::text[] AS providers
 FROM users u
 WHERE u.id = $1
 `
@@ -150,6 +153,7 @@ type GetUserRow struct {
 	MfaEnabled  bool
 	IsLocal     bool
 	HasPassword bool
+	Providers   []string
 }
 
 func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (GetUserRow, error) {
@@ -165,6 +169,7 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (GetUserRow, error)
 		&i.MfaEnabled,
 		&i.IsLocal,
 		&i.HasPassword,
+		&i.Providers,
 	)
 	return i, err
 }
@@ -235,15 +240,24 @@ const listUsers = `-- name: ListUsers :many
 SELECT u.id, u.username, u.display_name, u.email, u.active, u.created_at,
        (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
        EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local')::boolean AS is_local,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password
+       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password,
+       COALESCE((SELECT array_agg(p.name ORDER BY p.position, p.name) FROM identities i
+                 JOIN auth_providers p ON p.id = i.auth_provider_id
+                 WHERE i.user_id = u.id), '{}')::text[] AS providers
 FROM users u
-WHERE $1::uuid IS NULL OR u.id > $1::uuid
+WHERE ($1::uuid IS NULL OR u.id > $1::uuid)
+  -- @pattern is a LIKE pattern with the caller's wildcards escaped.
+  AND ($2::text IS NULL
+       OR u.username ILIKE $2::text
+       OR u.display_name ILIKE $2::text
+       OR u.email ILIKE $2::text)
 ORDER BY u.id
-LIMIT $2
+LIMIT $3
 `
 
 type ListUsersParams struct {
 	After   uuid.NullUUID
+	Pattern *string
 	MaxRows int32
 }
 
@@ -257,11 +271,12 @@ type ListUsersRow struct {
 	MfaEnabled  bool
 	IsLocal     bool
 	HasPassword bool
+	Providers   []string
 }
 
 // Cursor pagination by ID (UUIDv7, so creation order).
 func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUsersRow, error) {
-	rows, err := q.db.Query(ctx, listUsers, arg.After, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listUsers, arg.After, arg.Pattern, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +294,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUse
 			&i.MfaEnabled,
 			&i.IsLocal,
 			&i.HasPassword,
+			&i.Providers,
 		); err != nil {
 			return nil, err
 		}

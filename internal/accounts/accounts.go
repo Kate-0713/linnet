@@ -114,8 +114,11 @@ type User struct {
 	Email       string
 	Status      Status
 	Local       bool // signs in with a Linnet password (vs directory/SSO)
-	MFAEnabled  bool
-	CreatedAt   time.Time
+	// Providers names the directories and identity providers the user is
+	// linked to, in sign-in page order.
+	Providers  []string
+	MFAEnabled bool
+	CreatedAt  time.Time
 }
 
 func status(active, local, hasPassword bool) Status {
@@ -478,20 +481,30 @@ func (s *Service) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 	}
 	return User{
 		ID: r.ID, Username: r.Username, DisplayName: r.DisplayName, Email: deref(r.Email),
-		Status: status(r.Active, r.IsLocal, r.HasPassword), Local: r.IsLocal, MFAEnabled: r.MfaEnabled, CreatedAt: r.CreatedAt,
+		Status: status(r.Active, r.IsLocal, r.HasPassword), Local: r.IsLocal, Providers: r.Providers, MFAEnabled: r.MfaEnabled, CreatedAt: r.CreatedAt,
 	}, nil
 }
+
+// likeEscaper escapes LIKE wildcards so a search matches them literally
+// (PostgreSQL's default escape character is the backslash).
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // MaxPageSize caps ListUsers.
 const MaxPageSize = 200
 
 // ListUsers returns up to limit users after the cursor (nil for the first
-// page), and the cursor for the next page (nil at the end).
-func (s *Service) ListUsers(ctx context.Context, after *uuid.UUID, limit int) ([]User, *uuid.UUID, error) {
+// page), and the cursor for the next page (nil at the end). A non-empty
+// search keeps users whose username, display name or email contains it,
+// ignoring case.
+func (s *Service) ListUsers(ctx context.Context, after *uuid.UUID, search string, limit int) ([]User, *uuid.UUID, error) {
 	limit = min(max(limit, 1), MaxPageSize)
 	arg := accountsdb.ListUsersParams{MaxRows: int32(limit + 1)} //nolint:gosec // bounded above
 	if after != nil {
 		arg.After = uuid.NullUUID{UUID: *after, Valid: true}
+	}
+	if search = strings.TrimSpace(search); search != "" {
+		p := "%" + likeEscaper.Replace(search) + "%"
+		arg.Pattern = &p
 	}
 	rows, err := s.q.ListUsers(ctx, arg)
 	if err != nil {
@@ -507,7 +520,7 @@ func (s *Service) ListUsers(ctx context.Context, after *uuid.UUID, limit int) ([
 	for i, r := range rows {
 		out[i] = User{
 			ID: r.ID, Username: r.Username, DisplayName: r.DisplayName, Email: deref(r.Email),
-			Status: status(r.Active, r.IsLocal, r.HasPassword), Local: r.IsLocal, MFAEnabled: r.MfaEnabled, CreatedAt: r.CreatedAt,
+			Status: status(r.Active, r.IsLocal, r.HasPassword), Local: r.IsLocal, Providers: r.Providers, MFAEnabled: r.MfaEnabled, CreatedAt: r.CreatedAt,
 		}
 	}
 	return out, next, nil

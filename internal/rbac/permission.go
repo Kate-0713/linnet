@@ -80,6 +80,14 @@ var implies = map[Permission][]Permission{
 	SystemAdmin:        DepartmentPermissions(),
 }
 
+// Implies returns the permissions p grants directly (not the closure),
+// sorted. The UI shows them so admins see why a box is already ticked.
+func (p Permission) Implies() []Permission {
+	out := slices.Clone(implies[p])
+	slices.Sort(out)
+	return out
+}
+
 // All returns every known permission, sorted.
 func All() []Permission {
 	out := make([]Permission, 0, len(scopes))

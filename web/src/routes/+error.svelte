@@ -6,7 +6,11 @@
 </script>
 
 <AuthLayout
-	title={page.status === 404 ? 'Page not found' : 'Something went wrong'}
+	title={page.status === 404
+		? 'Page not found'
+		: page.status === 403
+			? 'Not allowed'
+			: 'Something went wrong'}
 	subtitle={page.status === 404 ? "There's nothing at this address." : (page.error?.message ?? '')}
 >
 	<a href="/">Go to Linnet</a>

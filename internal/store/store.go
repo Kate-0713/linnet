@@ -96,6 +96,9 @@ func Open(ctx context.Context, dataDir string, opts Options) (_ *DB, err error) 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
+	if err := checkLocalDisk(dir, opts.Logger); err != nil {
+		return nil, err
+	}
 
 	lock, err := acquireLock(filepath.Join(dir, LockFile))
 	if err != nil {

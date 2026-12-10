@@ -120,3 +120,26 @@ func TestFromEnv(t *testing.T) {
 		})
 	}
 }
+
+// backup and restore must run with only the data directory set: no base
+// URL or secret key in their environment.
+func TestDataDirFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{nil, "data"},
+		{map[string]string{"LINNET_DATA_DIR": "  "}, "data"},
+		{map[string]string{"LINNET_DATA_DIR": " /var/lib/linnet "}, "/var/lib/linnet"},
+	} {
+		if got := DataDirFromEnv(env(tc.env)); got != tc.want {
+			t.Errorf("DataDirFromEnv(%v) = %q, want %q", tc.env, got, tc.want)
+		}
+	}
+	if got := ListenAddrFromEnv(env(nil)); got != ":8080" {
+		t.Errorf("ListenAddrFromEnv default = %q", got)
+	}
+	if got := ListenAddrFromEnv(env(map[string]string{"LINNET_LISTEN_ADDR": "127.0.0.1:9000"})); got != "127.0.0.1:9000" {
+		t.Errorf("ListenAddrFromEnv = %q", got)
+	}
+}

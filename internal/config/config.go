@@ -37,6 +37,23 @@ func (c Config) SecureCookies() bool {
 	return c.BaseURL.Scheme == "https"
 }
 
+// DataDirFromEnv returns LINNET_DATA_DIR, default "data". Commands that
+// only touch the data directory (backup, restore) need nothing else.
+func DataDirFromEnv(lookup func(string) (string, bool)) string {
+	if v, _ := lookup("LINNET_DATA_DIR"); strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return "data"
+}
+
+// ListenAddrFromEnv returns LINNET_LISTEN_ADDR, default ":8080".
+func ListenAddrFromEnv(lookup func(string) (string, bool)) string {
+	if v, _ := lookup("LINNET_LISTEN_ADDR"); strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return ":8080"
+}
+
 // FromEnv builds a Config from a lookup function (os.LookupEnv in production,
 // a map in tests).
 func FromEnv(lookup func(string) (string, bool)) (Config, error) {
@@ -46,14 +63,7 @@ func FromEnv(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	var errs []error
-	cfg := Config{ListenAddr: get("LINNET_LISTEN_ADDR")}
-	if cfg.ListenAddr == "" {
-		cfg.ListenAddr = ":8080"
-	}
-	cfg.DataDir = get("LINNET_DATA_DIR")
-	if cfg.DataDir == "" {
-		cfg.DataDir = "data"
-	}
+	cfg := Config{ListenAddr: ListenAddrFromEnv(lookup), DataDir: DataDirFromEnv(lookup)}
 
 	base, err := parseBaseURL(get("LINNET_BASE_URL"))
 	if err != nil {

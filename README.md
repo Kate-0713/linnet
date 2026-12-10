@@ -28,7 +28,7 @@ make run
 | `LINNET_BASE_URL`     | yes      |         | Public URL; `https` turns on Secure cookies                  |
 | `LINNET_SECRET_KEY`   | yes      |         | ≥ 32 bytes; encrypts secrets at rest, so back it up          |
 | `LINNET_LISTEN_ADDR`  | no       | `:8080` |                                                              |
-| `LINNET_DATA_DIR`     | no       | `data`  | All state: `linnet.db` and `attachments/`. Must be a local disk, not a network share |
+| `LINNET_DATA_DIR`     | no       | `data`  | All state: `linnet.db` and `attachments/`. Must be a local disk: Linnet refuses to start on a network share |
 
 Linnet holds a lock on the data directory while it runs, so a second process
 pointed at the same directory refuses to start.
@@ -41,9 +41,14 @@ creates the first admin and department (or use `POST /api/v1/setup`).
 `make build-go` builds the API alone, which then serves a short notice
 instead of the UI.
 
-Commands: `linnet serve` (default), `linnet migrate`, `linnet version`.
+Commands: `linnet serve` (default), `linnet migrate`, `linnet backup`,
+`linnet restore`, `linnet healthcheck`, `linnet version`.
 
 Probes: `/healthz` (liveness) and `/readyz` (database reachable).
+
+With Docker: `docker compose up -d` builds the image and runs it with the
+data in a named volume. [OPERATIONS.md](OPERATIONS.md) covers storage,
+backups, restores and upgrades.
 
 ## Development
 

@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Kate O'Grady
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# One service, one volume. Copy .env.example to .env, set LINNET_BASE_URL
+# and LINNET_SECRET_KEY, then: docker compose up -d
+# Backups and restores: see OPERATIONS.md.
+
+services:
+  linnet:
+    # Builds from this checkout. Once release images are published, use
+    # image: ghcr.io/kate-0713/linnet:<version> instead.
+    build: .
+    image: linnet:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Fixed for the container; whatever .env says doesn't apply here.
+      LINNET_DATA_DIR: /data
+      LINNET_LISTEN_ADDR: ":8080"
+    ports:
+      # Put a TLS-terminating reverse proxy in front for anything but a trial.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - linnet-data:/data
+    # Long enough for in-flight requests and the 20 s shutdown.
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      # SQLite's temporary files for large sorts and VACUUM.
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  linnet-data:

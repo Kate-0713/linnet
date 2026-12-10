@@ -3,9 +3,14 @@
 
 // Command linnet runs the Linnet helpdesk server.
 //
-//	linnet [serve]   run migrations, then serve HTTP (default)
-//	linnet migrate   run migrations and exit
-//	linnet version   print the version and exit
+//	linnet [serve]                    run migrations, then serve HTTP (default)
+//	linnet migrate                    run migrations and exit
+//	linnet backup [FILE | -]          write a backup archive (safe while serving)
+//	linnet restore [--force] FILE | - restore a backup archive (Linnet must be stopped)
+//	linnet healthcheck                exit 0 if the local server is ready
+//	linnet version                    print the version and exit
+//
+// backup and restore need only LINNET_DATA_DIR. See OPERATIONS.md.
 package main
 
 import (
@@ -55,22 +60,28 @@ func run(args []string, log *slog.Logger) error {
 	if len(args) > 0 {
 		cmd = args[0]
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	switch cmd {
 	case "version":
 		fmt.Println(version)
 		return nil
+	case "backup":
+		return runBackup(ctx, args[1:], os.LookupEnv, os.Stdout, log)
+	case "restore":
+		return runRestore(ctx, args[1:], os.LookupEnv, os.Stdin, log)
+	case "healthcheck":
+		return runHealthcheck(ctx, os.LookupEnv)
 	case "serve", "migrate":
 	default:
-		return fmt.Errorf("unknown command %q (want serve, migrate or version)", cmd)
+		return fmt.Errorf("unknown command %q (want serve, migrate, backup, restore, healthcheck or version)", cmd)
 	}
 
 	cfg, err := config.FromEnv(os.LookupEnv)
 	if err != nil {
 		return err
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Takes the data directory's instance lock and applies migrations.
 	db, err := store.Open(ctx, cfg.DataDir, store.Options{Logger: log})

@@ -19,7 +19,7 @@ SPDX-FileCopyrightText = "2026 Kate O'Grady"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
 [[annotations]]
-path = ["go.mod", "go.sum", "README.md"]
+path = ["go.mod", "go.sum", "README.md", "OPERATIONS.md"]
 SPDX-FileCopyrightText = "2026 Kate O'Grady"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 

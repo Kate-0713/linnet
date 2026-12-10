@@ -21,7 +21,7 @@ WHERE id = @id AND department_id = @department_id;
 DELETE FROM ticket_templates WHERE id = @id AND department_id = @department_id;
 
 -- name: TemplateHasSchedules :one
-SELECT EXISTS (SELECT 1 FROM recurring_schedules WHERE template_id = @template_id);
+SELECT CAST(EXISTS (SELECT 1 FROM recurring_schedules WHERE template_id = @template_id) AS BOOLEAN);
 
 -- name: GetCategory :one
 SELECT id, archived_at FROM categories WHERE id = @id AND department_id = @department_id;
@@ -56,32 +56,33 @@ WHERE id = @id AND department_id = @department_id;
 DELETE FROM recurring_schedules WHERE id = @id AND department_id = @department_id;
 
 -- name: LockDueSchedule :one
--- One due schedule, locked. SKIP LOCKED lets several instances share the
--- work without running a schedule twice. Archived departments' schedules
--- wait (and catch up once if the department is restored).
+-- One due schedule. Linnet runs as one process (ADR 14) and the run is a
+-- write transaction, so no row lock is needed. Archived departments'
+-- schedules wait (and catch up once if the department is restored).
+-- @exclude must not be empty: sqlc renders an empty slice as NULL, and
+-- NOT IN (NULL) matches nothing.
 SELECT s.id, s.department_id, s.rrule, s.timezone, s.starts_at, s.next_run_at, s.skip_if_open,
        t.id AS template_id, t.title, t.description_md, t.impact, t.urgency, t.priority,
        t.category_id, t.assignee_id, t.requester_id, t.due_after_hours
 FROM recurring_schedules s
 JOIN ticket_templates t ON t.id = s.template_id
 JOIN departments d ON d.id = s.department_id
-WHERE s.active AND s.next_run_at <= @now::timestamptz AND d.archived_at IS NULL
-  AND NOT (s.id = ANY(@exclude::uuid[]))
+WHERE s.active AND s.next_run_at <= CAST(@now AS time_text) AND d.archived_at IS NULL
+  AND s.id NOT IN (sqlc.slice(exclude))
 ORDER BY s.next_run_at
-LIMIT 1
-FOR UPDATE OF s SKIP LOCKED;
+LIMIT 1;
 
 -- name: ScheduleHasOpenTicket :one
-SELECT EXISTS (
+SELECT CAST(EXISTS (
     SELECT 1 FROM tickets
     WHERE schedule_id = @schedule_id AND status NOT IN ('resolved', 'closed')
-);
+) AS BOOLEAN);
 
 -- name: AdvanceSchedule :exec
 UPDATE recurring_schedules
 SET next_run_at = @next_run_at, active = @active, last_run_at = @last_run_at,
-    last_result = @last_result, last_ticket_id = COALESCE(@last_ticket_id, last_ticket_id)
+    last_result = @last_result, last_ticket_id = COALESCE(CAST(sqlc.narg(last_ticket_id) AS uuid_text), last_ticket_id)
 WHERE id = @id;
 
 -- name: DeactivateSchedule :exec
-UPDATE recurring_schedules SET active = false, next_run_at = NULL WHERE id = @id;
+UPDATE recurring_schedules SET active = 0, next_run_at = NULL WHERE id = @id;

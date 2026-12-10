@@ -11,7 +11,7 @@ import (
 )
 
 const getSettings = `-- name: GetSettings :one
-SELECT timezone, updated_at FROM instance_settings WHERE id
+SELECT timezone, updated_at FROM instance_settings WHERE id = 1
 `
 
 type GetSettingsRow struct {
@@ -20,17 +20,17 @@ type GetSettingsRow struct {
 }
 
 func (q *Queries) GetSettings(ctx context.Context) (GetSettingsRow, error) {
-	row := q.db.QueryRow(ctx, getSettings)
+	row := q.db.QueryRowContext(ctx, getSettings)
 	var i GetSettingsRow
 	err := row.Scan(&i.Timezone, &i.UpdatedAt)
 	return i, err
 }
 
 const setTimezone = `-- name: SetTimezone :exec
-UPDATE instance_settings SET timezone = $1 WHERE id
+UPDATE instance_settings SET timezone = ?1 WHERE id = 1
 `
 
 func (q *Queries) SetTimezone(ctx context.Context, timezone string) error {
-	_, err := q.db.Exec(ctx, setTimezone, timezone)
+	_, err := q.db.ExecContext(ctx, setTimezone, timezone)
 	return err
 }

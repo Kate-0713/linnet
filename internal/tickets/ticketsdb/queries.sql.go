@@ -7,19 +7,21 @@ package ticketsdb
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kate-0713/linnet/internal/store"
 )
 
 const closeResolved = `-- name: CloseResolved :many
-UPDATE tickets t
-SET status = 'closed', closed_at = $1::timestamptz
-FROM departments d
-WHERE d.id = t.department_id
-  AND t.status = 'resolved'
-  AND t.resolved_at + d.auto_close_days * interval '1 day' <= $1::timestamptz
-RETURNING t.id, t.department_id
+UPDATE tickets
+SET status = 'closed', closed_at = CAST(?1 AS time_text)
+WHERE status = 'resolved'
+  AND julianday(resolved_at)
+      + (SELECT d.auto_close_days FROM departments d WHERE d.id = tickets.department_id)
+      <= julianday(CAST(?1 AS time_text))
+RETURNING id, department_id
 `
 
 type CloseResolvedRow struct {
@@ -30,7 +32,7 @@ type CloseResolvedRow struct {
 // The auto-close job. Runs across departments by design: it acts for the
 // system, not for a caller. Each department sets its own period.
 func (q *Queries) CloseResolved(ctx context.Context, now time.Time) ([]CloseResolvedRow, error) {
-	rows, err := q.db.Query(ctx, closeResolved, now)
+	rows, err := q.db.QueryContext(ctx, closeResolved, now)
 	if err != nil {
 		return nil, err
 	}
@@ -43,6 +45,9 @@ func (q *Queries) CloseResolved(ctx context.Context, now time.Time) ([]CloseReso
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -50,7 +55,7 @@ func (q *Queries) CloseResolved(ctx context.Context, now time.Time) ([]CloseReso
 }
 
 const deleteView = `-- name: DeleteView :exec
-DELETE FROM saved_views WHERE id = $1 AND department_id = $2
+DELETE FROM saved_views WHERE id = ?1 AND department_id = ?2
 `
 
 type DeleteViewParams struct {
@@ -59,16 +64,26 @@ type DeleteViewParams struct {
 }
 
 func (q *Queries) DeleteView(ctx context.Context, arg DeleteViewParams) error {
-	_, err := q.db.Exec(ctx, deleteView, arg.ID, arg.DepartmentID)
+	_, err := q.db.ExecContext(ctx, deleteView, arg.ID, arg.DepartmentID)
 	return err
 }
 
 const existingAttachmentIDs = `-- name: ExistingAttachmentIDs :many
-SELECT id FROM attachments WHERE id = ANY($1::uuid[])
+SELECT id FROM attachments WHERE id IN (/*SLICE:ids*/?)
 `
 
 func (q *Queries) ExistingAttachmentIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, existingAttachmentIDs, ids)
+	query := existingAttachmentIDs
+	var queryParams []interface{}
+	if len(ids) > 0 {
+		for _, v := range ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +96,9 @@ func (q *Queries) ExistingAttachmentIDs(ctx context.Context, ids []uuid.UUID) ([
 		}
 		items = append(items, id)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -91,8 +109,8 @@ const getAttachment = `-- name: GetAttachment :one
 SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.sha256, a.created_at
 FROM attachments a
 JOIN messages m ON m.id = a.message_id
-WHERE a.department_id = $1 AND a.ticket_id = $2 AND a.id = $3
-  AND ($4::boolean OR m.visibility = 'public')
+WHERE a.department_id = ?1 AND a.ticket_id = ?2 AND a.id = ?3
+  AND (CAST(?4 AS BOOLEAN) OR m.visibility = 'public')
 `
 
 type GetAttachmentParams struct {
@@ -113,7 +131,7 @@ type GetAttachmentRow struct {
 }
 
 func (q *Queries) GetAttachment(ctx context.Context, arg GetAttachmentParams) (GetAttachmentRow, error) {
-	row := q.db.QueryRow(ctx, getAttachment,
+	row := q.db.QueryRowContext(ctx, getAttachment,
 		arg.DepartmentID,
 		arg.TicketID,
 		arg.ID,
@@ -133,7 +151,7 @@ func (q *Queries) GetAttachment(ctx context.Context, arg GetAttachmentParams) (G
 }
 
 const getCategory = `-- name: GetCategory :one
-SELECT id, name, archived_at FROM categories WHERE id = $1 AND department_id = $2
+SELECT id, name, archived_at FROM categories WHERE id = ?1 AND department_id = ?2
 `
 
 type GetCategoryParams struct {
@@ -148,14 +166,14 @@ type GetCategoryRow struct {
 }
 
 func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error) {
-	row := q.db.QueryRow(ctx, getCategory, arg.ID, arg.DepartmentID)
+	row := q.db.QueryRowContext(ctx, getCategory, arg.ID, arg.DepartmentID)
 	var i GetCategoryRow
 	err := row.Scan(&i.ID, &i.Name, &i.ArchivedAt)
 	return i, err
 }
 
 const getPerson = `-- name: GetPerson :one
-SELECT id, username, display_name FROM users WHERE id = $1
+SELECT id, username, display_name FROM users WHERE id = ?1
 `
 
 type GetPersonRow struct {
@@ -165,7 +183,7 @@ type GetPersonRow struct {
 }
 
 func (q *Queries) GetPerson(ctx context.Context, id uuid.UUID) (GetPersonRow, error) {
-	row := q.db.QueryRow(ctx, getPerson, id)
+	row := q.db.QueryRowContext(ctx, getPerson, id)
 	var i GetPersonRow
 	err := row.Scan(&i.ID, &i.Username, &i.DisplayName)
 	return i, err
@@ -173,8 +191,8 @@ func (q *Queries) GetPerson(ctx context.Context, id uuid.UUID) (GetPersonRow, er
 
 const getTicket = `-- name: GetTicket :one
 SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name, category_id, category_name, template_id, schedule_id, catch_up FROM ticket_details
-WHERE department_id = $1 AND number = $2
-  AND ($3::uuid IS NULL OR requester_id = $3::uuid)
+WHERE department_id = ?1 AND number = ?2
+  AND (CAST(?3 AS uuid_text) IS NULL OR requester_id = CAST(?3 AS uuid_text))
 `
 
 type GetTicketParams struct {
@@ -186,7 +204,7 @@ type GetTicketParams struct {
 // only_requester restricts the lookup to the caller's own tickets for
 // callers without ticket.read.
 func (q *Queries) GetTicket(ctx context.Context, arg GetTicketParams) (TicketDetail, error) {
-	row := q.db.QueryRow(ctx, getTicket, arg.DepartmentID, arg.Number, arg.OnlyRequester)
+	row := q.db.QueryRowContext(ctx, getTicket, arg.DepartmentID, arg.Number, arg.OnlyRequester)
 	var i TicketDetail
 	err := row.Scan(
 		&i.ID,
@@ -222,7 +240,7 @@ func (q *Queries) GetTicket(ctx context.Context, arg GetTicketParams) (TicketDet
 
 const getView = `-- name: GetView :one
 SELECT id, owner_id, name, query FROM saved_views
-WHERE id = $1 AND department_id = $2 AND (owner_id IS NULL OR owner_id = $3)
+WHERE id = ?1 AND department_id = ?2 AND (owner_id IS NULL OR owner_id = ?3)
 `
 
 type GetViewParams struct {
@@ -239,7 +257,7 @@ type GetViewRow struct {
 }
 
 func (q *Queries) GetView(ctx context.Context, arg GetViewParams) (GetViewRow, error) {
-	row := q.db.QueryRow(ctx, getView, arg.ID, arg.DepartmentID, arg.UserID)
+	row := q.db.QueryRowContext(ctx, getView, arg.ID, arg.DepartmentID, arg.UserID)
 	var i GetViewRow
 	err := row.Scan(
 		&i.ID,
@@ -252,7 +270,7 @@ func (q *Queries) GetView(ctx context.Context, arg GetViewParams) (GetViewRow, e
 
 const insertAttachment = `-- name: InsertAttachment :exec
 INSERT INTO attachments (id, department_id, ticket_id, message_id, uploader_id, filename, content_type, size_bytes, sha256)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
 `
 
 type InsertAttachmentParams struct {
@@ -268,7 +286,7 @@ type InsertAttachmentParams struct {
 }
 
 func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentParams) error {
-	_, err := q.db.Exec(ctx, insertAttachment,
+	_, err := q.db.ExecContext(ctx, insertAttachment,
 		arg.ID,
 		arg.DepartmentID,
 		arg.TicketID,
@@ -284,7 +302,7 @@ func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentPara
 
 const insertEvent = `-- name: InsertEvent :exec
 INSERT INTO ticket_events (id, ticket_id, department_id, actor_id, type, visibility, before, after)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 `
 
 type InsertEventParams struct {
@@ -294,12 +312,12 @@ type InsertEventParams struct {
 	ActorID      uuid.NullUUID
 	Type         string
 	Visibility   string
-	Before       []byte
-	After        []byte
+	Before       store.JSON
+	After        store.JSON
 }
 
 func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) error {
-	_, err := q.db.Exec(ctx, insertEvent,
+	_, err := q.db.ExecContext(ctx, insertEvent,
 		arg.ID,
 		arg.TicketID,
 		arg.DepartmentID,
@@ -314,7 +332,7 @@ func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) error 
 
 const insertMessage = `-- name: InsertMessage :exec
 INSERT INTO messages (id, ticket_id, department_id, author_id, body_md, visibility)
-VALUES ($1, $2, $3, $4, $5, $6)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 `
 
 type InsertMessageParams struct {
@@ -327,7 +345,7 @@ type InsertMessageParams struct {
 }
 
 func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) error {
-	_, err := q.db.Exec(ctx, insertMessage,
+	_, err := q.db.ExecContext(ctx, insertMessage,
 		arg.ID,
 		arg.TicketID,
 		arg.DepartmentID,
@@ -342,9 +360,9 @@ const insertTicket = `-- name: InsertTicket :exec
 INSERT INTO tickets (id, department_id, number, title, description_md, requester_id, assignee_id,
                      status, impact, urgency, priority, priority_overridden, due_at, category_id,
                      template_id, schedule_id, catch_up)
-VALUES ($1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+        ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+        ?15, ?16, ?17)
 `
 
 type InsertTicketParams struct {
@@ -356,9 +374,9 @@ type InsertTicketParams struct {
 	RequesterID        uuid.UUID
 	AssigneeID         uuid.NullUUID
 	Status             string
-	Impact             int16
-	Urgency            int16
-	Priority           int16
+	Impact             int64
+	Urgency            int64
+	Priority           int64
 	PriorityOverridden bool
 	DueAt              *time.Time
 	CategoryID         uuid.NullUUID
@@ -368,7 +386,7 @@ type InsertTicketParams struct {
 }
 
 func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) error {
-	_, err := q.db.Exec(ctx, insertTicket,
+	_, err := q.db.ExecContext(ctx, insertTicket,
 		arg.ID,
 		arg.DepartmentID,
 		arg.Number,
@@ -392,7 +410,7 @@ func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) erro
 
 const insertView = `-- name: InsertView :exec
 INSERT INTO saved_views (id, department_id, owner_id, name, query)
-VALUES ($1, $2, $3, $4, $5)
+VALUES (?1, ?2, ?3, ?4, ?5)
 `
 
 type InsertViewParams struct {
@@ -404,7 +422,7 @@ type InsertViewParams struct {
 }
 
 func (q *Queries) InsertView(ctx context.Context, arg InsertViewParams) error {
-	_, err := q.db.Exec(ctx, insertView,
+	_, err := q.db.ExecContext(ctx, insertView,
 		arg.ID,
 		arg.DepartmentID,
 		arg.OwnerID,
@@ -418,8 +436,8 @@ const listAttachments = `-- name: ListAttachments :many
 SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.created_at
 FROM attachments a
 JOIN messages m ON m.id = a.message_id
-WHERE a.department_id = $1 AND a.ticket_id = $2
-  AND ($3::boolean OR m.visibility = 'public')
+WHERE a.department_id = ?1 AND a.ticket_id = ?2
+  AND (CAST(?3 AS BOOLEAN) OR m.visibility = 'public')
 ORDER BY a.id
 `
 
@@ -441,7 +459,7 @@ type ListAttachmentsRow struct {
 // Attachments take their message's visibility; the filter mirrors
 // ListMessages so a file on an internal note can't be listed by requesters.
 func (q *Queries) ListAttachments(ctx context.Context, arg ListAttachmentsParams) ([]ListAttachmentsRow, error) {
-	rows, err := q.db.Query(ctx, listAttachments, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
+	rows, err := q.db.QueryContext(ctx, listAttachments, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
 	if err != nil {
 		return nil, err
 	}
@@ -461,6 +479,9 @@ func (q *Queries) ListAttachments(ctx context.Context, arg ListAttachmentsParams
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -472,8 +493,8 @@ SELECT e.id, e.actor_id, e.type, e.visibility, e.before, e.after, e.created_at,
        u.username AS actor_username, u.display_name AS actor_display_name
 FROM ticket_events e
 LEFT JOIN users u ON u.id = e.actor_id
-WHERE e.department_id = $1 AND e.ticket_id = $2
-  AND ($3::boolean OR e.visibility = 'public')
+WHERE e.department_id = ?1 AND e.ticket_id = ?2
+  AND (CAST(?3 AS BOOLEAN) OR e.visibility = 'public')
 ORDER BY e.id
 `
 
@@ -488,15 +509,15 @@ type ListEventsRow struct {
 	ActorID          uuid.NullUUID
 	Type             string
 	Visibility       string
-	Before           []byte
-	After            []byte
+	Before           store.JSON
+	After            store.JSON
 	CreatedAt        time.Time
 	ActorUsername    *string
 	ActorDisplayName *string
 }
 
 func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListEventsRow, error) {
-	rows, err := q.db.Query(ctx, listEvents, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
+	rows, err := q.db.QueryContext(ctx, listEvents, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
 	if err != nil {
 		return nil, err
 	}
@@ -519,6 +540,9 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListE
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -530,8 +554,8 @@ SELECT m.id, m.author_id, m.body_md, m.visibility, m.created_at,
        u.username AS author_username, u.display_name AS author_display_name
 FROM messages m
 JOIN users u ON u.id = m.author_id
-WHERE m.department_id = $1 AND m.ticket_id = $2
-  AND ($3::boolean OR m.visibility = 'public')
+WHERE m.department_id = ?1 AND m.ticket_id = ?2
+  AND (CAST(?3 AS BOOLEAN) OR m.visibility = 'public')
 ORDER BY m.id
 `
 
@@ -554,7 +578,7 @@ type ListMessagesRow struct {
 // Internal notes are excluded unless include_internal: the one place the
 // filter lives, so no handler can forget it.
 func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]ListMessagesRow, error) {
-	rows, err := q.db.Query(ctx, listMessages, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
+	rows, err := q.db.QueryContext(ctx, listMessages, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
 	if err != nil {
 		return nil, err
 	}
@@ -575,6 +599,9 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -583,8 +610,8 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 
 const listViews = `-- name: ListViews :many
 SELECT id, owner_id, name, query, created_at, updated_at FROM saved_views
-WHERE department_id = $1 AND (owner_id IS NULL OR owner_id = $2)
-ORDER BY owner_id NULLS FIRST, lower(name)
+WHERE department_id = ?1 AND (owner_id IS NULL OR owner_id = ?2)
+ORDER BY owner_id IS NOT NULL, lower(name)
 `
 
 type ListViewsParams struct {
@@ -603,7 +630,7 @@ type ListViewsRow struct {
 
 // Shared views first, then the caller's own.
 func (q *Queries) ListViews(ctx context.Context, arg ListViewsParams) ([]ListViewsRow, error) {
-	rows, err := q.db.Query(ctx, listViews, arg.DepartmentID, arg.UserID)
+	rows, err := q.db.QueryContext(ctx, listViews, arg.DepartmentID, arg.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -623,6 +650,9 @@ func (q *Queries) ListViews(ctx context.Context, arg ListViewsParams) ([]ListVie
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -634,9 +664,8 @@ SELECT id, department_id, number, title, description_md, requester_id, assignee_
        impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
        created_at, updated_at, category_id
 FROM tickets
-WHERE department_id = $1 AND number = $2
-  AND ($3::uuid IS NULL OR requester_id = $3::uuid)
-FOR UPDATE
+WHERE department_id = ?1 AND number = ?2
+  AND (CAST(?3 AS uuid_text) IS NULL OR requester_id = CAST(?3 AS uuid_text))
 `
 
 type LockTicketParams struct {
@@ -654,9 +683,9 @@ type LockTicketRow struct {
 	RequesterID        uuid.UUID
 	AssigneeID         uuid.NullUUID
 	Status             string
-	Impact             int16
-	Urgency            int16
-	Priority           int16
+	Impact             int64
+	Urgency            int64
+	Priority           int64
 	PriorityOverridden bool
 	DueAt              *time.Time
 	ResolvedAt         *time.Time
@@ -666,9 +695,8 @@ type LockTicketRow struct {
 	CategoryID         uuid.NullUUID
 }
 
-// Explicit columns: search_vector is for the database, not the service.
 func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (LockTicketRow, error) {
-	row := q.db.QueryRow(ctx, lockTicket, arg.DepartmentID, arg.Number, arg.OnlyRequester)
+	row := q.db.QueryRowContext(ctx, lockTicket, arg.DepartmentID, arg.Number, arg.OnlyRequester)
 	var i LockTicketRow
 	err := row.Scan(
 		&i.ID,
@@ -695,7 +723,7 @@ func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (LockTic
 
 const nextTicketNumber = `-- name: NextTicketNumber :one
 
-INSERT INTO ticket_counters (department_id, last_number) VALUES ($1, 1)
+INSERT INTO ticket_counters (department_id, last_number) VALUES (?1, 1)
 ON CONFLICT (department_id) DO UPDATE SET last_number = ticket_counters.last_number + 1
 RETURNING last_number
 `
@@ -703,7 +731,7 @@ RETURNING last_number
 // Every query takes department_id: tickets are only ever read or written
 // within the caller's resolved department scope (ADR 3).
 func (q *Queries) NextTicketNumber(ctx context.Context, departmentID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, nextTicketNumber, departmentID)
+	row := q.db.QueryRowContext(ctx, nextTicketNumber, departmentID)
 	var last_number int64
 	err := row.Scan(&last_number)
 	return last_number, err
@@ -711,10 +739,10 @@ func (q *Queries) NextTicketNumber(ctx context.Context, departmentID uuid.UUID) 
 
 const updateTicket = `-- name: UpdateTicket :exec
 UPDATE tickets
-SET title = $1, description_md = $2, assignee_id = $3, status = $4,
-    impact = $5, urgency = $6, priority = $7, priority_overridden = $8,
-    due_at = $9, resolved_at = $10, closed_at = $11, category_id = $12
-WHERE id = $13 AND department_id = $14
+SET title = ?1, description_md = ?2, assignee_id = ?3, status = ?4,
+    impact = ?5, urgency = ?6, priority = ?7, priority_overridden = ?8,
+    due_at = ?9, resolved_at = ?10, closed_at = ?11, category_id = ?12
+WHERE id = ?13 AND department_id = ?14
 `
 
 type UpdateTicketParams struct {
@@ -722,9 +750,9 @@ type UpdateTicketParams struct {
 	DescriptionMd      string
 	AssigneeID         uuid.NullUUID
 	Status             string
-	Impact             int16
-	Urgency            int16
-	Priority           int16
+	Impact             int64
+	Urgency            int64
+	Priority           int64
 	PriorityOverridden bool
 	DueAt              *time.Time
 	ResolvedAt         *time.Time
@@ -735,7 +763,7 @@ type UpdateTicketParams struct {
 }
 
 func (q *Queries) UpdateTicket(ctx context.Context, arg UpdateTicketParams) error {
-	_, err := q.db.Exec(ctx, updateTicket,
+	_, err := q.db.ExecContext(ctx, updateTicket,
 		arg.Title,
 		arg.DescriptionMd,
 		arg.AssigneeID,
@@ -755,7 +783,7 @@ func (q *Queries) UpdateTicket(ctx context.Context, arg UpdateTicketParams) erro
 }
 
 const updateView = `-- name: UpdateView :exec
-UPDATE saved_views SET name = $1, query = $2 WHERE id = $3 AND department_id = $4
+UPDATE saved_views SET name = ?1, query = ?2 WHERE id = ?3 AND department_id = ?4
 `
 
 type UpdateViewParams struct {
@@ -766,7 +794,7 @@ type UpdateViewParams struct {
 }
 
 func (q *Queries) UpdateView(ctx context.Context, arg UpdateViewParams) error {
-	_, err := q.db.Exec(ctx, updateView,
+	_, err := q.db.ExecContext(ctx, updateView,
 		arg.Name,
 		arg.Query,
 		arg.ID,

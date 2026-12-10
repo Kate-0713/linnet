@@ -6,11 +6,10 @@ package settings
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/settings/settingsdb"
@@ -20,7 +19,7 @@ import (
 // DB is what the service needs: queries plus transactions.
 type DB interface {
 	settingsdb.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
+	InTx(ctx context.Context, fn func(*sql.Tx) error) error
 }
 
 // Service reads and changes settings.
@@ -78,7 +77,7 @@ func (s *Service) SetTimezone(ctx context.Context, actor audit.Actor, name strin
 	if !ValidTimezone(name) {
 		return Settings{}, validate.FieldErrors{"timezone": "must be an IANA timezone such as Europe/London"}
 	}
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetSettings(ctx)
 		if err != nil {

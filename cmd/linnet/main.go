@@ -29,12 +29,12 @@ import (
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/config"
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sso"
+	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/web"
 )
@@ -72,16 +72,14 @@ func run(args []string, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := database.Open(ctx, cfg.DatabaseURL)
+	// Takes the data directory's instance lock and applies migrations.
+	db, err := store.Open(ctx, cfg.DataDir, store.Options{Logger: log})
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-
-	if err := database.Migrate(ctx, pool, log); err != nil {
-		return err
-	}
-	rbacStore := rbac.NewStore(pool)
+	defer db.Close()
+	log.Info("database", "path", db.Path())
+	rbacStore := rbac.NewStore(db)
 	if err := rbacStore.EnsureBuiltinRoles(ctx); err != nil {
 		return err
 	}
@@ -91,15 +89,15 @@ func run(args []string, log *slog.Logger) error {
 
 	// Four concurrent hashes at 19 MiB each bounds login memory to ~76 MiB.
 	hasher := auth.NewHasher(auth.DefaultArgon2, 4)
-	accSvc := accounts.NewService(pool, hasher, cfg.BaseURL, accounts.Config{})
-	authSvc, err := auth.NewService(pool, hasher, cfg.SecretKey, auth.Config{
+	accSvc := accounts.NewService(db, hasher, cfg.BaseURL, accounts.Config{})
+	authSvc, err := auth.NewService(db, hasher, cfg.SecretKey, auth.Config{
 		Issuer: "Linnet (" + cfg.BaseURL.Host + ")",
 	})
 	if err != nil {
 		return err
 	}
 
-	ssoSvc, err := sso.NewService(pool, cfg.SecretKey, log)
+	ssoSvc, err := sso.NewService(db, cfg.SecretKey, log)
 	if err != nil {
 		return err
 	}
@@ -115,8 +113,8 @@ func run(args []string, log *slog.Logger) error {
 			"setup_url", cfg.BaseURL.String()+"/setup", "setup_token", authSvc.SetupToken())
 	}
 
-	settingsSvc := settings.NewService(pool)
-	ticketSvc := tickets.NewService(pool, rbacStore, nil)
+	settingsSvc := settings.NewService(db)
+	ticketSvc := tickets.NewService(db, rbacStore, nil)
 	ticketSvc.SetTimezone(settingsSvc.Location)
 	attDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "attachments"))
 	if err != nil {
@@ -131,7 +129,7 @@ func run(args []string, log *slog.Logger) error {
 	go purgeExpired(ctx, authSvc, accSvc, ssoSvc, log)
 	go autoClose(ctx, ticketSvc, log)
 	go purgeOrphanAttachments(ctx, ticketSvc, log)
-	recurringSvc := recurring.NewService(pool, ticketSvc, rbacStore, nil, log)
+	recurringSvc := recurring.NewService(db, ticketSvc, rbacStore, nil, log)
 	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
 	go runSchedules(ctx, recurringSvc, log)
 
@@ -144,12 +142,12 @@ func run(args []string, log *slog.Logger) error {
 	}
 	srv := api.NewServer(cfg.ListenAddr, api.NewHandler(api.Deps{
 		Web:           ui,
-		DB:            pool,
+		DB:            db,
 		Auth:          authSvc,
 		RBAC:          rbacStore,
 		Accounts:      accSvc,
 		Tickets:       ticketSvc,
-		Departments:   departments.NewService(pool, nil),
+		Departments:   departments.NewService(db, nil),
 		Settings:      settingsSvc,
 		Recurring:     recurringSvc,
 		SSO:           ssoSvc,
@@ -178,7 +176,7 @@ func run(args []string, log *slog.Logger) error {
 }
 
 // purgeExpired deletes expired sessions, MFA challenges and account links
-// hourly. Every replica may run it; the deletes are idempotent.
+// hourly.
 func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service, ssoSvc *sso.Service, log *slog.Logger) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
@@ -206,8 +204,7 @@ func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service,
 }
 
 // autoClose closes resolved tickets once their department's auto-close
-// period (default 7 days) has passed, checking every 10 minutes. Every replica
-// may run it: row locks make each ticket close once.
+// period (default 7 days) has passed, checking every 10 minutes.
 func autoClose(ctx context.Context, svc *tickets.Service, log *slog.Logger) {
 	t := time.NewTicker(10 * time.Minute)
 	defer t.Stop()
@@ -253,7 +250,7 @@ func purgeOrphanAttachments(ctx context.Context, svc *tickets.Service, log *slog
 
 // runSchedules raises recurring tickets every minute, starting straight
 // away so runs missed while the server was down are caught up on start.
-// Every replica may run it: row locks give each run to one instance.
+// The instance lock means this is the only scheduler for the database.
 func runSchedules(ctx context.Context, svc *recurring.Service, log *slog.Logger) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()

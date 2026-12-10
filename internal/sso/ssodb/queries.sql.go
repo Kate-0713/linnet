@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kate-0713/linnet/internal/store"
 )
 
 const consumeOIDCLogin = `-- name: ConsumeOIDCLogin :one
 DELETE FROM oidc_logins
-WHERE state_hash = $1 AND expires_at > $2::timestamptz
+WHERE state_hash = ?1 AND expires_at > CAST(?2 AS time_text)
 RETURNING auth_provider_id, nonce, code_verifier, return_to
 `
 
@@ -32,7 +33,7 @@ type ConsumeOIDCLoginRow struct {
 
 // Single use: the row is gone whether or not the rest of the sign-in works.
 func (q *Queries) ConsumeOIDCLogin(ctx context.Context, arg ConsumeOIDCLoginParams) (ConsumeOIDCLoginRow, error) {
-	row := q.db.QueryRow(ctx, consumeOIDCLogin, arg.StateHash, arg.Now)
+	row := q.db.QueryRowContext(ctx, consumeOIDCLogin, arg.StateHash, arg.Now)
 	var i ConsumeOIDCLoginRow
 	err := row.Scan(
 		&i.AuthProviderID,
@@ -44,23 +45,23 @@ func (q *Queries) ConsumeOIDCLogin(ctx context.Context, arg ConsumeOIDCLoginPara
 }
 
 const deleteProvider = `-- name: DeleteProvider :execrows
-DELETE FROM auth_providers WHERE id = $1
+DELETE FROM auth_providers WHERE id = ?1
 `
 
 func (q *Queries) DeleteProvider(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteProvider, id)
+	result, err := q.db.ExecContext(ctx, deleteProvider, id)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const enabledProviders = `-- name: EnabledProviders :many
-SELECT id, kind, name, enabled, config, secret, created_at, updated_at, link_by_username, position FROM auth_providers WHERE enabled AND kind = $1 ORDER BY position, lower(name)
+SELECT id, kind, name, enabled, config, secret, link_by_username, position, created_at, updated_at FROM auth_providers WHERE enabled AND kind = ?1 ORDER BY position, lower(name)
 `
 
 func (q *Queries) EnabledProviders(ctx context.Context, kind string) ([]AuthProvider, error) {
-	rows, err := q.db.Query(ctx, enabledProviders, kind)
+	rows, err := q.db.QueryContext(ctx, enabledProviders, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -75,14 +76,17 @@ func (q *Queries) EnabledProviders(ctx context.Context, kind string) ([]AuthProv
 			&i.Enabled,
 			&i.Config,
 			&i.Secret,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 			&i.LinkByUsername,
 			&i.Position,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -91,9 +95,9 @@ func (q *Queries) EnabledProviders(ctx context.Context, kind string) ([]AuthProv
 }
 
 const getProvider = `-- name: GetProvider :one
-SELECT p.id, p.kind, p.name, p.enabled, p.config, p.secret, p.created_at, p.updated_at, p.link_by_username, p.position, (SELECT count(*) FROM identities i WHERE i.auth_provider_id = p.id) AS identity_count
+SELECT p.id, p.kind, p.name, p.enabled, p.config, p.secret, p.link_by_username, p.position, p.created_at, p.updated_at, (SELECT count(*) FROM identities i WHERE i.auth_provider_id = p.id) AS identity_count
 FROM auth_providers p
-WHERE p.id = $1
+WHERE p.id = ?1
 `
 
 type GetProviderRow struct {
@@ -101,17 +105,17 @@ type GetProviderRow struct {
 	Kind           string
 	Name           string
 	Enabled        bool
-	Config         []byte
+	Config         store.JSON
 	Secret         []byte
+	LinkByUsername bool
+	Position       int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	LinkByUsername bool
-	Position       int32
 	IdentityCount  int64
 }
 
 func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (GetProviderRow, error) {
-	row := q.db.QueryRow(ctx, getProvider, id)
+	row := q.db.QueryRowContext(ctx, getProvider, id)
 	var i GetProviderRow
 	err := row.Scan(
 		&i.ID,
@@ -120,10 +124,10 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (GetProviderRow
 		&i.Enabled,
 		&i.Config,
 		&i.Secret,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 		&i.LinkByUsername,
 		&i.Position,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 		&i.IdentityCount,
 	)
 	return i, err
@@ -131,7 +135,7 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (GetProviderRow
 
 const insertOIDCLogin = `-- name: InsertOIDCLogin :exec
 INSERT INTO oidc_logins (id, state_hash, auth_provider_id, nonce, code_verifier, return_to, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
 `
 
 type InsertOIDCLoginParams struct {
@@ -145,7 +149,7 @@ type InsertOIDCLoginParams struct {
 }
 
 func (q *Queries) InsertOIDCLogin(ctx context.Context, arg InsertOIDCLoginParams) error {
-	_, err := q.db.Exec(ctx, insertOIDCLogin,
+	_, err := q.db.ExecContext(ctx, insertOIDCLogin,
 		arg.ID,
 		arg.StateHash,
 		arg.AuthProviderID,
@@ -159,7 +163,7 @@ func (q *Queries) InsertOIDCLogin(ctx context.Context, arg InsertOIDCLoginParams
 
 const insertProvider = `-- name: InsertProvider :exec
 INSERT INTO auth_providers (id, kind, name, enabled, config, secret, link_by_username, position)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 `
 
 type InsertProviderParams struct {
@@ -167,14 +171,14 @@ type InsertProviderParams struct {
 	Kind           string
 	Name           string
 	Enabled        bool
-	Config         []byte
+	Config         store.JSON
 	Secret         []byte
 	LinkByUsername bool
-	Position       int32
+	Position       int64
 }
 
 func (q *Queries) InsertProvider(ctx context.Context, arg InsertProviderParams) error {
-	_, err := q.db.Exec(ctx, insertProvider,
+	_, err := q.db.ExecContext(ctx, insertProvider,
 		arg.ID,
 		arg.Kind,
 		arg.Name,
@@ -188,7 +192,7 @@ func (q *Queries) InsertProvider(ctx context.Context, arg InsertProviderParams) 
 }
 
 const listProviders = `-- name: ListProviders :many
-SELECT p.id, p.kind, p.name, p.enabled, p.config, p.secret, p.created_at, p.updated_at, p.link_by_username, p.position, (SELECT count(*) FROM identities i WHERE i.auth_provider_id = p.id) AS identity_count
+SELECT p.id, p.kind, p.name, p.enabled, p.config, p.secret, p.link_by_username, p.position, p.created_at, p.updated_at, (SELECT count(*) FROM identities i WHERE i.auth_provider_id = p.id) AS identity_count
 FROM auth_providers p
 ORDER BY p.position, lower(p.name)
 `
@@ -198,17 +202,17 @@ type ListProvidersRow struct {
 	Kind           string
 	Name           string
 	Enabled        bool
-	Config         []byte
+	Config         store.JSON
 	Secret         []byte
+	LinkByUsername bool
+	Position       int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	LinkByUsername bool
-	Position       int32
 	IdentityCount  int64
 }
 
 func (q *Queries) ListProviders(ctx context.Context) ([]ListProvidersRow, error) {
-	rows, err := q.db.Query(ctx, listProviders)
+	rows, err := q.db.QueryContext(ctx, listProviders)
 	if err != nil {
 		return nil, err
 	}
@@ -223,15 +227,18 @@ func (q *Queries) ListProviders(ctx context.Context) ([]ListProvidersRow, error)
 			&i.Enabled,
 			&i.Config,
 			&i.Secret,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 			&i.LinkByUsername,
 			&i.Position,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 			&i.IdentityCount,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -240,36 +247,36 @@ func (q *Queries) ListProviders(ctx context.Context) ([]ListProvidersRow, error)
 }
 
 const purgeOIDCLogins = `-- name: PurgeOIDCLogins :execrows
-DELETE FROM oidc_logins WHERE expires_at <= $1::timestamptz
+DELETE FROM oidc_logins WHERE expires_at <= CAST(?1 AS time_text)
 `
 
 func (q *Queries) PurgeOIDCLogins(ctx context.Context, now time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeOIDCLogins, now)
+	result, err := q.db.ExecContext(ctx, purgeOIDCLogins, now)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const updateProvider = `-- name: UpdateProvider :exec
 UPDATE auth_providers
-SET name = $1, enabled = $2, config = $3, secret = $4,
-    link_by_username = $5, position = $6
-WHERE id = $7
+SET name = ?1, enabled = ?2, config = ?3, secret = ?4,
+    link_by_username = ?5, position = ?6
+WHERE id = ?7
 `
 
 type UpdateProviderParams struct {
 	Name           string
 	Enabled        bool
-	Config         []byte
+	Config         store.JSON
 	Secret         []byte
 	LinkByUsername bool
-	Position       int32
+	Position       int64
 	ID             uuid.UUID
 }
 
 func (q *Queries) UpdateProvider(ctx context.Context, arg UpdateProviderParams) error {
-	_, err := q.db.Exec(ctx, updateProvider,
+	_, err := q.db.ExecContext(ctx, updateProvider,
 		arg.Name,
 		arg.Enabled,
 		arg.Config,

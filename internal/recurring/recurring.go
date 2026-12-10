@@ -7,6 +7,7 @@ package recurring
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,12 +15,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring/recurringdb"
+	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/validate"
 )
@@ -34,7 +34,7 @@ var (
 // DB is what the service needs from the pool.
 type DB interface {
 	recurringdb.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
+	InTx(ctx context.Context, fn func(*sql.Tx) error) error
 }
 
 // PermissionResolver checks what a user may do in a department.
@@ -80,7 +80,7 @@ type Template struct {
 	CategoryID    *uuid.UUID
 	AssigneeID    *uuid.UUID
 	RequesterID   uuid.UUID
-	DueAfterHours *int32
+	DueAfterHours *int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 }
@@ -97,7 +97,7 @@ type TemplatePatch struct {
 	Priority      tickets.Field[tickets.Priority]
 	Category      tickets.Field[uuid.UUID]
 	Assignee      tickets.Field[uuid.UUID]
-	DueAfterHours tickets.Field[int32]
+	DueAfterHours tickets.Field[int64]
 }
 
 func (p TemplatePatch) apply(t *Template) {
@@ -177,7 +177,7 @@ func (s *Service) checkTemplate(ctx context.Context, q *recurringdb.Queries, dep
 	if t.CategoryID != nil {
 		c, err := q.GetCategory(ctx, recurringdb.GetCategoryParams{ID: *t.CategoryID, DepartmentID: dept})
 		switch {
-		case errors.Is(err, pgx.ErrNoRows) || (err == nil && c.ArchivedAt != nil):
+		case errors.Is(err, sql.ErrNoRows) || (err == nil && c.ArchivedAt != nil):
 			f.Add("category_id", "must be an active category of this department")
 		case err != nil:
 			return fmt.Errorf("check category: %w", err)
@@ -229,7 +229,7 @@ func (s *Service) Templates(ctx context.Context, dept uuid.UUID) ([]Template, er
 // GetTemplate returns one template.
 func (s *Service) GetTemplate(ctx context.Context, dept, id uuid.UUID) (Template, error) {
 	r, err := s.q.GetTemplate(ctx, recurringdb.GetTemplateParams{ID: id, DepartmentID: dept})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Template{}, ErrNotFound
 	}
 	if err != nil {
@@ -245,7 +245,7 @@ func (s *Service) CreateTemplate(ctx context.Context, actor audit.Actor, dept uu
 	if err := s.checkTemplate(ctx, s.q, dept, &t); err != nil {
 		return Template{}, err
 	}
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		if err := q.InsertTemplate(ctx, templateParams(dept, t)); err != nil {
 			return nameClash(err)
@@ -264,10 +264,10 @@ func (s *Service) CreateTemplate(ctx context.Context, actor audit.Actor, dept uu
 // UpdateTemplate changes a template. Schedules pick the change up on
 // their next run.
 func (s *Service) UpdateTemplate(ctx context.Context, actor audit.Actor, dept, id uuid.UUID, p TemplatePatch) (Template, error) {
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetTemplate(ctx, recurringdb.GetTemplateParams{ID: id, DepartmentID: dept})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -300,10 +300,10 @@ func (s *Service) UpdateTemplate(ctx context.Context, actor audit.Actor, dept, i
 // DeleteTemplate removes a template that no schedule uses. Tickets raised
 // from it keep everything but the link.
 func (s *Service) DeleteTemplate(ctx context.Context, actor audit.Actor, dept, id uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetTemplate(ctx, recurringdb.GetTemplateParams{ID: id, DepartmentID: dept})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -315,9 +315,8 @@ func (s *Service) DeleteTemplate(ctx context.Context, actor audit.Actor, dept, i
 			return ErrInUse
 		}
 		if _, err := q.DeleteTemplate(ctx, recurringdb.DeleteTemplateParams{ID: id, DepartmentID: dept}); err != nil {
-			var pe *pgconn.PgError
-			if errors.As(err, &pe) && pe.Code == "23503" {
-				return ErrInUse // a schedule was added concurrently
+			if store.ConstraintOf(err) == store.ForeignKey {
+				return ErrInUse // a schedule refers to it
 			}
 			return fmt.Errorf("delete template: %w", err)
 		}
@@ -343,8 +342,7 @@ func templateParams(dept uuid.UUID, t Template) recurringdb.InsertTemplateParams
 }
 
 func nameClash(err error) error {
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "23505" && pe.ConstraintName == "ticket_templates_dept_name_key" {
+	if store.UniqueTarget(err) == "ticket_templates_dept_name_key" {
 		return validate.FieldErrors{"name": "is already used in this department"}
 	}
 	return fmt.Errorf("save template: %w", err)

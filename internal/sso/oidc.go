@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/oauth2"
 
 	"github.com/kate-0713/linnet/internal/auth"
@@ -111,7 +111,7 @@ func jwksURL(p *oidc.Provider) string {
 
 func (s *Service) enabledOIDC(ctx context.Context, id uuid.UUID) (row, error) {
 	r, err := s.q.GetProvider(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (!r.Enabled || r.Kind != KindOIDC)) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!r.Enabled || r.Kind != KindOIDC)) {
 		return row{}, ErrNotFound
 	}
 	if err != nil {
@@ -193,7 +193,7 @@ func (s *Service) FinishOIDC(ctx context.Context, state, cookieState, code strin
 		return auth.ExternalIdentity{}, "", ErrLoginExpired
 	}
 	login, err := s.q.ConsumeOIDCLogin(ctx, ssodb.ConsumeOIDCLoginParams{StateHash: hashState(state), Now: s.now()})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return auth.ExternalIdentity{}, "", ErrLoginExpired
 	}
 	if err != nil {

@@ -10,29 +10,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kate-0713/linnet/internal/store"
 )
 
-const adminGuardLock = `-- name: AdminGuardLock :exec
-SELECT pg_advisory_xact_lock($1::bigint)
-`
-
-// Serialises changes that could remove the last active system admin.
-func (q *Queries) AdminGuardLock(ctx context.Context, key int64) error {
-	_, err := q.db.Exec(ctx, adminGuardLock, key)
-	return err
-}
-
 const clearMFA = `-- name: ClearMFA :exec
-UPDATE users SET mfa_secret = NULL, mfa_enabled_at = NULL, mfa_last_step = NULL WHERE id = $1
+UPDATE users SET mfa_secret = NULL, mfa_enabled_at = NULL, mfa_last_step = NULL WHERE id = ?1
 `
 
 func (q *Queries) ClearMFA(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, clearMFA, id)
+	_, err := q.db.ExecContext(ctx, clearMFA, id)
 	return err
 }
 
 const consumeToken = `-- name: ConsumeToken :exec
-UPDATE account_tokens SET used_at = $1::timestamptz WHERE id = $2
+UPDATE account_tokens SET used_at = CAST(?1 AS time_text) WHERE id = ?2
 `
 
 type ConsumeTokenParams struct {
@@ -41,7 +32,7 @@ type ConsumeTokenParams struct {
 }
 
 func (q *Queries) ConsumeToken(ctx context.Context, arg ConsumeTokenParams) error {
-	_, err := q.db.Exec(ctx, consumeToken, arg.Now, arg.ID)
+	_, err := q.db.ExecContext(ctx, consumeToken, arg.Now, arg.ID)
 	return err
 }
 
@@ -50,54 +41,63 @@ SELECT count(DISTINCT u.id)
 FROM users u
 JOIN user_global_roles g ON g.user_id = u.id
 JOIN roles r ON r.id = g.role_id
-WHERE r.key = 'system.admin' AND u.active AND u.id <> $1
+WHERE r.key = 'system.admin' AND u.active AND u.id <> ?1
 `
 
 func (q *Queries) CountOtherActiveSystemAdmins(ctx context.Context, userID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countOtherActiveSystemAdmins, userID)
+	row := q.db.QueryRowContext(ctx, countOtherActiveSystemAdmins, userID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const deleteExpiredTokens = `-- name: DeleteExpiredTokens :execrows
-DELETE FROM account_tokens WHERE expires_at <= $1 OR used_at IS NOT NULL
+DELETE FROM account_tokens WHERE expires_at <= ?1 OR used_at IS NOT NULL
 `
 
 func (q *Queries) DeleteExpiredTokens(ctx context.Context, now time.Time) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteExpiredTokens, now)
+	result, err := q.db.ExecContext(ctx, deleteExpiredTokens, now)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
-DELETE FROM recovery_codes WHERE user_id = $1
+DELETE FROM recovery_codes WHERE user_id = ?1
 `
 
 func (q *Queries) DeleteRecoveryCodes(ctx context.Context, userID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteRecoveryCodes, userID)
+	_, err := q.db.ExecContext(ctx, deleteRecoveryCodes, userID)
 	return err
 }
 
 const deleteUnusedTokens = `-- name: DeleteUnusedTokens :exec
-DELETE FROM account_tokens WHERE user_id = $1 AND used_at IS NULL
+DELETE FROM account_tokens WHERE user_id = ?1 AND used_at IS NULL
 `
 
 func (q *Queries) DeleteUnusedTokens(ctx context.Context, userID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteUnusedTokens, userID)
+	_, err := q.db.ExecContext(ctx, deleteUnusedTokens, userID)
+	return err
+}
+
+const endUserChallenges = `-- name: EndUserChallenges :exec
+DELETE FROM mfa_challenges WHERE user_id = ?1
+`
+
+// Ends every pending MFA login for the user.
+func (q *Queries) EndUserChallenges(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, endUserChallenges, userID)
 	return err
 }
 
 const endUserSessions = `-- name: EndUserSessions :exec
-WITH s AS (DELETE FROM sessions WHERE sessions.user_id = $1)
-DELETE FROM mfa_challenges WHERE mfa_challenges.user_id = $1
+DELETE FROM sessions WHERE user_id = ?1
 `
 
-// Ends every session and pending MFA login for the user.
+// Ends every session for the user. Call EndUserChallenges with it.
 func (q *Queries) EndUserSessions(ctx context.Context, userID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, endUserSessions, userID)
+	_, err := q.db.ExecContext(ctx, endUserSessions, userID)
 	return err
 }
 
@@ -105,7 +105,7 @@ const getToken = `-- name: GetToken :one
 SELECT t.kind, t.expires_at, t.used_at, u.username, u.display_name, u.active
 FROM account_tokens t
 JOIN users u ON u.id = t.user_id
-WHERE t.token_hash = $1
+WHERE t.token_hash = ?1
 `
 
 type GetTokenRow struct {
@@ -118,7 +118,7 @@ type GetTokenRow struct {
 }
 
 func (q *Queries) GetToken(ctx context.Context, tokenHash []byte) (GetTokenRow, error) {
-	row := q.db.QueryRow(ctx, getToken, tokenHash)
+	row := q.db.QueryRowContext(ctx, getToken, tokenHash)
 	var i GetTokenRow
 	err := row.Scan(
 		&i.Kind,
@@ -133,14 +133,16 @@ func (q *Queries) GetToken(ctx context.Context, tokenHash []byte) (GetTokenRow, 
 
 const getUser = `-- name: GetUser :one
 SELECT u.id, u.username, u.display_name, u.email, u.active, u.created_at,
-       (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local')::boolean AS is_local,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password,
-       COALESCE((SELECT array_agg(p.name ORDER BY p.position, p.name) FROM identities i
-                 JOIN auth_providers p ON p.id = i.auth_provider_id
-                 WHERE i.user_id = u.id), '{}')::text[] AS providers
+       CAST(u.mfa_enabled_at IS NOT NULL AS BOOLEAN) AS mfa_enabled,
+       CAST(EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local') AS BOOLEAN) AS is_local,
+       CAST(EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL) AS BOOLEAN) AS has_password,
+       CAST(COALESCE((SELECT json_group_array(name) FROM (
+                          SELECT p.name FROM identities i
+                          JOIN auth_providers p ON p.id = i.auth_provider_id
+                          WHERE i.user_id = u.id
+                          ORDER BY p.position, p.name)), '[]') AS text_list) AS providers
 FROM users u
-WHERE u.id = $1
+WHERE u.id = ?1
 `
 
 type GetUserRow struct {
@@ -153,11 +155,11 @@ type GetUserRow struct {
 	MfaEnabled  bool
 	IsLocal     bool
 	HasPassword bool
-	Providers   []string
+	Providers   store.StringList
 }
 
 func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (GetUserRow, error) {
-	row := q.db.QueryRow(ctx, getUser, id)
+	row := q.db.QueryRowContext(ctx, getUser, id)
 	var i GetUserRow
 	err := row.Scan(
 		&i.ID,
@@ -176,7 +178,7 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (GetUserRow, error)
 
 const insertLocalIdentityNoPassword = `-- name: InsertLocalIdentityNoPassword :exec
 INSERT INTO identities (id, user_id, provider, subject)
-VALUES ($1, $2::uuid, 'local', ($2::uuid)::text)
+VALUES (?1, CAST(?2 AS uuid_text), 'local', CAST(?2 AS uuid_text))
 `
 
 type InsertLocalIdentityNoPasswordParams struct {
@@ -185,13 +187,13 @@ type InsertLocalIdentityNoPasswordParams struct {
 }
 
 func (q *Queries) InsertLocalIdentityNoPassword(ctx context.Context, arg InsertLocalIdentityNoPasswordParams) error {
-	_, err := q.db.Exec(ctx, insertLocalIdentityNoPassword, arg.ID, arg.UserID)
+	_, err := q.db.ExecContext(ctx, insertLocalIdentityNoPassword, arg.ID, arg.UserID)
 	return err
 }
 
 const insertToken = `-- name: InsertToken :exec
 INSERT INTO account_tokens (id, token_hash, user_id, kind, created_by, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 `
 
 type InsertTokenParams struct {
@@ -204,7 +206,7 @@ type InsertTokenParams struct {
 }
 
 func (q *Queries) InsertToken(ctx context.Context, arg InsertTokenParams) error {
-	_, err := q.db.Exec(ctx, insertToken,
+	_, err := q.db.ExecContext(ctx, insertToken,
 		arg.ID,
 		arg.TokenHash,
 		arg.UserID,
@@ -216,7 +218,7 @@ func (q *Queries) InsertToken(ctx context.Context, arg InsertTokenParams) error 
 }
 
 const insertUser = `-- name: InsertUser :exec
-INSERT INTO users (id, username, email, display_name) VALUES ($1, $2, $3, $4)
+INSERT INTO users (id, username, email, display_name) VALUES (?1, ?2, ?3, ?4)
 `
 
 type InsertUserParams struct {
@@ -227,7 +229,7 @@ type InsertUserParams struct {
 }
 
 func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
-	_, err := q.db.Exec(ctx, insertUser,
+	_, err := q.db.ExecContext(ctx, insertUser,
 		arg.ID,
 		arg.Username,
 		arg.Email,
@@ -238,27 +240,30 @@ func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
 
 const listUsers = `-- name: ListUsers :many
 SELECT u.id, u.username, u.display_name, u.email, u.active, u.created_at,
-       (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local')::boolean AS is_local,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password,
-       COALESCE((SELECT array_agg(p.name ORDER BY p.position, p.name) FROM identities i
-                 JOIN auth_providers p ON p.id = i.auth_provider_id
-                 WHERE i.user_id = u.id), '{}')::text[] AS providers
+       CAST(u.mfa_enabled_at IS NOT NULL AS BOOLEAN) AS mfa_enabled,
+       CAST(EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local') AS BOOLEAN) AS is_local,
+       CAST(EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL) AS BOOLEAN) AS has_password,
+       CAST(COALESCE((SELECT json_group_array(name) FROM (
+                          SELECT p.name FROM identities i
+                          JOIN auth_providers p ON p.id = i.auth_provider_id
+                          WHERE i.user_id = u.id
+                          ORDER BY p.position, p.name)), '[]') AS text_list) AS providers
 FROM users u
-WHERE ($1::uuid IS NULL OR u.id > $1::uuid)
-  -- @pattern is a LIKE pattern with the caller's wildcards escaped.
-  AND ($2::text IS NULL
-       OR u.username ILIKE $2::text
-       OR u.display_name ILIKE $2::text
-       OR u.email ILIKE $2::text)
+WHERE (CAST(?1 AS uuid_text) IS NULL OR u.id > CAST(?1 AS uuid_text))
+  -- A substring match ignoring case. casefold() folds beyond ASCII,
+  -- which lower() and LIKE don't, and instr() needs no wildcard escaping.
+  AND (CAST(?2 AS TEXT) IS NULL
+       OR instr(casefold(u.username), casefold(CAST(?2 AS TEXT))) > 0
+       OR instr(casefold(u.display_name), casefold(CAST(?2 AS TEXT))) > 0
+       OR instr(casefold(u.email), casefold(CAST(?2 AS TEXT))) > 0)
 ORDER BY u.id
-LIMIT $3
+LIMIT ?3
 `
 
 type ListUsersParams struct {
 	After   uuid.NullUUID
-	Pattern *string
-	MaxRows int32
+	Search  *string
+	MaxRows int64
 }
 
 type ListUsersRow struct {
@@ -271,12 +276,12 @@ type ListUsersRow struct {
 	MfaEnabled  bool
 	IsLocal     bool
 	HasPassword bool
-	Providers   []string
+	Providers   store.StringList
 }
 
 // Cursor pagination by ID (UUIDv7, so creation order).
 func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUsersRow, error) {
-	rows, err := q.db.Query(ctx, listUsers, arg.After, arg.Pattern, arg.MaxRows)
+	rows, err := q.db.QueryContext(ctx, listUsers, arg.After, arg.Search, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +305,9 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUse
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -311,8 +319,7 @@ SELECT t.id, t.user_id, t.kind, t.expires_at, t.used_at,
        u.username, u.display_name, u.active
 FROM account_tokens t
 JOIN users u ON u.id = t.user_id
-WHERE t.token_hash = $1
-FOR UPDATE OF t
+WHERE t.token_hash = ?1
 `
 
 type LockTokenRow struct {
@@ -327,7 +334,7 @@ type LockTokenRow struct {
 }
 
 func (q *Queries) LockToken(ctx context.Context, tokenHash []byte) (LockTokenRow, error) {
-	row := q.db.QueryRow(ctx, lockToken, tokenHash)
+	row := q.db.QueryRowContext(ctx, lockToken, tokenHash)
 	var i LockTokenRow
 	err := row.Scan(
 		&i.ID,
@@ -344,14 +351,13 @@ func (q *Queries) LockToken(ctx context.Context, tokenHash []byte) (LockTokenRow
 
 const lockUser = `-- name: LockUser :one
 SELECT u.id, u.username, u.active,
-       (u.mfa_enabled_at IS NOT NULL)::boolean AS mfa_enabled,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local')::boolean AS is_local,
-       EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL)::boolean AS has_password,
-       EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id
-               WHERE g.user_id = u.id AND r.key = 'system.admin')::boolean AS is_system_admin
+       CAST(u.mfa_enabled_at IS NOT NULL AS BOOLEAN) AS mfa_enabled,
+       CAST(EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local') AS BOOLEAN) AS is_local,
+       CAST(EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = 'local' AND i.password_hash IS NOT NULL) AS BOOLEAN) AS has_password,
+       CAST(EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id
+               WHERE g.user_id = u.id AND r.key = 'system.admin') AS BOOLEAN) AS is_system_admin
 FROM users u
-WHERE u.id = $1
-FOR UPDATE OF u
+WHERE u.id = ?1
 `
 
 type LockUserRow struct {
@@ -365,7 +371,7 @@ type LockUserRow struct {
 }
 
 func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (LockUserRow, error) {
-	row := q.db.QueryRow(ctx, lockUser, id)
+	row := q.db.QueryRowContext(ctx, lockUser, id)
 	var i LockUserRow
 	err := row.Scan(
 		&i.ID,
@@ -381,8 +387,8 @@ func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (LockUserRow, erro
 
 const setLocalPassword = `-- name: SetLocalPassword :execrows
 UPDATE identities
-SET password_hash = $1, failed_attempts = 0, locked_until = NULL
-WHERE user_id = $2 AND provider = 'local'
+SET password_hash = ?1, failed_attempts = 0, locked_until = NULL
+WHERE user_id = ?2 AND provider = 'local'
 `
 
 type SetLocalPasswordParams struct {
@@ -392,15 +398,15 @@ type SetLocalPasswordParams struct {
 
 // Also clears any lockout: the admin-issued link proves who this is.
 func (q *Queries) SetLocalPassword(ctx context.Context, arg SetLocalPasswordParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setLocalPassword, arg.PasswordHash, arg.UserID)
+	result, err := q.db.ExecContext(ctx, setLocalPassword, arg.PasswordHash, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const setUserActive = `-- name: SetUserActive :exec
-UPDATE users SET active = $1 WHERE id = $2
+UPDATE users SET active = ?1 WHERE id = ?2
 `
 
 type SetUserActiveParams struct {
@@ -409,6 +415,6 @@ type SetUserActiveParams struct {
 }
 
 func (q *Queries) SetUserActive(ctx context.Context, arg SetUserActiveParams) error {
-	_, err := q.db.Exec(ctx, setUserActive, arg.Active, arg.ID)
+	_, err := q.db.ExecContext(ctx, setUserActive, arg.Active, arg.ID)
 	return err
 }

@@ -67,9 +67,9 @@ const (
 	LevelLow    Level = "low"
 )
 
-var levelNum = map[Level]int16{LevelHigh: 1, LevelMedium: 2, LevelLow: 3}
+var levelNum = map[Level]int64{LevelHigh: 1, LevelMedium: 2, LevelLow: 3}
 
-func levelFrom(n int16) Level {
+func levelFrom(n int64) Level {
 	for l, v := range levelNum {
 		if v == n {
 			return l
@@ -92,11 +92,11 @@ const (
 	PriorityPlanning Priority = "planning"
 )
 
-var priorityNum = map[Priority]int16{
+var priorityNum = map[Priority]int64{
 	PriorityCritical: 1, PriorityHigh: 2, PriorityMedium: 3, PriorityLow: 4, PriorityPlanning: 5,
 }
 
-func priorityFrom(n int16) Priority {
+func priorityFrom(n int64) Priority {
 	for p, v := range priorityNum {
 		if v == n {
 			return p
@@ -226,13 +226,13 @@ var eventVisibility = map[string]Visibility{
 
 // Num and the From functions give the stored encodings, for other
 // packages that keep levels and priorities (ticket templates).
-func (l Level) Num() int16 { return levelNum[l] }
+func (l Level) Num() int64 { return levelNum[l] }
 
 // LevelFromNum decodes a stored level.
-func LevelFromNum(n int16) Level { return levelFrom(n) }
+func LevelFromNum(n int64) Level { return levelFrom(n) }
 
 // Num gives the stored encoding of a priority.
-func (p Priority) Num() int16 { return priorityNum[p] }
+func (p Priority) Num() int64 { return priorityNum[p] }
 
 // PriorityFromNum decodes a stored priority.
-func PriorityFromNum(n int16) Priority { return priorityFrom(n) }
+func PriorityFromNum(n int64) Priority { return priorityFrom(n) }

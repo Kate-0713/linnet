@@ -36,8 +36,10 @@ func schemaColumns(t *testing.T, db *store.DB) []column {
 	t.Helper()
 	rows, err := db.QueryContext(ctx, `
 		SELECT m.name, c.name, c.type, m.sql
-		FROM sqlite_schema m, pragma_table_info(m.name) c
-		WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name <> 'goose_db_version'
+		FROM sqlite_schema m
+		JOIN pragma_table_list l ON l.name = m.name AND l.schema = 'main' AND l.type = 'table',
+		     pragma_table_info(m.name) c
+		WHERE m.name NOT LIKE 'sqlite_%' AND m.name <> 'goose_db_version'
 		ORDER BY m.name, c.cid`)
 	if err != nil {
 		t.Fatal(err)
@@ -458,5 +460,130 @@ func TestTicketDetailsView(t *testing.T) {
 	}
 	if prefix != "IT" || requester != "kate" || assignee.Valid || created.IsZero() {
 		t.Fatalf("got %s %s %v %v", prefix, requester, assignee, created)
+	}
+}
+
+// The constraints behind identity, RBAC scoping and memberships, ported
+// from the Postgres migration tests. Each case runs in its own rolled-back
+// transaction against a shared seed. want names the constraint where
+// SQLite reports one: the index or table.columns of a unique violation, or
+// a named CHECK; SQLite doesn't name foreign keys or unnamed checks.
+func TestSchemaConstraints(t *testing.T) {
+	t.Parallel()
+	db := storetest.New(t)
+	type seedIDs struct{ user, user2, oidc, ldap, dept, deptRole, globalRole uuid.UUID }
+	f := seedIDs{newID(), newID(), newID(), newID(), newID(), newID(), newID()}
+	for _, s := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO users (id, username, email, display_name) VALUES (?1, 'Kate', 'Kate@Example.org', 'Kate'), (?2, 'sam', 'sam@example.org', 'Sam')`, []any{f.user, f.user2}},
+		{`INSERT INTO auth_providers (id, kind, name) VALUES (?1, 'oidc', 'Entra'), (?2, 'ldap', 'Zentyal')`, []any{f.oidc, f.ldap}},
+		{`INSERT INTO identities (id, user_id, provider, subject, password_hash) VALUES (?1, ?2, 'local', 'kate', '$argon2id$stub')`, []any{newID(), f.user}},
+		{`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, 'IT', 'it', 'IT')`, []any{f.dept}},
+		{`INSERT INTO roles (id, key, name, scope, permissions, built_in) VALUES
+			(?1, 'technician', 'Technician', 'department', '["ticket.read","ticket.reply","ticket.note"]', 1),
+			(?2, 'system.admin', 'System admin', 'global', '[]', 1)`, []any{f.deptRole, f.globalRole}},
+		{`INSERT INTO memberships (user_id, department_id, role_id) VALUES (?1, ?2, ?3)`, []any{f.user, f.dept, f.deptRole}},
+	} {
+		mustExec(t, db, s.sql, s.args...)
+	}
+
+	const ok = store.NotConstraint
+	const (
+		unique     = store.Unique
+		check      = store.Check
+		foreignKey = store.ForeignKey
+		notNull    = store.NotNull
+		trigger    = store.Trigger
+	)
+	tests := []struct {
+		name     string
+		sql      string
+		args     []any
+		wantKind store.Constraint
+		want     string
+	}{
+		// users
+		{"email unique ignoring case", `INSERT INTO users (id, username, email, display_name) VALUES (?1, ?1, 'kate@example.org', 'Dup')`, []any{newID()}, unique, "users_email_lower_key"},
+		{"email optional", `INSERT INTO users (id, username, display_name) VALUES (?1, ?1, 'No Mail')`, []any{newID()}, ok, ""},
+		{"username unique ignoring case", `INSERT INTO users (id, username, display_name) VALUES (?1, 'KATE', 'Dup')`, []any{newID()}, unique, "users_username_lower_key"},
+		{"username required", `INSERT INTO users (id, display_name) VALUES (?1, 'Anon')`, []any{newID()}, notNull, ""},
+		{"username format enforced", `INSERT INTO users (id, username, display_name) VALUES (?1, 'kate@example.org', 'At')`, []any{newID()}, check, ""},
+		{"blank email rejected", `INSERT INTO users (id, username, email, display_name) VALUES (?1, ?1, '  ', 'Blank')`, []any{newID()}, check, ""},
+		{"mfa enabled needs secret", `UPDATE users SET mfa_enabled_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now') WHERE id = ?1`, []any{f.user}, check, "users_mfa_enabled_needs_secret"},
+
+		// identities
+		{"local identity cannot reference provider", `INSERT INTO identities (id, user_id, provider, auth_provider_id, subject) VALUES (?1, ?2, 'local', ?3, 'x')`, []any{newID(), f.user2, f.oidc}, check, "identities_provider_link"},
+		{"oidc identity needs provider", `INSERT INTO identities (id, user_id, provider, subject) VALUES (?1, ?2, 'oidc', 'sub-1')`, []any{newID(), f.user}, check, "identities_provider_link"},
+		{"oidc identity cannot hold password", `INSERT INTO identities (id, user_id, provider, auth_provider_id, subject, password_hash) VALUES (?1, ?2, 'oidc', ?3, 'sub-1', 'h')`, []any{newID(), f.user, f.oidc}, check, "identities_password_local_only"},
+		{"oidc identity cannot point at ldap provider", `INSERT INTO identities (id, user_id, provider, auth_provider_id, subject) VALUES (?1, ?2, 'oidc', ?3, 'sub-1')`, []any{newID(), f.user, f.ldap}, foreignKey, ""},
+		{"oidc identity valid", `INSERT INTO identities (id, user_id, provider, auth_provider_id, subject) VALUES (?1, ?2, 'oidc', ?3, 'sub-1')`, []any{newID(), f.user, f.oidc}, ok, ""},
+		{"one local identity per user", `INSERT INTO identities (id, user_id, provider, subject) VALUES (?1, ?2, 'local', 'kate2')`, []any{newID(), f.user}, unique, "identities.user_id"}, // a column index is named by its column,
+		{"local login unique ignoring case", `INSERT INTO identities (id, user_id, provider, subject) VALUES (?1, ?2, 'local', 'KATE')`, []any{newID(), f.user2}, unique, "identities_local_subject_key"},
+		{"same subject at two providers is fine",
+			`INSERT INTO identities (id, user_id, provider, auth_provider_id, subject) VALUES (?1, ?2, 'oidc', ?3, 's'), (?4, ?5, 'ldap', ?6, 's')`,
+			[]any{newID(), f.user, f.oidc, newID(), f.user2, f.ldap}, ok, ""},
+
+		// departments
+		{"slug format enforced", `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, 'Fac', 'Facilities!', 'FAC')`, []any{newID()}, check, ""},
+		{"ticket prefix format enforced", `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, 'Fac', 'facilities', 'fac')`, []any{newID()}, check, ""},
+		{"ticket prefix unique", `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, 'IT 2', 'it-2', 'IT')`, []any{newID()}, unique, "departments.ticket_prefix"},
+
+		// roles
+		{"built-in role needs key", `INSERT INTO roles (id, name, scope, built_in) VALUES (?1, 'Odd', 'department', 1)`, []any{newID()}, check, "roles_builtin_has_key"},
+		{"permissions cannot contain NULL", `INSERT INTO roles (id, name, scope, permissions) VALUES (?1, 'Nully', 'department', '["ticket.read", null]')`, []any{newID()}, trigger, ""},
+		{"role in use cannot change scope", `UPDATE roles SET scope = 'global' WHERE id = ?1`, []any{f.deptRole}, foreignKey, ""},
+		{"role in use cannot be deleted", `DELETE FROM roles WHERE id = ?1`, []any{f.deptRole}, foreignKey, ""},
+
+		// memberships
+		{"one role per user per department", `INSERT INTO memberships (user_id, department_id, role_id) VALUES (?1, ?2, ?3)`, []any{f.user, f.dept, f.deptRole}, unique, "memberships.user_id,memberships.department_id"},
+		{"membership cannot use global role", `INSERT INTO memberships (user_id, department_id, role_id) VALUES (?1, ?2, ?3)`, []any{f.user2, f.dept, f.globalRole}, foreignKey, ""},
+		{"membership role_scope cannot be overridden", `INSERT INTO memberships (user_id, department_id, role_id, role_scope) VALUES (?1, ?2, ?3, 'global')`, []any{f.user2, f.dept, f.globalRole}, check, ""},
+		{"membership valid", `INSERT INTO memberships (user_id, department_id, role_id, source) VALUES (?1, ?2, ?3, 'group_sync')`, []any{f.user2, f.dept, f.deptRole}, ok, ""},
+
+		// global roles
+		{"global assignment cannot use department role", `INSERT INTO user_global_roles (user_id, role_id) VALUES (?1, ?2)`, []any{f.user2, f.deptRole}, foreignKey, ""},
+		{"global assignment valid", `INSERT INTO user_global_roles (user_id, role_id) VALUES (?1, ?2)`, []any{f.user2, f.globalRole}, ok, ""},
+
+		// group mappings
+		{"group mapping cannot use global role", `INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence) VALUES (?1, ?2, ?3, 'it-admins', ?4, 1)`, []any{newID(), f.dept, f.oidc, f.globalRole}, foreignKey, ""},
+		{"group mapping valid", `INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence) VALUES (?1, ?2, ?3, 'it-techs', ?4, 1)`, []any{newID(), f.dept, f.ldap, f.deptRole}, ok, ""},
+		{"group mapping needs precedence", `INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id) VALUES (?1, ?2, ?3, 'it-techs', ?4)`, []any{newID(), f.dept, f.ldap, f.deptRole}, notNull, ""},
+		{"precedence unique per department and provider",
+			`INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence) VALUES (?1, ?2, ?3, 'a', ?4, 5), (?5, ?2, ?3, 'b', ?4, 5)`,
+			[]any{newID(), f.dept, f.ldap, f.deptRole, newID()}, unique, "group_mappings.department_id,group_mappings.auth_provider_id,group_mappings.precedence"},
+		{"same precedence on another provider is fine",
+			`INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence) VALUES (?1, ?2, ?3, 'a', ?4, 5), (?5, ?2, ?6, 'b', ?4, 5)`,
+			[]any{newID(), f.dept, f.ldap, f.deptRole, newID(), f.oidc}, ok, ""},
+		{"custom role cannot have a baseline", `INSERT INTO roles (id, name, scope, builtin_baseline) VALUES (?1, 'C', 'department', '[]')`, []any{newID()}, check, "roles_baseline_builtin_only"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			_, err = tx.ExecContext(ctx, tt.sql, tt.args...)
+			if tt.wantKind == ok {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if got := store.ConstraintOf(err); got != tt.wantKind {
+				t.Fatalf("got %v (kind %d), want kind %d", err, got, tt.wantKind)
+			}
+			switch {
+			case tt.want == "":
+			case tt.wantKind == unique:
+				if got := store.UniqueTarget(err); got != tt.want {
+					t.Errorf("unique violation on %q, want %q", got, tt.want)
+				}
+			case !strings.Contains(err.Error(), tt.want):
+				t.Errorf("%v doesn't name %s", err, tt.want)
+			}
+		})
 	}
 }

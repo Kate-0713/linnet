@@ -127,7 +127,7 @@ func alice(groups ...any) map[string]any {
 func (w *oidcWorld) count(sql string, args ...any) int {
 	w.t.Helper()
 	var n int
-	if err := w.admin.pool.QueryRow(w.t.Context(), sql, args...).Scan(&n); err != nil {
+	if err := w.admin.pool.QueryRowContext(w.t.Context(), sql, args...).Scan(&n); err != nil {
 		w.t.Fatal(err)
 	}
 	return n
@@ -135,9 +135,9 @@ func (w *oidcWorld) count(sql string, args ...any) int {
 
 func (w *oidcWorld) role(username string) string {
 	var key string
-	_ = w.admin.pool.QueryRow(w.t.Context(), `
+	_ = w.admin.pool.QueryRowContext(w.t.Context(), `
 		SELECT r.key FROM memberships m JOIN users u ON u.id = m.user_id JOIN roles r ON r.id = m.role_id
-		WHERE u.username = $1 AND m.department_id = $2`, username, w.dept).Scan(&key)
+		WHERE u.username = ?1 AND m.department_id = ?2`, username, w.dept).Scan(&key)
 	return key
 }
 
@@ -145,7 +145,7 @@ func TestOIDCSignIn(t *testing.T) {
 	t.Parallel()
 	w := newOIDCWorld(t, "authentik")
 	// Technicians must use MFA: the provider's sign-in counts.
-	if _, err := w.admin.pool.Exec(t.Context(), `UPDATE roles SET require_mfa = true WHERE key = 'technician'`); err != nil {
+	if _, err := w.admin.pool.ExecContext(t.Context(), `UPDATE roles SET require_mfa = true WHERE key = 'technician'`); err != nil {
 		t.Fatal(err)
 	}
 

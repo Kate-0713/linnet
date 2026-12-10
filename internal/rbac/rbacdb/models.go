@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kate-0713/linnet/internal/store"
 )
 
 type AccountToken struct {
@@ -43,7 +44,7 @@ type AuditLog struct {
 	Action        string
 	TargetType    string
 	TargetID      uuid.NullUUID
-	Details       []byte
+	Details       store.JSON
 	Ip            string
 	CreatedAt     time.Time
 }
@@ -53,12 +54,12 @@ type AuthProvider struct {
 	Kind           string
 	Name           string
 	Enabled        bool
-	Config         []byte
+	Config         store.JSON
 	Secret         []byte
+	LinkByUsername bool
+	Position       int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	LinkByUsername bool
-	Position       int32
 }
 
 type Category struct {
@@ -75,10 +76,10 @@ type Department struct {
 	Name          string
 	Slug          string
 	TicketPrefix  string
+	AutoCloseDays int64
 	ArchivedAt    *time.Time
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
-	AutoCloseDays int32
 }
 
 type GroupMapping struct {
@@ -88,9 +89,9 @@ type GroupMapping struct {
 	GroupName      string
 	RoleID         uuid.UUID
 	RoleScope      string
+	Precedence     int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	Precedence     int32
 }
 
 type Identity struct {
@@ -100,15 +101,15 @@ type Identity struct {
 	AuthProviderID uuid.NullUUID
 	Subject        string
 	PasswordHash   *string
+	FailedAttempts int64
+	LockedUntil    *time.Time
 	LastLoginAt    *time.Time
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	FailedAttempts int32
-	LockedUntil    *time.Time
 }
 
 type InstanceSetting struct {
-	ID        bool
+	ID        int64
 	Timezone  string
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -133,7 +134,10 @@ type Message struct {
 	Visibility   string
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
-	SearchVector interface{}
+}
+
+type MessagesFt struct {
+	BodyMd string
 }
 
 type MfaChallenge struct {
@@ -141,7 +145,7 @@ type MfaChallenge struct {
 	TokenHash  []byte
 	UserID     uuid.UUID
 	IdentityID uuid.UUID
-	Attempts   int32
+	Attempts   int64
 	ExpiresAt  time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
@@ -190,12 +194,12 @@ type Role struct {
 	Key             *string
 	Name            string
 	Scope           string
-	Permissions     []string
+	Permissions     store.StringList
 	BuiltIn         bool
+	BuiltinBaseline store.StringList
+	RequireMfa      bool
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
-	BuiltinBaseline []string
-	RequireMfa      bool
 }
 
 type SavedView struct {
@@ -217,9 +221,9 @@ type Session struct {
 	ExpiresAt  time.Time
 	UserAgent  string
 	Ip         string
+	MfaViaIdp  bool
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
-	MfaViaIdp  bool
 }
 
 type Ticket struct {
@@ -230,21 +234,20 @@ type Ticket struct {
 	DescriptionMd      string
 	RequesterID        uuid.UUID
 	AssigneeID         uuid.NullUUID
+	CategoryID         uuid.NullUUID
 	Status             string
-	Impact             int16
-	Urgency            int16
-	Priority           int16
+	Impact             int64
+	Urgency            int64
+	Priority           int64
 	PriorityOverridden bool
+	TemplateID         uuid.NullUUID
+	ScheduleID         uuid.NullUUID
+	CatchUp            bool
 	DueAt              *time.Time
 	ResolvedAt         *time.Time
 	ClosedAt           *time.Time
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
-	CategoryID         uuid.NullUUID
-	SearchVector       interface{}
-	TemplateID         uuid.NullUUID
-	ScheduleID         uuid.NullUUID
-	CatchUp            bool
 }
 
 type TicketCounter struct {
@@ -263,9 +266,9 @@ type TicketDetail struct {
 	RequesterID          uuid.UUID
 	AssigneeID           uuid.NullUUID
 	Status               string
-	Impact               int16
-	Urgency              int16
-	Priority             int16
+	Impact               int64
+	Urgency              int64
+	Priority             int64
 	PriorityOverridden   bool
 	DueAt                *time.Time
 	ResolvedAt           *time.Time
@@ -291,8 +294,8 @@ type TicketEvent struct {
 	ActorID      uuid.NullUUID
 	Type         string
 	Visibility   string
-	Before       []byte
-	After        []byte
+	Before       store.JSON
+	After        store.JSON
 	CreatedAt    time.Time
 }
 
@@ -302,30 +305,35 @@ type TicketTemplate struct {
 	Name          string
 	Title         string
 	DescriptionMd string
-	Impact        int16
-	Urgency       int16
-	Priority      *int16
+	Impact        int64
+	Urgency       int64
+	Priority      *int64
 	CategoryID    uuid.NullUUID
 	AssigneeID    uuid.NullUUID
 	RequesterID   uuid.UUID
-	DueAfterHours *int32
+	DueAfterHours *int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 }
 
+type TicketsFt struct {
+	Title         string
+	DescriptionMd string
+}
+
 type User struct {
 	ID           uuid.UUID
+	Username     string
 	Email        *string
 	DisplayName  string
 	Active       bool
 	MfaSecret    []byte
 	MfaEnabledAt *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	Username     string
 	MfaLastStep  *int64
 	UiTheme      *string
 	UiMode       *string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 type UserGlobalRole struct {

@@ -5,17 +5,17 @@ package rbac
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/rbac/rbacdb"
+	"github.com/kate-0713/linnet/internal/store"
 )
 
 var (
@@ -33,14 +33,14 @@ var (
 	ErrRoleNameTaken = errors.New("rbac: role name already in use")
 )
 
-// DB is what the Store needs: queries plus transactions.
-// *pgxpool.Pool and pgx.Tx both satisfy it.
+// DB is what the Store needs: queries plus write transactions.
+// *store.DB satisfies it.
 type DB interface {
 	rbacdb.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
+	InTx(ctx context.Context, fn func(*sql.Tx) error) error
 }
 
-// Store reads and writes RBAC data in Postgres.
+// Store reads and writes RBAC data.
 type Store struct {
 	db DB
 	q  *rbacdb.Queries
@@ -64,7 +64,7 @@ func (s *Store) PermissionsFor(ctx context.Context, userID, departmentID uuid.UU
 		UserID:       userID,
 		DepartmentID: departmentID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Set{}, ErrNotFound
 	}
 	if err != nil {
@@ -87,7 +87,7 @@ func (s *Store) PermissionsFor(ctx context.Context, userID, departmentID uuid.UU
 // their global roles. An inactive user gets nothing.
 func (s *Store) GlobalPermissionsFor(ctx context.Context, userID uuid.UUID) (Set, error) {
 	row, err := s.q.GetGlobalPermissionInputs(ctx, userID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Set{}, ErrNotFound
 	}
 	if err != nil {
@@ -100,8 +100,7 @@ func (s *Store) GlobalPermissionsFor(ctx context.Context, userID uuid.UUID) (Set
 }
 
 // EnsureBuiltinRoles creates missing built-in roles and merges definition
-// changes into existing ones. It runs on every start and is safe to run
-// concurrently from several replicas.
+// changes into existing ones. It runs on every start.
 func (s *Store) EnsureBuiltinRoles(ctx context.Context) error {
 	return s.ensureRoles(ctx, BuiltinRoles())
 }
@@ -144,7 +143,7 @@ func (s *Store) insertBuiltin(ctx context.Context, r BuiltinRole, def []string) 
 }
 
 func (s *Store) mergeBuiltinRole(ctx context.Context, r BuiltinRole, def []string) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		row, err := q.LockBuiltinRole(ctx, r.Key)
 		if err != nil {
@@ -187,10 +186,10 @@ func (s *Store) UpdateRole(ctx context.Context, actor audit.Actor, id uuid.UUID,
 	if name == "" {
 		return errors.New("rbac: role name is required")
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		role, err := q.LockRole(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrRoleNotFound
 		}
 		if err != nil {
@@ -220,7 +219,7 @@ func (s *Store) UpdateRole(ctx context.Context, actor audit.Actor, id uuid.UUID,
 // SetRequireMFA sets whether holders of a role must use MFA. It works on
 // every role, locked built-ins included.
 func (s *Store) SetRequireMFA(ctx context.Context, actor audit.Actor, id uuid.UUID, require bool) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		n, err := s.q.WithTx(tx).SetRoleRequireMFA(ctx, rbacdb.SetRoleRequireMFAParams{ID: id, RequireMfa: require})
 		if err != nil {
 			return fmt.Errorf("set require_mfa: %w", err)
@@ -238,7 +237,7 @@ func (s *Store) SetRequireMFA(ctx context.Context, actor audit.Actor, id uuid.UU
 // DeleteRole deletes a custom role that nobody holds.
 func (s *Store) DeleteRole(ctx context.Context, actor audit.Actor, id uuid.UUID) error {
 	var n int64
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		n, err = s.q.WithTx(tx).DeleteCustomRole(ctx, id)
 		if err != nil || n == 0 {
@@ -246,8 +245,7 @@ func (s *Store) DeleteRole(ctx context.Context, actor audit.Actor, id uuid.UUID)
 		}
 		return audit.Record(ctx, tx, audit.Entry{Actor: actor, Action: "role.deleted", TargetType: "role", TargetID: id})
 	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+	if store.ConstraintOf(err) == store.ForeignKey {
 		return ErrRoleInUse
 	}
 	if err != nil {
@@ -258,7 +256,7 @@ func (s *Store) DeleteRole(ctx context.Context, actor audit.Actor, id uuid.UUID)
 	}
 	builtIn, err := s.q.RoleIsBuiltin(ctx, id)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows):
 		return ErrRoleNotFound
 	case err != nil:
 		return fmt.Errorf("delete role: %w", err)
@@ -270,12 +268,8 @@ func (s *Store) DeleteRole(ctx context.Context, actor audit.Actor, id uuid.UUID)
 }
 
 func isRoleNameClash(err error) bool {
-	return isUnique(err, "roles_name_key") || isUnique(err, "roles_name_lower_key")
-}
-
-func isUnique(err error, constraint string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == constraint
+	t := store.UniqueTarget(err)
+	return t == "roles.name" || t == "roles_name_lower_key"
 }
 
 func sortedStrings(perms []Permission) []string {

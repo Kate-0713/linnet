@@ -3,10 +3,9 @@
 
 // Package config loads Linnet's bootstrap configuration.
 //
-// Only what is needed before the database is reachable lives here: the
-// database URL, the public base URL, the secret key, the listen address
-// and the data directory.
-// Everything else is configured in the admin UI and stored in Postgres.
+// Only what is needed before the database is open lives here: the data
+// directory, the public base URL, the secret key and the listen address.
+// Everything else is configured in the admin UI and stored in the database.
 package config
 
 import (
@@ -23,12 +22,11 @@ const MinSecretKeyLen = 32
 
 // Config is the bootstrap configuration.
 type Config struct {
-	DatabaseURL string
-	BaseURL     *url.URL
-	SecretKey   []byte
-	ListenAddr  string
-	// DataDir holds files that live outside Postgres (attachments). Back
-	// it up together with the database.
+	BaseURL    *url.URL
+	SecretKey  []byte
+	ListenAddr string
+	// DataDir holds all of Linnet's state: the SQLite database
+	// (linnet.db) and the attachments. It must be on a local disk.
 	DataDir string
 }
 
@@ -48,20 +46,13 @@ func FromEnv(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	var errs []error
-	cfg := Config{
-		DatabaseURL: get("LINNET_DATABASE_URL"),
-		ListenAddr:  get("LINNET_LISTEN_ADDR"),
-	}
+	cfg := Config{ListenAddr: get("LINNET_LISTEN_ADDR")}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = ":8080"
 	}
 	cfg.DataDir = get("LINNET_DATA_DIR")
 	if cfg.DataDir == "" {
 		cfg.DataDir = "data"
-	}
-
-	if cfg.DatabaseURL == "" {
-		errs = append(errs, errors.New("LINNET_DATABASE_URL is required"))
 	}
 
 	base, err := parseBaseURL(get("LINNET_BASE_URL"))

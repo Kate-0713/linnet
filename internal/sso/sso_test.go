@@ -16,9 +16,8 @@ import (
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth"
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/testutil/ldaptest"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -56,10 +55,7 @@ func adDirectory(t *testing.T, useTLS bool) *ldaptest.Directory {
 
 func newService(t *testing.T) *Service {
 	t.Helper()
-	pool := pgtest.New(t)
-	if err := database.Migrate(context.Background(), pool, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
+	pool := storetest.New(t)
 	s, err := NewService(pool, []byte("0123456789abcdef0123456789abcdef"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
@@ -305,7 +301,7 @@ func TestDirectoryOrder(t *testing.T) {
 		}))
 	first := d.create(t, "First", nil, svcPass)
 	second := d.create(t, "Second", func(c *LDAPConfig) { c.URL, c.CACert = other.URL("ldaps"), other.CACert }, svcPass)
-	pos := int32(1)
+	pos := int64(1)
 	if _, err := d.svc.Update(ctx, actor, second.ID, Input{Position: &pos}); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +338,7 @@ func TestProviderAdmin(t *testing.T) {
 
 	t.Run("secrets are encrypted and never echoed", func(t *testing.T) {
 		var raw []byte
-		if err := d.svc.db.QueryRow(ctx, `SELECT secret FROM auth_providers WHERE id = $1`, p.ID).Scan(&raw); err != nil {
+		if err := d.svc.db.QueryRowContext(ctx, `SELECT secret FROM auth_providers WHERE id = ?1`, p.ID).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(string(raw), svcPass) {
@@ -396,9 +392,9 @@ func TestProviderAdmin(t *testing.T) {
 
 	t.Run("in-use providers can't be deleted", func(t *testing.T) {
 		uid := uuid.Must(uuid.NewV7())
-		_, err := d.svc.db.Exec(ctx, `INSERT INTO users (id, username, display_name) VALUES ($1, 'alice', 'Alice')`, uid)
+		_, err := d.svc.db.ExecContext(ctx, `INSERT INTO users (id, username, display_name) VALUES (?1, 'alice', 'Alice')`, uid)
 		if err == nil {
-			_, err = d.svc.db.Exec(ctx, `INSERT INTO identities (id, user_id, provider, auth_provider_id, subject) VALUES ($1, $2, 'ldap', $3, 'x')`,
+			_, err = d.svc.db.ExecContext(ctx, `INSERT INTO identities (id, user_id, provider, auth_provider_id, subject) VALUES (?1, ?2, 'ldap', ?3, 'x')`,
 				uuid.Must(uuid.NewV7()), uid, p.ID)
 		}
 		if err != nil {

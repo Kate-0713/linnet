@@ -13,18 +13,18 @@ import (
 )
 
 const authProviderExists = `-- name: AuthProviderExists :one
-SELECT EXISTS (SELECT 1 FROM auth_providers WHERE id = $1)::boolean
+SELECT CAST(EXISTS (SELECT 1 FROM auth_providers WHERE id = ?1) AS BOOLEAN)
 `
 
 func (q *Queries) AuthProviderExists(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, authProviderExists, id)
+	row := q.db.QueryRowContext(ctx, authProviderExists, id)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
 const deleteGroupMapping = `-- name: DeleteGroupMapping :execrows
-DELETE FROM group_mappings WHERE id = $1 AND department_id = $2
+DELETE FROM group_mappings WHERE id = ?1 AND department_id = ?2
 `
 
 type DeleteGroupMappingParams struct {
@@ -33,15 +33,15 @@ type DeleteGroupMappingParams struct {
 }
 
 func (q *Queries) DeleteGroupMapping(ctx context.Context, arg DeleteGroupMappingParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteGroupMapping, arg.ID, arg.DepartmentID)
+	result, err := q.db.ExecContext(ctx, deleteGroupMapping, arg.ID, arg.DepartmentID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const deleteMembership = `-- name: DeleteMembership :execrows
-DELETE FROM memberships WHERE user_id = $1 AND department_id = $2
+DELETE FROM memberships WHERE user_id = ?1 AND department_id = ?2
 `
 
 type DeleteMembershipParams struct {
@@ -50,15 +50,15 @@ type DeleteMembershipParams struct {
 }
 
 func (q *Queries) DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteMembership, arg.UserID, arg.DepartmentID)
+	result, err := q.db.ExecContext(ctx, deleteMembership, arg.UserID, arg.DepartmentID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const findUserByUsername = `-- name: FindUserByUsername :one
-SELECT id, username, active FROM users WHERE lower(username) = lower($1::text)
+SELECT id, username, active FROM users WHERE lower(username) = lower(CAST(?1 AS TEXT))
 `
 
 type FindUserByUsernameRow struct {
@@ -68,14 +68,14 @@ type FindUserByUsernameRow struct {
 }
 
 func (q *Queries) FindUserByUsername(ctx context.Context, username string) (FindUserByUsernameRow, error) {
-	row := q.db.QueryRow(ctx, findUserByUsername, username)
+	row := q.db.QueryRowContext(ctx, findUserByUsername, username)
 	var i FindUserByUsernameRow
 	err := row.Scan(&i.ID, &i.Username, &i.Active)
 	return i, err
 }
 
 const getCategory = `-- name: GetCategory :one
-SELECT id, name, archived_at FROM categories WHERE id = $1 AND department_id = $2
+SELECT id, name, archived_at FROM categories WHERE id = ?1 AND department_id = ?2
 `
 
 type GetCategoryParams struct {
@@ -90,7 +90,7 @@ type GetCategoryRow struct {
 }
 
 func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error) {
-	row := q.db.QueryRow(ctx, getCategory, arg.ID, arg.DepartmentID)
+	row := q.db.QueryRowContext(ctx, getCategory, arg.ID, arg.DepartmentID)
 	var i GetCategoryRow
 	err := row.Scan(&i.ID, &i.Name, &i.ArchivedAt)
 	return i, err
@@ -98,9 +98,9 @@ func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCa
 
 const getDepartment = `-- name: GetDepartment :one
 SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.created_at,
-       EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id)::boolean AS has_tickets
+       CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
 FROM departments d
-WHERE d.id = $1
+WHERE d.id = ?1
 `
 
 type GetDepartmentRow struct {
@@ -108,14 +108,14 @@ type GetDepartmentRow struct {
 	Name          string
 	Slug          string
 	TicketPrefix  string
-	AutoCloseDays int32
+	AutoCloseDays int64
 	ArchivedAt    *time.Time
 	CreatedAt     time.Time
 	HasTickets    bool
 }
 
 func (q *Queries) GetDepartment(ctx context.Context, id uuid.UUID) (GetDepartmentRow, error) {
-	row := q.db.QueryRow(ctx, getDepartment, id)
+	row := q.db.QueryRowContext(ctx, getDepartment, id)
 	var i GetDepartmentRow
 	err := row.Scan(
 		&i.ID,
@@ -132,7 +132,7 @@ func (q *Queries) GetDepartment(ctx context.Context, id uuid.UUID) (GetDepartmen
 
 const getGroupMapping = `-- name: GetGroupMapping :one
 SELECT id, auth_provider_id, group_name, role_id, precedence FROM group_mappings
-WHERE id = $1 AND department_id = $2
+WHERE id = ?1 AND department_id = ?2
 `
 
 type GetGroupMappingParams struct {
@@ -145,11 +145,11 @@ type GetGroupMappingRow struct {
 	AuthProviderID uuid.UUID
 	GroupName      string
 	RoleID         uuid.UUID
-	Precedence     int32
+	Precedence     int64
 }
 
 func (q *Queries) GetGroupMapping(ctx context.Context, arg GetGroupMappingParams) (GetGroupMappingRow, error) {
-	row := q.db.QueryRow(ctx, getGroupMapping, arg.ID, arg.DepartmentID)
+	row := q.db.QueryRowContext(ctx, getGroupMapping, arg.ID, arg.DepartmentID)
 	var i GetGroupMappingRow
 	err := row.Scan(
 		&i.ID,
@@ -162,7 +162,7 @@ func (q *Queries) GetGroupMapping(ctx context.Context, arg GetGroupMappingParams
 }
 
 const getMembership = `-- name: GetMembership :one
-SELECT role_id, source FROM memberships WHERE user_id = $1 AND department_id = $2
+SELECT role_id, source FROM memberships WHERE user_id = ?1 AND department_id = ?2
 `
 
 type GetMembershipParams struct {
@@ -176,14 +176,14 @@ type GetMembershipRow struct {
 }
 
 func (q *Queries) GetMembership(ctx context.Context, arg GetMembershipParams) (GetMembershipRow, error) {
-	row := q.db.QueryRow(ctx, getMembership, arg.UserID, arg.DepartmentID)
+	row := q.db.QueryRowContext(ctx, getMembership, arg.UserID, arg.DepartmentID)
 	var i GetMembershipRow
 	err := row.Scan(&i.RoleID, &i.Source)
 	return i, err
 }
 
 const getRoleScope = `-- name: GetRoleScope :one
-SELECT scope, name FROM roles WHERE id = $1
+SELECT scope, name FROM roles WHERE id = ?1
 `
 
 type GetRoleScopeRow struct {
@@ -192,14 +192,14 @@ type GetRoleScopeRow struct {
 }
 
 func (q *Queries) GetRoleScope(ctx context.Context, id uuid.UUID) (GetRoleScopeRow, error) {
-	row := q.db.QueryRow(ctx, getRoleScope, id)
+	row := q.db.QueryRowContext(ctx, getRoleScope, id)
 	var i GetRoleScopeRow
 	err := row.Scan(&i.Scope, &i.Name)
 	return i, err
 }
 
 const insertCategory = `-- name: InsertCategory :exec
-INSERT INTO categories (id, department_id, name) VALUES ($1, $2, $3)
+INSERT INTO categories (id, department_id, name) VALUES (?1, ?2, ?3)
 `
 
 type InsertCategoryParams struct {
@@ -209,12 +209,12 @@ type InsertCategoryParams struct {
 }
 
 func (q *Queries) InsertCategory(ctx context.Context, arg InsertCategoryParams) error {
-	_, err := q.db.Exec(ctx, insertCategory, arg.ID, arg.DepartmentID, arg.Name)
+	_, err := q.db.ExecContext(ctx, insertCategory, arg.ID, arg.DepartmentID, arg.Name)
 	return err
 }
 
 const insertDepartment = `-- name: InsertDepartment :exec
-INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, $2, $3, $4)
+INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, ?2, ?3, ?4)
 `
 
 type InsertDepartmentParams struct {
@@ -225,7 +225,7 @@ type InsertDepartmentParams struct {
 }
 
 func (q *Queries) InsertDepartment(ctx context.Context, arg InsertDepartmentParams) error {
-	_, err := q.db.Exec(ctx, insertDepartment,
+	_, err := q.db.ExecContext(ctx, insertDepartment,
 		arg.ID,
 		arg.Name,
 		arg.Slug,
@@ -236,7 +236,7 @@ func (q *Queries) InsertDepartment(ctx context.Context, arg InsertDepartmentPara
 
 const insertGroupMapping = `-- name: InsertGroupMapping :exec
 INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence)
-VALUES ($1, $2, $3, $4, $5, $6)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 `
 
 type InsertGroupMappingParams struct {
@@ -245,11 +245,11 @@ type InsertGroupMappingParams struct {
 	AuthProviderID uuid.UUID
 	GroupName      string
 	RoleID         uuid.UUID
-	Precedence     int32
+	Precedence     int64
 }
 
 func (q *Queries) InsertGroupMapping(ctx context.Context, arg InsertGroupMappingParams) error {
-	_, err := q.db.Exec(ctx, insertGroupMapping,
+	_, err := q.db.ExecContext(ctx, insertGroupMapping,
 		arg.ID,
 		arg.DepartmentID,
 		arg.AuthProviderID,
@@ -262,7 +262,7 @@ func (q *Queries) InsertGroupMapping(ctx context.Context, arg InsertGroupMapping
 
 const insertMembership = `-- name: InsertMembership :exec
 INSERT INTO memberships (user_id, department_id, role_id, source)
-VALUES ($1, $2, $3, 'manual')
+VALUES (?1, ?2, ?3, 'manual')
 `
 
 type InsertMembershipParams struct {
@@ -272,14 +272,14 @@ type InsertMembershipParams struct {
 }
 
 func (q *Queries) InsertMembership(ctx context.Context, arg InsertMembershipParams) error {
-	_, err := q.db.Exec(ctx, insertMembership, arg.UserID, arg.DepartmentID, arg.RoleID)
+	_, err := q.db.ExecContext(ctx, insertMembership, arg.UserID, arg.DepartmentID, arg.RoleID)
 	return err
 }
 
 const listAllDepartments = `-- name: ListAllDepartments :many
 SELECT id, name, slug, ticket_prefix, auto_close_days, archived_at, created_at
 FROM departments
-WHERE $1::boolean OR archived_at IS NULL
+WHERE CAST(?1 AS BOOLEAN) OR archived_at IS NULL
 ORDER BY name
 `
 
@@ -288,13 +288,13 @@ type ListAllDepartmentsRow struct {
 	Name          string
 	Slug          string
 	TicketPrefix  string
-	AutoCloseDays int32
+	AutoCloseDays int64
 	ArchivedAt    *time.Time
 	CreatedAt     time.Time
 }
 
 func (q *Queries) ListAllDepartments(ctx context.Context, includeArchived bool) ([]ListAllDepartmentsRow, error) {
-	rows, err := q.db.Query(ctx, listAllDepartments, includeArchived)
+	rows, err := q.db.QueryContext(ctx, listAllDepartments, includeArchived)
 	if err != nil {
 		return nil, err
 	}
@@ -315,6 +315,9 @@ func (q *Queries) ListAllDepartments(ctx context.Context, includeArchived bool) 
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -323,7 +326,7 @@ func (q *Queries) ListAllDepartments(ctx context.Context, includeArchived bool) 
 
 const listCategories = `-- name: ListCategories :many
 SELECT id, name, archived_at FROM categories
-WHERE department_id = $1 AND ($2::boolean OR archived_at IS NULL)
+WHERE department_id = ?1 AND (CAST(?2 AS BOOLEAN) OR archived_at IS NULL)
 ORDER BY lower(name)
 `
 
@@ -339,7 +342,7 @@ type ListCategoriesRow struct {
 }
 
 func (q *Queries) ListCategories(ctx context.Context, arg ListCategoriesParams) ([]ListCategoriesRow, error) {
-	rows, err := q.db.Query(ctx, listCategories, arg.DepartmentID, arg.IncludeArchived)
+	rows, err := q.db.QueryContext(ctx, listCategories, arg.DepartmentID, arg.IncludeArchived)
 	if err != nil {
 		return nil, err
 	}
@@ -352,6 +355,9 @@ func (q *Queries) ListCategories(ctx context.Context, arg ListCategoriesParams) 
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -363,7 +369,7 @@ SELECT g.id, g.auth_provider_id, p.name AS provider_name, g.group_name, g.role_i
 FROM group_mappings g
 JOIN auth_providers p ON p.id = g.auth_provider_id
 JOIN roles r ON r.id = g.role_id
-WHERE g.department_id = $1
+WHERE g.department_id = ?1
 ORDER BY p.name, g.precedence DESC
 `
 
@@ -374,11 +380,11 @@ type ListGroupMappingsRow struct {
 	GroupName      string
 	RoleID         uuid.UUID
 	RoleName       string
-	Precedence     int32
+	Precedence     int64
 }
 
 func (q *Queries) ListGroupMappings(ctx context.Context, departmentID uuid.UUID) ([]ListGroupMappingsRow, error) {
-	rows, err := q.db.Query(ctx, listGroupMappings, departmentID)
+	rows, err := q.db.QueryContext(ctx, listGroupMappings, departmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -399,6 +405,9 @@ func (q *Queries) ListGroupMappings(ctx context.Context, departmentID uuid.UUID)
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -418,7 +427,7 @@ type ListMappingProvidersRow struct {
 
 // The providers a department admin can map groups from: names only.
 func (q *Queries) ListMappingProviders(ctx context.Context) ([]ListMappingProvidersRow, error) {
-	rows, err := q.db.Query(ctx, listMappingProviders)
+	rows, err := q.db.QueryContext(ctx, listMappingProviders)
 	if err != nil {
 		return nil, err
 	}
@@ -436,6 +445,9 @@ func (q *Queries) ListMappingProviders(ctx context.Context) ([]ListMappingProvid
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -448,7 +460,7 @@ SELECT u.id AS user_id, u.username, u.display_name, u.active,
 FROM memberships m
 JOIN users u ON u.id = m.user_id
 JOIN roles r ON r.id = m.role_id
-WHERE m.department_id = $1
+WHERE m.department_id = ?1
 ORDER BY lower(u.username)
 `
 
@@ -465,7 +477,7 @@ type ListMembersRow struct {
 }
 
 func (q *Queries) ListMembers(ctx context.Context, departmentID uuid.UUID) ([]ListMembersRow, error) {
-	rows, err := q.db.Query(ctx, listMembers, departmentID)
+	rows, err := q.db.QueryContext(ctx, listMembers, departmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -488,6 +500,9 @@ func (q *Queries) ListMembers(ctx context.Context, departmentID uuid.UUID) ([]Li
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -496,10 +511,9 @@ func (q *Queries) ListMembers(ctx context.Context, departmentID uuid.UUID) ([]Li
 
 const lockDepartment = `-- name: LockDepartment :one
 SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at,
-       EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id)::boolean AS has_tickets
+       CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
 FROM departments d
-WHERE d.id = $1
-FOR UPDATE OF d
+WHERE d.id = ?1
 `
 
 type LockDepartmentRow struct {
@@ -507,13 +521,13 @@ type LockDepartmentRow struct {
 	Name          string
 	Slug          string
 	TicketPrefix  string
-	AutoCloseDays int32
+	AutoCloseDays int64
 	ArchivedAt    *time.Time
 	HasTickets    bool
 }
 
 func (q *Queries) LockDepartment(ctx context.Context, id uuid.UUID) (LockDepartmentRow, error) {
-	row := q.db.QueryRow(ctx, lockDepartment, id)
+	row := q.db.QueryRowContext(ctx, lockDepartment, id)
 	var i LockDepartmentRow
 	err := row.Scan(
 		&i.ID,
@@ -529,9 +543,8 @@ func (q *Queries) LockDepartment(ctx context.Context, id uuid.UUID) (LockDepartm
 
 const lockProviderMappings = `-- name: LockProviderMappings :many
 SELECT id FROM group_mappings
-WHERE department_id = $1 AND auth_provider_id = $2
+WHERE department_id = ?1 AND auth_provider_id = ?2
 ORDER BY id
-FOR UPDATE
 `
 
 type LockProviderMappingsParams struct {
@@ -540,7 +553,7 @@ type LockProviderMappingsParams struct {
 }
 
 func (q *Queries) LockProviderMappings(ctx context.Context, arg LockProviderMappingsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, lockProviderMappings, arg.DepartmentID, arg.AuthProviderID)
+	rows, err := q.db.QueryContext(ctx, lockProviderMappings, arg.DepartmentID, arg.AuthProviderID)
 	if err != nil {
 		return nil, err
 	}
@@ -553,6 +566,9 @@ func (q *Queries) LockProviderMappings(ctx context.Context, arg LockProviderMapp
 		}
 		items = append(items, id)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -560,7 +576,7 @@ func (q *Queries) LockProviderMappings(ctx context.Context, arg LockProviderMapp
 }
 
 const setDepartmentArchived = `-- name: SetDepartmentArchived :exec
-UPDATE departments SET archived_at = $1 WHERE id = $2
+UPDATE departments SET archived_at = ?1 WHERE id = ?2
 `
 
 type SetDepartmentArchivedParams struct {
@@ -569,28 +585,28 @@ type SetDepartmentArchivedParams struct {
 }
 
 func (q *Queries) SetDepartmentArchived(ctx context.Context, arg SetDepartmentArchivedParams) error {
-	_, err := q.db.Exec(ctx, setDepartmentArchived, arg.ArchivedAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, setDepartmentArchived, arg.ArchivedAt, arg.ID)
 	return err
 }
 
 const setMappingPrecedence = `-- name: SetMappingPrecedence :exec
-UPDATE group_mappings SET precedence = $1 WHERE id = $2 AND department_id = $3
+UPDATE group_mappings SET precedence = ?1 WHERE id = ?2 AND department_id = ?3
 `
 
 type SetMappingPrecedenceParams struct {
-	Precedence   int32
+	Precedence   int64
 	ID           uuid.UUID
 	DepartmentID uuid.UUID
 }
 
 func (q *Queries) SetMappingPrecedence(ctx context.Context, arg SetMappingPrecedenceParams) error {
-	_, err := q.db.Exec(ctx, setMappingPrecedence, arg.Precedence, arg.ID, arg.DepartmentID)
+	_, err := q.db.ExecContext(ctx, setMappingPrecedence, arg.Precedence, arg.ID, arg.DepartmentID)
 	return err
 }
 
 const updateCategory = `-- name: UpdateCategory :execrows
-UPDATE categories SET name = $1, archived_at = $2
-WHERE id = $3 AND department_id = $4
+UPDATE categories SET name = ?1, archived_at = ?2
+WHERE id = ?3 AND department_id = ?4
 `
 
 type UpdateCategoryParams struct {
@@ -601,7 +617,7 @@ type UpdateCategoryParams struct {
 }
 
 func (q *Queries) UpdateCategory(ctx context.Context, arg UpdateCategoryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateCategory,
+	result, err := q.db.ExecContext(ctx, updateCategory,
 		arg.Name,
 		arg.ArchivedAt,
 		arg.ID,
@@ -610,25 +626,25 @@ func (q *Queries) UpdateCategory(ctx context.Context, arg UpdateCategoryParams) 
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const updateDepartment = `-- name: UpdateDepartment :exec
 UPDATE departments
-SET name = $1, slug = $2, ticket_prefix = $3, auto_close_days = $4
-WHERE id = $5
+SET name = ?1, slug = ?2, ticket_prefix = ?3, auto_close_days = ?4
+WHERE id = ?5
 `
 
 type UpdateDepartmentParams struct {
 	Name          string
 	Slug          string
 	TicketPrefix  string
-	AutoCloseDays int32
+	AutoCloseDays int64
 	ID            uuid.UUID
 }
 
 func (q *Queries) UpdateDepartment(ctx context.Context, arg UpdateDepartmentParams) error {
-	_, err := q.db.Exec(ctx, updateDepartment,
+	_, err := q.db.ExecContext(ctx, updateDepartment,
 		arg.Name,
 		arg.Slug,
 		arg.TicketPrefix,
@@ -639,20 +655,20 @@ func (q *Queries) UpdateDepartment(ctx context.Context, arg UpdateDepartmentPara
 }
 
 const updateGroupMapping = `-- name: UpdateGroupMapping :exec
-UPDATE group_mappings SET group_name = $1, role_id = $2, precedence = $3
-WHERE id = $4 AND department_id = $5
+UPDATE group_mappings SET group_name = ?1, role_id = ?2, precedence = ?3
+WHERE id = ?4 AND department_id = ?5
 `
 
 type UpdateGroupMappingParams struct {
 	GroupName    string
 	RoleID       uuid.UUID
-	Precedence   int32
+	Precedence   int64
 	ID           uuid.UUID
 	DepartmentID uuid.UUID
 }
 
 func (q *Queries) UpdateGroupMapping(ctx context.Context, arg UpdateGroupMappingParams) error {
-	_, err := q.db.Exec(ctx, updateGroupMapping,
+	_, err := q.db.ExecContext(ctx, updateGroupMapping,
 		arg.GroupName,
 		arg.RoleID,
 		arg.Precedence,
@@ -663,8 +679,8 @@ func (q *Queries) UpdateGroupMapping(ctx context.Context, arg UpdateGroupMapping
 }
 
 const updateMembership = `-- name: UpdateMembership :execrows
-UPDATE memberships SET role_id = $1, source = 'manual'
-WHERE user_id = $2 AND department_id = $3
+UPDATE memberships SET role_id = ?1, source = 'manual'
+WHERE user_id = ?2 AND department_id = ?3
 `
 
 type UpdateMembershipParams struct {
@@ -675,9 +691,9 @@ type UpdateMembershipParams struct {
 
 // A manual change takes the membership over from group sync.
 func (q *Queries) UpdateMembership(ctx context.Context, arg UpdateMembershipParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateMembership, arg.RoleID, arg.UserID, arg.DepartmentID)
+	result, err := q.db.ExecContext(ctx, updateMembership, arg.RoleID, arg.UserID, arg.DepartmentID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }

@@ -139,7 +139,53 @@ func Open(ctx context.Context, dataDir string, opts Options) (_ *DB, err error) 
 	if err := migrate(ctx, db.w, opts.Logger); err != nil {
 		return nil, err
 	}
+	if err := db.checkSearchIndexes(ctx, opts.Logger); err != nil {
+		return nil, err
+	}
 	return db, nil
+}
+
+// checkSearchIndexes verifies every external-content FTS5 index against its
+// table and rebuilds one that is out of step. They are keyed by rowid, and
+// a VACUUM (or a restore from a VACUUM INTO copy) may renumber rowids. At
+// Linnet's scale the check takes milliseconds.
+func (db *DB) checkSearchIndexes(ctx context.Context, log *slog.Logger) error {
+	names, err := db.searchIndexes(ctx)
+	if err != nil {
+		return fmt.Errorf("list search indexes: %w", err)
+	}
+	for _, n := range names {
+		// The names come from sqlite_schema, not from a user; quoted anyway.
+		q := `"` + strings.ReplaceAll(n, `"`, `""`) + `"`
+		_, err := db.w.ExecContext(ctx, "INSERT INTO "+q+" ("+q+", rank) VALUES ('integrity-check', 1)") //nolint:gosec // see above
+		if err == nil {
+			continue
+		}
+		log.Warn("search index out of step with its table; rebuilding", "index", n, "err", err)
+		if _, err := db.w.ExecContext(ctx, "INSERT INTO "+q+" ("+q+") VALUES ('rebuild')"); err != nil { //nolint:gosec // see above
+			return fmt.Errorf("rebuild search index %s: %w", n, err)
+		}
+	}
+	return nil
+}
+
+// searchIndexes lists the external-content FTS5 tables.
+func (db *DB) searchIndexes(ctx context.Context) ([]string, error) {
+	rows, err := db.r.QueryContext(ctx, `SELECT name FROM sqlite_schema
+		WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE % USING fts5(%content =%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	return names, rows.Err()
 }
 
 // dsn builds the connection string. Pragmas are applied by the driver on

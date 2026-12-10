@@ -6,13 +6,13 @@ package departments
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/departments/departmentsdb"
@@ -41,8 +41,9 @@ type MappingInput struct {
 }
 
 var mappingUnique = map[string][2]string{
-	"group_mappings_precedence_key":                                {"precedence", "is already used by another mapping for this provider"},
-	"group_mappings_department_id_auth_provider_id_group_name_key": {"group_name", "is already mapped for this provider"},
+	// SQLite names a violated UNIQUE constraint by its columns.
+	"group_mappings.department_id,group_mappings.auth_provider_id,group_mappings.precedence": {"precedence", "is already used by another mapping for this provider"},
+	"group_mappings.department_id,group_mappings.auth_provider_id,group_mappings.group_name": {"group_name", "is already mapped for this provider"},
 }
 
 func (s *Service) checkMapping(ctx context.Context, q *departmentsdb.Queries, in *MappingInput) error {
@@ -101,14 +102,14 @@ func (s *Service) mapping(ctx context.Context, dept, id uuid.UUID) (GroupMapping
 // CreateGroupMapping adds a mapping.
 func (s *Service) CreateGroupMapping(ctx context.Context, actor audit.Actor, dept uuid.UUID, in MappingInput) (GroupMapping, error) {
 	id := uuid.Must(uuid.NewV7())
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		if err := s.checkMapping(ctx, q, &in); err != nil {
 			return err
 		}
 		if err := q.InsertGroupMapping(ctx, departmentsdb.InsertGroupMappingParams{
 			ID: id, DepartmentID: dept, AuthProviderID: in.ProviderID, GroupName: in.GroupName,
-			RoleID: in.RoleID, Precedence: int32(in.Precedence), //nolint:gosec // bounded in checkMapping
+			RoleID: in.RoleID, Precedence: int64(in.Precedence),
 		}); err != nil {
 			return uniqueField(err, mappingUnique)
 		}
@@ -126,10 +127,10 @@ func (s *Service) CreateGroupMapping(ctx context.Context, actor audit.Actor, dep
 // UpdateGroupMapping replaces a mapping's group, role and precedence. The
 // provider can't change; delete and recreate instead.
 func (s *Service) UpdateGroupMapping(ctx context.Context, actor audit.Actor, dept, id uuid.UUID, group string, roleID uuid.UUID, precedence int) (GroupMapping, error) {
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetGroupMapping(ctx, departmentsdb.GetGroupMappingParams{ID: id, DepartmentID: dept})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -141,7 +142,7 @@ func (s *Service) UpdateGroupMapping(ctx context.Context, actor audit.Actor, dep
 		}
 		if err := q.UpdateGroupMapping(ctx, departmentsdb.UpdateGroupMappingParams{
 			ID: id, DepartmentID: dept, GroupName: in.GroupName, RoleID: in.RoleID,
-			Precedence: int32(in.Precedence), //nolint:gosec // bounded in checkMapping
+			Precedence: int64(in.Precedence),
 		}); err != nil {
 			return uniqueField(err, mappingUnique)
 		}
@@ -159,7 +160,7 @@ func (s *Service) UpdateGroupMapping(ctx context.Context, actor audit.Actor, dep
 // DeleteGroupMapping removes a mapping. Memberships it created stay until
 // the user's next login re-syncs them.
 func (s *Service) DeleteGroupMapping(ctx context.Context, actor audit.Actor, dept, id uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		n, err := s.q.WithTx(tx).DeleteGroupMapping(ctx, departmentsdb.DeleteGroupMappingParams{ID: id, DepartmentID: dept})
 		if err != nil {
 			return fmt.Errorf("delete mapping: %w", err)
@@ -201,7 +202,7 @@ func (s *Service) MappingProviders(ctx context.Context) ([]MappingProvider, erro
 // Precedence is unique per provider, so the mappings move out of the way
 // first; nobody sees the in-between state.
 func (s *Service) ReorderGroupMappings(ctx context.Context, actor audit.Actor, dept, provider uuid.UUID, ids []uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		have, err := q.LockProviderMappings(ctx, departmentsdb.LockProviderMappingsParams{DepartmentID: dept, AuthProviderID: provider})
 		if err != nil {
@@ -216,14 +217,14 @@ func (s *Service) ReorderGroupMappings(ctx context.Context, actor audit.Actor, d
 		// Out of the way: below anything the API accepts.
 		for i, id := range ids {
 			if err := q.SetMappingPrecedence(ctx, departmentsdb.SetMappingPrecedenceParams{
-				ID: id, DepartmentID: dept, Precedence: int32(-2_000_000 - i), //nolint:gosec // i < len(ids), a few hundred at most
+				ID: id, DepartmentID: dept, Precedence: int64(-2_000_000 - i),
 			}); err != nil {
 				return fmt.Errorf("move mapping: %w", err)
 			}
 		}
 		for i, id := range ids {
 			if err := q.SetMappingPrecedence(ctx, departmentsdb.SetMappingPrecedenceParams{
-				ID: id, DepartmentID: dept, Precedence: int32(len(ids) - i), //nolint:gosec // as above
+				ID: id, DepartmentID: dept, Precedence: int64(len(ids) - i),
 			}); err != nil {
 				return fmt.Errorf("set precedence: %w", err)
 			}

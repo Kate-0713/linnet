@@ -9,11 +9,12 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/kate-0713/linnet/internal/store"
 )
 
 const insertEntry = `-- name: InsertEntry :exec
 INSERT INTO audit_log (id, actor_id, actor_username, action, target_type, target_id, details, ip)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 `
 
 type InsertEntryParams struct {
@@ -23,12 +24,12 @@ type InsertEntryParams struct {
 	Action        string
 	TargetType    string
 	TargetID      uuid.NullUUID
-	Details       []byte
+	Details       store.JSON
 	Ip            string
 }
 
 func (q *Queries) InsertEntry(ctx context.Context, arg InsertEntryParams) error {
-	_, err := q.db.Exec(ctx, insertEntry,
+	_, err := q.db.ExecContext(ctx, insertEntry,
 		arg.ID,
 		arg.ActorID,
 		arg.ActorUsername,

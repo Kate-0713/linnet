@@ -14,6 +14,7 @@ package tickets
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/rbac"
@@ -50,7 +50,7 @@ const (
 // DB is what the service needs: queries plus transactions.
 type DB interface {
 	ticketsdb.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
+	InTx(ctx context.Context, fn func(*sql.Tx) error) error
 }
 
 // PermissionResolver checks what another user may do in a department,
@@ -178,7 +178,7 @@ func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket,
 	}
 
 	var out Ticket
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		out, err = s.insert(ctx, s.q.WithTx(tx), newTicket{
 			dept: c.DepartmentID, actor: c.UserID, title: in.Title, description: in.Description,
@@ -246,7 +246,7 @@ func (s *Service) insert(ctx context.Context, q *ticketsdb.Queries, n newTicket)
 // department's category; this gives a clear error and blocks archived ones.)
 func (s *Service) requireCategory(ctx context.Context, q *ticketsdb.Queries, dept, id uuid.UUID) error {
 	cat, err := q.GetCategory(ctx, ticketsdb.GetCategoryParams{ID: id, DepartmentID: dept})
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && cat.ArchivedAt != nil) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && cat.ArchivedAt != nil) {
 		return validate.FieldErrors{"category_id": "must be an active category of this department"}
 	}
 	if err != nil {
@@ -286,7 +286,7 @@ func (s *Service) Get(ctx context.Context, c Caller, number int64) (Ticket, erro
 
 func (s *Service) get(ctx context.Context, q *ticketsdb.Queries, dept uuid.UUID, number int64, only uuid.NullUUID) (Ticket, error) {
 	r, err := q.GetTicket(ctx, ticketsdb.GetTicketParams{DepartmentID: dept, Number: number, OnlyRequester: only})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Ticket{}, ErrNotFound
 	}
 	if err != nil {
@@ -414,7 +414,7 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 	}
 
 	var out Ticket
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := s.lock(ctx, q, c, number)
 		if err != nil {
@@ -543,7 +543,7 @@ func setStatus(t *ticketsdb.LockTicketRow, to Status, now time.Time) {
 // lock loads and locks a ticket the caller can see, refusing closed ones.
 func (s *Service) lock(ctx context.Context, q *ticketsdb.Queries, c Caller, number int64) (ticketsdb.LockTicketRow, error) {
 	t, err := q.LockTicket(ctx, ticketsdb.LockTicketParams{DepartmentID: c.DepartmentID, Number: number, OnlyRequester: c.onlyRequester()})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
 	if err != nil {
@@ -640,7 +640,7 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 		return Message{}, Ticket{}, err
 	}
 
-	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err = s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := s.lock(ctx, q, c, number)
 		if err != nil {
@@ -767,13 +767,11 @@ func (s *Service) Events(ctx context.Context, c Caller, number int64) ([]Event, 
 }
 
 // CloseResolved closes tickets resolved longer ago than their department's
-// auto-close period, recording a system event for each. Safe on every
-// replica: the UPDATE's row locks make concurrent runs close each ticket
-// once.
+// auto-close period, recording a system event for each.
 func (s *Service) CloseResolved(ctx context.Context) (int, error) {
 	now := s.now()
 	var n int
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		rows, err := q.CloseResolved(ctx, now)
 		if err != nil {

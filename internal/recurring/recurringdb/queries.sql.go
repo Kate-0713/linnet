@@ -7,6 +7,7 @@ package recurringdb
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,9 +15,9 @@ import (
 
 const advanceSchedule = `-- name: AdvanceSchedule :exec
 UPDATE recurring_schedules
-SET next_run_at = $1, active = $2, last_run_at = $3,
-    last_result = $4, last_ticket_id = COALESCE($5, last_ticket_id)
-WHERE id = $6
+SET next_run_at = ?1, active = ?2, last_run_at = ?3,
+    last_result = ?4, last_ticket_id = COALESCE(CAST(?5 AS uuid_text), last_ticket_id)
+WHERE id = ?6
 `
 
 type AdvanceScheduleParams struct {
@@ -29,7 +30,7 @@ type AdvanceScheduleParams struct {
 }
 
 func (q *Queries) AdvanceSchedule(ctx context.Context, arg AdvanceScheduleParams) error {
-	_, err := q.db.Exec(ctx, advanceSchedule,
+	_, err := q.db.ExecContext(ctx, advanceSchedule,
 		arg.NextRunAt,
 		arg.Active,
 		arg.LastRunAt,
@@ -41,16 +42,16 @@ func (q *Queries) AdvanceSchedule(ctx context.Context, arg AdvanceScheduleParams
 }
 
 const deactivateSchedule = `-- name: DeactivateSchedule :exec
-UPDATE recurring_schedules SET active = false, next_run_at = NULL WHERE id = $1
+UPDATE recurring_schedules SET active = 0, next_run_at = NULL WHERE id = ?1
 `
 
 func (q *Queries) DeactivateSchedule(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deactivateSchedule, id)
+	_, err := q.db.ExecContext(ctx, deactivateSchedule, id)
 	return err
 }
 
 const deleteSchedule = `-- name: DeleteSchedule :execrows
-DELETE FROM recurring_schedules WHERE id = $1 AND department_id = $2
+DELETE FROM recurring_schedules WHERE id = ?1 AND department_id = ?2
 `
 
 type DeleteScheduleParams struct {
@@ -59,15 +60,15 @@ type DeleteScheduleParams struct {
 }
 
 func (q *Queries) DeleteSchedule(ctx context.Context, arg DeleteScheduleParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSchedule, arg.ID, arg.DepartmentID)
+	result, err := q.db.ExecContext(ctx, deleteSchedule, arg.ID, arg.DepartmentID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const deleteTemplate = `-- name: DeleteTemplate :execrows
-DELETE FROM ticket_templates WHERE id = $1 AND department_id = $2
+DELETE FROM ticket_templates WHERE id = ?1 AND department_id = ?2
 `
 
 type DeleteTemplateParams struct {
@@ -76,15 +77,15 @@ type DeleteTemplateParams struct {
 }
 
 func (q *Queries) DeleteTemplate(ctx context.Context, arg DeleteTemplateParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteTemplate, arg.ID, arg.DepartmentID)
+	result, err := q.db.ExecContext(ctx, deleteTemplate, arg.ID, arg.DepartmentID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const getCategory = `-- name: GetCategory :one
-SELECT id, archived_at FROM categories WHERE id = $1 AND department_id = $2
+SELECT id, archived_at FROM categories WHERE id = ?1 AND department_id = ?2
 `
 
 type GetCategoryParams struct {
@@ -98,7 +99,7 @@ type GetCategoryRow struct {
 }
 
 func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error) {
-	row := q.db.QueryRow(ctx, getCategory, arg.ID, arg.DepartmentID)
+	row := q.db.QueryRowContext(ctx, getCategory, arg.ID, arg.DepartmentID)
 	var i GetCategoryRow
 	err := row.Scan(&i.ID, &i.ArchivedAt)
 	return i, err
@@ -109,7 +110,7 @@ SELECT s.id, s.department_id, s.template_id, s.rrule, s.timezone, s.starts_at, s
 FROM recurring_schedules s
 JOIN ticket_templates t ON t.id = s.template_id
 LEFT JOIN tickets lt ON lt.id = s.last_ticket_id
-WHERE s.id = $1 AND s.department_id = $2
+WHERE s.id = ?1 AND s.department_id = ?2
 `
 
 type GetScheduleParams struct {
@@ -137,7 +138,7 @@ type GetScheduleRow struct {
 }
 
 func (q *Queries) GetSchedule(ctx context.Context, arg GetScheduleParams) (GetScheduleRow, error) {
-	row := q.db.QueryRow(ctx, getSchedule, arg.ID, arg.DepartmentID)
+	row := q.db.QueryRowContext(ctx, getSchedule, arg.ID, arg.DepartmentID)
 	var i GetScheduleRow
 	err := row.Scan(
 		&i.ID,
@@ -161,7 +162,7 @@ func (q *Queries) GetSchedule(ctx context.Context, arg GetScheduleParams) (GetSc
 }
 
 const getTemplate = `-- name: GetTemplate :one
-SELECT id, department_id, name, title, description_md, impact, urgency, priority, category_id, assignee_id, requester_id, due_after_hours, created_at, updated_at FROM ticket_templates WHERE id = $1 AND department_id = $2
+SELECT id, department_id, name, title, description_md, impact, urgency, priority, category_id, assignee_id, requester_id, due_after_hours, created_at, updated_at FROM ticket_templates WHERE id = ?1 AND department_id = ?2
 `
 
 type GetTemplateParams struct {
@@ -170,7 +171,7 @@ type GetTemplateParams struct {
 }
 
 func (q *Queries) GetTemplate(ctx context.Context, arg GetTemplateParams) (TicketTemplate, error) {
-	row := q.db.QueryRow(ctx, getTemplate, arg.ID, arg.DepartmentID)
+	row := q.db.QueryRowContext(ctx, getTemplate, arg.ID, arg.DepartmentID)
 	var i TicketTemplate
 	err := row.Scan(
 		&i.ID,
@@ -194,7 +195,7 @@ func (q *Queries) GetTemplate(ctx context.Context, arg GetTemplateParams) (Ticke
 const insertSchedule = `-- name: InsertSchedule :exec
 INSERT INTO recurring_schedules (id, department_id, template_id, rrule, timezone, starts_at, next_run_at,
                                  active, skip_if_open)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
 `
 
 type InsertScheduleParams struct {
@@ -210,7 +211,7 @@ type InsertScheduleParams struct {
 }
 
 func (q *Queries) InsertSchedule(ctx context.Context, arg InsertScheduleParams) error {
-	_, err := q.db.Exec(ctx, insertSchedule,
+	_, err := q.db.ExecContext(ctx, insertSchedule,
 		arg.ID,
 		arg.DepartmentID,
 		arg.TemplateID,
@@ -227,8 +228,8 @@ func (q *Queries) InsertSchedule(ctx context.Context, arg InsertScheduleParams) 
 const insertTemplate = `-- name: InsertTemplate :exec
 INSERT INTO ticket_templates (id, department_id, name, title, description_md, impact, urgency, priority,
                               category_id, assignee_id, requester_id, due_after_hours)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+        ?9, ?10, ?11, ?12)
 `
 
 type InsertTemplateParams struct {
@@ -237,17 +238,17 @@ type InsertTemplateParams struct {
 	Name          string
 	Title         string
 	DescriptionMd string
-	Impact        int16
-	Urgency       int16
-	Priority      *int16
+	Impact        int64
+	Urgency       int64
+	Priority      *int64
 	CategoryID    uuid.NullUUID
 	AssigneeID    uuid.NullUUID
 	RequesterID   uuid.UUID
-	DueAfterHours *int32
+	DueAfterHours *int64
 }
 
 func (q *Queries) InsertTemplate(ctx context.Context, arg InsertTemplateParams) error {
-	_, err := q.db.Exec(ctx, insertTemplate,
+	_, err := q.db.ExecContext(ctx, insertTemplate,
 		arg.ID,
 		arg.DepartmentID,
 		arg.Name,
@@ -269,7 +270,7 @@ SELECT s.id, s.department_id, s.template_id, s.rrule, s.timezone, s.starts_at, s
 FROM recurring_schedules s
 JOIN ticket_templates t ON t.id = s.template_id
 LEFT JOIN tickets lt ON lt.id = s.last_ticket_id
-WHERE s.department_id = $1
+WHERE s.department_id = ?1
 ORDER BY t.name, s.id
 `
 
@@ -293,7 +294,7 @@ type ListSchedulesRow struct {
 }
 
 func (q *Queries) ListSchedules(ctx context.Context, departmentID uuid.UUID) ([]ListSchedulesRow, error) {
-	rows, err := q.db.Query(ctx, listSchedules, departmentID)
+	rows, err := q.db.QueryContext(ctx, listSchedules, departmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -323,6 +324,9 @@ func (q *Queries) ListSchedules(ctx context.Context, departmentID uuid.UUID) ([]
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -330,11 +334,11 @@ func (q *Queries) ListSchedules(ctx context.Context, departmentID uuid.UUID) ([]
 }
 
 const listTemplates = `-- name: ListTemplates :many
-SELECT id, department_id, name, title, description_md, impact, urgency, priority, category_id, assignee_id, requester_id, due_after_hours, created_at, updated_at FROM ticket_templates WHERE department_id = $1 ORDER BY lower(name)
+SELECT id, department_id, name, title, description_md, impact, urgency, priority, category_id, assignee_id, requester_id, due_after_hours, created_at, updated_at FROM ticket_templates WHERE department_id = ?1 ORDER BY lower(name)
 `
 
 func (q *Queries) ListTemplates(ctx context.Context, departmentID uuid.UUID) ([]TicketTemplate, error) {
-	rows, err := q.db.Query(ctx, listTemplates, departmentID)
+	rows, err := q.db.QueryContext(ctx, listTemplates, departmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -362,6 +366,9 @@ func (q *Queries) ListTemplates(ctx context.Context, departmentID uuid.UUID) ([]
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -375,11 +382,10 @@ SELECT s.id, s.department_id, s.rrule, s.timezone, s.starts_at, s.next_run_at, s
 FROM recurring_schedules s
 JOIN ticket_templates t ON t.id = s.template_id
 JOIN departments d ON d.id = s.department_id
-WHERE s.active AND s.next_run_at <= $1::timestamptz AND d.archived_at IS NULL
-  AND NOT (s.id = ANY($2::uuid[]))
+WHERE s.active AND s.next_run_at <= CAST(?1 AS time_text) AND d.archived_at IS NULL
+  AND s.id NOT IN (/*SLICE:exclude*/?)
 ORDER BY s.next_run_at
 LIMIT 1
-FOR UPDATE OF s SKIP LOCKED
 `
 
 type LockDueScheduleParams struct {
@@ -398,20 +404,33 @@ type LockDueScheduleRow struct {
 	TemplateID    uuid.UUID
 	Title         string
 	DescriptionMd string
-	Impact        int16
-	Urgency       int16
-	Priority      *int16
+	Impact        int64
+	Urgency       int64
+	Priority      *int64
 	CategoryID    uuid.NullUUID
 	AssigneeID    uuid.NullUUID
 	RequesterID   uuid.UUID
-	DueAfterHours *int32
+	DueAfterHours *int64
 }
 
-// One due schedule, locked. SKIP LOCKED lets several instances share the
-// work without running a schedule twice. Archived departments' schedules
-// wait (and catch up once if the department is restored).
+// One due schedule. Linnet runs as one process (ADR 14) and the run is a
+// write transaction, so no row lock is needed. Archived departments'
+// schedules wait (and catch up once if the department is restored).
+// @exclude must not be empty: sqlc renders an empty slice as NULL, and
+// NOT IN (NULL) matches nothing.
 func (q *Queries) LockDueSchedule(ctx context.Context, arg LockDueScheduleParams) (LockDueScheduleRow, error) {
-	row := q.db.QueryRow(ctx, lockDueSchedule, arg.Now, arg.Exclude)
+	query := lockDueSchedule
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.Now)
+	if len(arg.Exclude) > 0 {
+		for _, v := range arg.Exclude {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:exclude*/?", strings.Repeat(",?", len(arg.Exclude))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:exclude*/?", "NULL", 1)
+	}
+	row := q.db.QueryRowContext(ctx, query, queryParams...)
 	var i LockDueScheduleRow
 	err := row.Scan(
 		&i.ID,
@@ -436,35 +455,35 @@ func (q *Queries) LockDueSchedule(ctx context.Context, arg LockDueScheduleParams
 }
 
 const scheduleHasOpenTicket = `-- name: ScheduleHasOpenTicket :one
-SELECT EXISTS (
+SELECT CAST(EXISTS (
     SELECT 1 FROM tickets
-    WHERE schedule_id = $1 AND status NOT IN ('resolved', 'closed')
-)
+    WHERE schedule_id = ?1 AND status NOT IN ('resolved', 'closed')
+) AS BOOLEAN)
 `
 
 func (q *Queries) ScheduleHasOpenTicket(ctx context.Context, scheduleID uuid.NullUUID) (bool, error) {
-	row := q.db.QueryRow(ctx, scheduleHasOpenTicket, scheduleID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+	row := q.db.QueryRowContext(ctx, scheduleHasOpenTicket, scheduleID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const templateHasSchedules = `-- name: TemplateHasSchedules :one
-SELECT EXISTS (SELECT 1 FROM recurring_schedules WHERE template_id = $1)
+SELECT CAST(EXISTS (SELECT 1 FROM recurring_schedules WHERE template_id = ?1) AS BOOLEAN)
 `
 
 func (q *Queries) TemplateHasSchedules(ctx context.Context, templateID uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, templateHasSchedules, templateID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+	row := q.db.QueryRowContext(ctx, templateHasSchedules, templateID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const updateSchedule = `-- name: UpdateSchedule :exec
 UPDATE recurring_schedules
-SET template_id = $1, rrule = $2, timezone = $3, starts_at = $4,
-    next_run_at = $5, active = $6, skip_if_open = $7
-WHERE id = $8 AND department_id = $9
+SET template_id = ?1, rrule = ?2, timezone = ?3, starts_at = ?4,
+    next_run_at = ?5, active = ?6, skip_if_open = ?7
+WHERE id = ?8 AND department_id = ?9
 `
 
 type UpdateScheduleParams struct {
@@ -480,7 +499,7 @@ type UpdateScheduleParams struct {
 }
 
 func (q *Queries) UpdateSchedule(ctx context.Context, arg UpdateScheduleParams) error {
-	_, err := q.db.Exec(ctx, updateSchedule,
+	_, err := q.db.ExecContext(ctx, updateSchedule,
 		arg.TemplateID,
 		arg.Rrule,
 		arg.Timezone,
@@ -496,29 +515,29 @@ func (q *Queries) UpdateSchedule(ctx context.Context, arg UpdateScheduleParams) 
 
 const updateTemplate = `-- name: UpdateTemplate :exec
 UPDATE ticket_templates
-SET name = $1, title = $2, description_md = $3, impact = $4, urgency = $5,
-    priority = $6, category_id = $7, assignee_id = $8,
-    requester_id = $9, due_after_hours = $10
-WHERE id = $11 AND department_id = $12
+SET name = ?1, title = ?2, description_md = ?3, impact = ?4, urgency = ?5,
+    priority = ?6, category_id = ?7, assignee_id = ?8,
+    requester_id = ?9, due_after_hours = ?10
+WHERE id = ?11 AND department_id = ?12
 `
 
 type UpdateTemplateParams struct {
 	Name          string
 	Title         string
 	DescriptionMd string
-	Impact        int16
-	Urgency       int16
-	Priority      *int16
+	Impact        int64
+	Urgency       int64
+	Priority      *int64
 	CategoryID    uuid.NullUUID
 	AssigneeID    uuid.NullUUID
 	RequesterID   uuid.UUID
-	DueAfterHours *int32
+	DueAfterHours *int64
 	ID            uuid.UUID
 	DepartmentID  uuid.UUID
 }
 
 func (q *Queries) UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) error {
-	_, err := q.db.Exec(ctx, updateTemplate,
+	_, err := q.db.ExecContext(ctx, updateTemplate,
 		arg.Name,
 		arg.Title,
 		arg.DescriptionMd,

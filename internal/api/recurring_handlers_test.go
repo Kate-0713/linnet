@@ -100,7 +100,7 @@ func TestRecurringOverHTTP(t *testing.T) {
 
 	// The scheduler runs: the ticket shows where it came from.
 	// Make it due without moving the clock (that would expire sessions).
-	if _, err := admin.pool.Exec(t.Context(), `UPDATE recurring_schedules SET next_run_at = $1`, admin.clock.Now().Add(-time.Minute)); err != nil {
+	if _, err := admin.pool.ExecContext(t.Context(), `UPDATE recurring_schedules SET next_run_at = ?1`, admin.clock.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := admin.rec.RunDue(t.Context()); err != nil || res.Created != 1 {

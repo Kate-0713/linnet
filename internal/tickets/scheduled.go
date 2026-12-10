@@ -5,12 +5,12 @@ package tickets
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -44,7 +44,7 @@ type ScheduledInput struct {
 // a category that has since been archived, is dropped rather than
 // failing the run: a recurring check that silently stops is worse than
 // one that arrives unassigned. The created event lists what was dropped.
-func (s *Service) CreateScheduled(ctx context.Context, tx pgx.Tx, in ScheduledInput) (Ticket, error) {
+func (s *Service) CreateScheduled(ctx context.Context, tx *sql.Tx, in ScheduledInput) (Ticket, error) {
 	q := s.q.WithTx(tx)
 	var dropped []string
 

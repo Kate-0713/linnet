@@ -6,7 +6,6 @@ package accounts_test
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -15,14 +14,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth"
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/store"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -42,7 +40,7 @@ func (c *clock) Add(d time.Duration) {
 
 type env struct {
 	t     *testing.T
-	pool  *pgxpool.Pool
+	pool  *store.DB
 	acc   *accounts.Service
 	auth  *auth.Service
 	clock *clock
@@ -51,15 +49,12 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	pool := pgtest.New(t)
+	pool := storetest.New(t)
 	ctx := context.Background()
-	if err := database.Migrate(ctx, pool, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
 	if err := rbac.NewStore(pool).EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE roles SET require_mfa = false`); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE roles SET require_mfa = false`); err != nil {
 		t.Fatal(err)
 	}
 	c := &clock{t: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)}
@@ -85,7 +80,7 @@ func (e *env) adminUser(name string) audit.Actor {
 	if err := e.acc.RedeemLink(ctx, link.Value, pw, ""); err != nil {
 		e.t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `INSERT INTO user_global_roles (user_id, role_id) SELECT $1, id FROM roles WHERE key = 'system.admin'`, u.ID); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `INSERT INTO user_global_roles (user_id, role_id) SELECT ?1, id FROM roles WHERE key = 'system.admin'`, u.ID); err != nil {
 		e.t.Fatal(err)
 	}
 	return audit.Actor{UserID: u.ID, Username: name, IP: "192.0.2.10"}
@@ -111,7 +106,7 @@ func (e *env) login(name, password string) error {
 
 func (e *env) auditActions(target uuid.UUID) []string {
 	e.t.Helper()
-	rows, err := e.pool.Query(context.Background(), `SELECT action FROM audit_log WHERE target_id = $1 ORDER BY created_at, id`, target)
+	rows, err := e.pool.QueryContext(context.Background(), `SELECT action FROM audit_log WHERE target_id = ?1 ORDER BY created_at, id`, target)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -153,7 +148,7 @@ func TestInvite(t *testing.T) {
 			t.Errorf("expires %v", link.ExpiresAt)
 		}
 		var n int
-		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM account_tokens WHERE token_hash = $1`, []byte(link.Value)).Scan(&n)
+		_ = e.pool.QueryRowContext(ctx, `SELECT count(*) FROM account_tokens WHERE token_hash = ?1`, []byte(link.Value)).Scan(&n)
 		if n != 0 {
 			t.Error("raw token stored")
 		}
@@ -219,7 +214,7 @@ func TestInvite(t *testing.T) {
 			t.Errorf("audit = %v", got)
 		}
 		var actor string
-		_ = e.pool.QueryRow(ctx, `SELECT actor_username FROM audit_log WHERE target_id = $1 AND action = 'user.invited'`, u.ID).Scan(&actor)
+		_ = e.pool.QueryRowContext(ctx, `SELECT actor_username FROM audit_log WHERE target_id = ?1 AND action = 'user.invited'`, u.ID).Scan(&actor)
 		if actor != "root" {
 			t.Errorf("invite actor = %q", actor)
 		}
@@ -324,7 +319,7 @@ func TestAdminActionGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	sso := uuid.Must(uuid.NewV7())
-	if _, err := e.pool.Exec(ctx, `INSERT INTO users (id, username, display_name) VALUES ($1, 'sso', 'SSO')`, sso); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `INSERT INTO users (id, username, display_name) VALUES (?1, 'sso', 'SSO')`, sso); err != nil {
 		t.Fatal(err)
 	}
 	gone := e.member("gone")
@@ -435,7 +430,7 @@ func TestLastAdminGuard(t *testing.T) {
 		t.Fatalf("succeeded=%d refused=%d, want 1 and 1", ok, last)
 	}
 	var active int
-	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM users u JOIN user_global_roles g ON g.user_id = u.id JOIN roles r ON r.id = g.role_id WHERE r.key = 'system.admin' AND u.active`).Scan(&active)
+	_ = e.pool.QueryRowContext(ctx, `SELECT count(*) FROM users u JOIN user_global_roles g ON g.user_id = u.id JOIN roles r ON r.id = g.role_id WHERE r.key = 'system.admin' AND u.active`).Scan(&active)
 	if active != 1 {
 		t.Errorf("%d active admins left", active)
 	}
@@ -450,10 +445,10 @@ func TestResetMFA(t *testing.T) {
 	if _, err := e.auth.BeginTOTP(ctx, sam, pw); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `UPDATE users SET mfa_enabled_at = now() WHERE id = $1`, sam); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `UPDATE users SET mfa_enabled_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now') WHERE id = ?1`, sam); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `INSERT INTO recovery_codes (id, user_id, code_hash) VALUES ($1, $2, $3)`, uuid.Must(uuid.NewV7()), sam, make([]byte, 32)); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `INSERT INTO recovery_codes (id, user_id, code_hash) VALUES (?1, ?2, ?3)`, uuid.Must(uuid.NewV7()), sam, make([]byte, 32)); err != nil {
 		t.Fatal(err)
 	}
 	res, err := e.auth.Login(ctx, "sam", pw, auth.Meta{})
@@ -468,7 +463,7 @@ func TestResetMFA(t *testing.T) {
 		t.Errorf("pending MFA login survived the reset: %v", err)
 	}
 	var codes int
-	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM recovery_codes WHERE user_id = $1`, sam).Scan(&codes)
+	_ = e.pool.QueryRowContext(ctx, `SELECT count(*) FROM recovery_codes WHERE user_id = ?1`, sam).Scan(&codes)
 	if codes != 0 {
 		t.Errorf("%d recovery codes left", codes)
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/auth/authdb"
 	"github.com/kate-0713/linnet/internal/secretbox"
@@ -31,7 +31,7 @@ var (
 // DB is what the auth service needs: queries plus transactions.
 type DB interface {
 	authdb.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
+	InTx(ctx context.Context, fn func(*sql.Tx) error) error
 }
 
 // Config holds session and lockout policy. Zero fields take defaults.
@@ -174,10 +174,10 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Met
 		challenge *Challenge
 		directory bool
 	)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		row, err := q.LockLocalLogin(ctx, username)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			// Not a local account: perhaps a directory one.
 			directory = true
 			return nil
@@ -263,7 +263,7 @@ func isLocked(until *time.Time, now time.Time) bool {
 
 // recordFailure counts a failed password or second-factor attempt and locks
 // the identity once the policy says so.
-func (s *Service) recordFailure(ctx context.Context, q *authdb.Queries, identityID uuid.UUID, previous int32, now time.Time) error {
+func (s *Service) recordFailure(ctx context.Context, q *authdb.Queries, identityID uuid.UUID, previous int64, now time.Time) error {
 	failed := previous + 1
 	var until *time.Time
 	if lock := s.lockFor(int(failed)); lock > 0 {
@@ -331,7 +331,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 		return Session{}, ErrNoSession
 	}
 	row, err := s.q.GetSession(ctx, hashToken(token))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNoSession
 	}
 	if err != nil {
@@ -371,7 +371,7 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 }
 
 // PurgeSessions deletes expired and idle sessions and expired MFA
-// challenges. Safe on every replica.
+// challenges.
 func (s *Service) PurgeSessions(ctx context.Context) (int64, error) {
 	now := s.cfg.Now()
 	n, err := s.q.DeleteExpiredSessions(ctx, authdb.DeleteExpiredSessionsParams{Now: now, IdleCutoff: now.Add(-s.cfg.IdleTimeout)})

@@ -6,7 +6,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -15,11 +14,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/store"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -38,18 +36,15 @@ func (c *clock) Add(d time.Duration) {
 }
 
 type env struct {
-	pool  *pgxpool.Pool
+	pool  *store.DB
 	svc   *Service
 	clock *clock
 }
 
 func newEnv(t *testing.T) env {
 	t.Helper()
-	pool := pgtest.New(t)
+	pool := storetest.New(t)
 	ctx := context.Background()
-	if err := database.Migrate(ctx, pool, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
 	if err := rbac.NewStore(pool).EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -73,10 +68,10 @@ func (e env) addUser(t *testing.T, username, password string, h *Hasher) uuid.UU
 		t.Fatal(err)
 	}
 	id := uuid.Must(uuid.NewV7())
-	if _, err := e.pool.Exec(ctx, `INSERT INTO users (id, username, display_name) VALUES ($1, $2, 'Test')`, id, username); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `INSERT INTO users (id, username, display_name) VALUES (?1, ?2, 'Test')`, id, username); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `INSERT INTO identities (id, user_id, provider, subject, password_hash) VALUES ($1, $2, 'local', $2::uuid::text, $3)`,
+	if _, err := e.pool.ExecContext(ctx, `INSERT INTO identities (id, user_id, provider, subject, password_hash) VALUES (?1, ?2, 'local', ?2, ?3)`,
 		uuid.Must(uuid.NewV7()), id, hash); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +82,7 @@ func (e env) failures(t *testing.T, user uuid.UUID) (int, *time.Time) {
 	t.Helper()
 	var n int
 	var until *time.Time
-	if err := e.pool.QueryRow(context.Background(), `SELECT failed_attempts, locked_until FROM identities WHERE user_id = $1`, user).Scan(&n, &until); err != nil {
+	if err := e.pool.QueryRowContext(context.Background(), `SELECT failed_attempts, locked_until FROM identities WHERE user_id = ?1`, user).Scan(&n, &until); err != nil {
 		t.Fatal(err)
 	}
 	return n, until
@@ -101,10 +96,10 @@ func TestLogin(t *testing.T) {
 	ctx := context.Background()
 	kate := e.addUser(t, "Kate", pw, nil)
 	inactive := e.addUser(t, "gone", pw, nil)
-	if _, err := e.pool.Exec(ctx, `UPDATE users SET active = false WHERE id = $1`, inactive); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `UPDATE users SET active = false WHERE id = ?1`, inactive); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `UPDATE users SET email = 'kate@example.org' WHERE id = $1`, kate); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `UPDATE users SET email = 'kate@example.org' WHERE id = ?1`, kate); err != nil {
 		t.Fatal(err)
 	}
 
@@ -145,7 +140,7 @@ func TestLogin(t *testing.T) {
 			}
 			// The token itself is never stored.
 			var n int
-			if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE token_hash = $1`, []byte(s.Token)).Scan(&n); err != nil || n != 0 {
+			if err := e.pool.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE token_hash = ?1`, []byte(s.Token)).Scan(&n); err != nil || n != 0 {
 				t.Errorf("raw token found in sessions table (n=%d, err=%v)", n, err)
 			}
 		})
@@ -257,7 +252,7 @@ func TestLoginUpgradesWeakHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hash string
-	if err := e.pool.QueryRow(ctx, `SELECT password_hash FROM identities WHERE user_id = $1`, user).Scan(&hash); err != nil {
+	if err := e.pool.QueryRowContext(ctx, `SELECT password_hash FROM identities WHERE user_id = ?1`, user).Scan(&hash); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(hash, "m=64,t=1,p=1") {
@@ -284,7 +279,7 @@ func TestSessions(t *testing.T) {
 	lastSeen := func(id uuid.UUID) time.Time {
 		t.Helper()
 		var ts time.Time
-		if err := e.pool.QueryRow(ctx, `SELECT last_seen_at FROM sessions WHERE id = $1`, id).Scan(&ts); err != nil {
+		if err := e.pool.QueryRowContext(ctx, `SELECT last_seen_at FROM sessions WHERE id = ?1`, id).Scan(&ts); err != nil {
 			t.Fatal(err)
 		}
 		return ts
@@ -335,7 +330,7 @@ func TestSessions(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 		var n int
-		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE id = $1`, s.ID).Scan(&n)
+		_ = e.pool.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id = ?1`, s.ID).Scan(&n)
 		if n != 0 {
 			t.Error("dead session row not deleted")
 		}
@@ -357,10 +352,10 @@ func TestSessions(t *testing.T) {
 
 	t.Run("deactivating the user ends sessions", func(t *testing.T) {
 		s := login()
-		if _, err := e.pool.Exec(ctx, `UPDATE users SET active = false WHERE id = $1`, user); err != nil {
+		if _, err := e.pool.ExecContext(ctx, `UPDATE users SET active = false WHERE id = ?1`, user); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _, _ = e.pool.Exec(ctx, `UPDATE users SET active = true WHERE id = $1`, user) })
+		t.Cleanup(func() { _, _ = e.pool.ExecContext(ctx, `UPDATE users SET active = true WHERE id = ?1`, user) })
 		if _, err := e.svc.Authenticate(ctx, s.Token); !errors.Is(err, ErrNoSession) {
 			t.Fatalf("err = %v", err)
 		}
@@ -380,7 +375,7 @@ func TestSessions(t *testing.T) {
 	})
 
 	t.Run("purge removes only dead sessions", func(t *testing.T) {
-		if _, err := e.pool.Exec(ctx, `DELETE FROM sessions`); err != nil {
+		if _, err := e.pool.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
 			t.Fatal(err)
 		}
 		old := login()
@@ -466,7 +461,7 @@ func TestSetup(t *testing.T) {
 
 	t.Run("admin holds every permission in the new department", func(t *testing.T) {
 		var dept uuid.UUID
-		if err := e.pool.QueryRow(ctx, `SELECT id FROM departments WHERE slug = 'it'`).Scan(&dept); err != nil {
+		if err := e.pool.QueryRowContext(ctx, `SELECT id FROM departments WHERE slug = 'it'`).Scan(&dept); err != nil {
 			t.Fatal(err)
 		}
 		perms, err := rbac.NewStore(e.pool).PermissionsFor(ctx, admin.UserID, dept)
@@ -480,7 +475,7 @@ func TestSetup(t *testing.T) {
 
 	t.Run("setup is audited", func(t *testing.T) {
 		var actor string
-		if err := e.pool.QueryRow(ctx, `SELECT actor_username FROM audit_log WHERE action = 'system.setup_completed'`).Scan(&actor); err != nil || actor != "kate" {
+		if err := e.pool.QueryRowContext(ctx, `SELECT actor_username FROM audit_log WHERE action = 'system.setup_completed'`).Scan(&actor); err != nil || actor != "kate" {
 			t.Errorf("audit actor = %q (%v)", actor, err)
 		}
 	})

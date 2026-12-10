@@ -11,17 +11,17 @@ package departments
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/departments/departmentsdb"
+	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -45,7 +45,7 @@ var (
 // DB is what the service needs: queries plus transactions.
 type DB interface {
 	departmentsdb.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
+	InTx(ctx context.Context, fn func(*sql.Tx) error) error
 }
 
 // Service manages departments.
@@ -109,9 +109,8 @@ func validateCore(f validate.FieldErrors, name, slug, prefix *string) {
 
 // uniqueField turns a unique violation into a field error.
 func uniqueField(err error, fields map[string][2]string) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		if f, ok := fields[pgErr.ConstraintName]; ok {
+	if store.ConstraintOf(err) == store.Unique {
+		if f, ok := fields[store.UniqueTarget(err)]; ok {
 			return validate.FieldErrors{f[0]: f[1]}
 		}
 	}
@@ -119,8 +118,8 @@ func uniqueField(err error, fields map[string][2]string) error {
 }
 
 var deptUnique = map[string][2]string{
-	"departments_slug_key":          {"slug", "is already used by another department"},
-	"departments_ticket_prefix_key": {"ticket_prefix", "is already used by another department"},
+	"departments.slug":          {"slug", "is already used by another department"},
+	"departments.ticket_prefix": {"ticket_prefix", "is already used by another department"},
 }
 
 // Create adds a department (system admins).
@@ -131,7 +130,7 @@ func (s *Service) Create(ctx context.Context, actor audit.Actor, in Input) (Depa
 		return Department{}, err
 	}
 	id := uuid.Must(uuid.NewV7())
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		if err := s.q.WithTx(tx).InsertDepartment(ctx, departmentsdb.InsertDepartmentParams{
 			ID: id, Name: in.Name, Slug: in.Slug, TicketPrefix: in.TicketPrefix,
 		}); err != nil {
@@ -151,7 +150,7 @@ func (s *Service) Create(ctx context.Context, actor audit.Actor, in Input) (Depa
 // Get returns one department, archived or not.
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (Department, error) {
 	r, err := s.q.GetDepartment(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Department{}, ErrNotFound
 	}
 	if err != nil {
@@ -202,10 +201,10 @@ func (s *Service) Update(ctx context.Context, actor audit.Actor, isSystemAdmin b
 	if err := f.Err(); err != nil {
 		return Department{}, err
 	}
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.LockDepartment(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -231,9 +230,9 @@ func (s *Service) Update(ctx context.Context, actor audit.Actor, isSystemAdmin b
 			set("ticket_prefix", cur.TicketPrefix, *p.TicketPrefix)
 			next.TicketPrefix = *p.TicketPrefix
 		}
-		if p.AutoCloseDays != nil && int32(*p.AutoCloseDays) != cur.AutoCloseDays { //nolint:gosec // validated 1..365
+		if p.AutoCloseDays != nil && int64(*p.AutoCloseDays) != cur.AutoCloseDays {
 			set("auto_close_days", cur.AutoCloseDays, *p.AutoCloseDays)
-			next.AutoCloseDays = int32(*p.AutoCloseDays) //nolint:gosec // validated 1..365
+			next.AutoCloseDays = int64(*p.AutoCloseDays)
 		}
 		if len(after) == 0 {
 			return nil
@@ -255,10 +254,10 @@ func (s *Service) Update(ctx context.Context, actor audit.Actor, isSystemAdmin b
 // SetArchived archives or restores a department (system admins). Members
 // lose access while it's archived; its history is kept.
 func (s *Service) SetArchived(ctx context.Context, actor audit.Actor, id uuid.UUID, archived bool) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.LockDepartment(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {

@@ -41,7 +41,7 @@ type providerJSON struct {
 	Name           string `json:"name"`
 	Enabled        bool   `json:"enabled"`
 	LinkByUsername bool   `json:"link_by_username"`
-	Position       int32  `json:"position"`
+	Position       int64  `json:"position"`
 	Config         any    `json:"config"`
 	// RedirectURI (OIDC) is what to register with the provider.
 	RedirectURI string `json:"redirect_uri,omitempty"`
@@ -76,7 +76,7 @@ type providerRequest struct {
 	Name           *string          `json:"name"`
 	Enabled        *bool            `json:"enabled"`
 	LinkByUsername *bool            `json:"link_by_username"`
-	Position       *int32           `json:"position"`
+	Position       *int64           `json:"position"`
 	Preset         string           `json:"preset"`
 	Config         json.RawMessage  `json:"config"`
 	BindPassword   optional[string] `json:"bind_password"`

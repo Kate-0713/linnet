@@ -47,7 +47,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # Integration tests start Postgres with Testcontainers (Docker is on the runner).
+      # Integration tests use temporary SQLite databases: no services needed.
       - run: go test -race -count=1 ./...
 
   web:

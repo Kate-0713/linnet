@@ -7,31 +7,22 @@ package rbacdb
 
 import (
 	"context"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/kate-0713/linnet/internal/store"
 )
-
-const adminGuardLock = `-- name: AdminGuardLock :exec
-SELECT pg_advisory_xact_lock($1::bigint)
-`
-
-// Serialises every change that could remove the last active system admin
-// (revoking the role here, deactivating a user in accounts).
-func (q *Queries) AdminGuardLock(ctx context.Context, key int64) error {
-	_, err := q.db.Exec(ctx, adminGuardLock, key)
-	return err
-}
 
 const countOtherActiveSystemAdmins = `-- name: CountOtherActiveSystemAdmins :one
 SELECT count(DISTINCT u.id)
 FROM users u
 JOIN user_global_roles g ON g.user_id = u.id
 JOIN roles r ON r.id = g.role_id
-WHERE r.key = 'system.admin' AND u.active AND u.id <> $1
+WHERE r.key = 'system.admin' AND u.active AND u.id <> ?1
 `
 
 func (q *Queries) CountOtherActiveSystemAdmins(ctx context.Context, userID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countOtherActiveSystemAdmins, userID)
+	row := q.db.QueryRowContext(ctx, countOtherActiveSystemAdmins, userID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -39,37 +30,39 @@ func (q *Queries) CountOtherActiveSystemAdmins(ctx context.Context, userID uuid.
 
 const deleteCustomRole = `-- name: DeleteCustomRole :execrows
 DELETE FROM roles
-WHERE id = $1 AND NOT built_in
+WHERE id = ?1 AND NOT built_in
 `
 
 func (q *Queries) DeleteCustomRole(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteCustomRole, id)
+	result, err := q.db.ExecContext(ctx, deleteCustomRole, id)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const getGlobalPermissionInputs = `-- name: GetGlobalPermissionInputs :one
 SELECT u.active,
-       COALESCE((
-           SELECT array_agg(DISTINCT p ORDER BY p)
-           FROM user_global_roles g
-           JOIN roles r ON r.id = g.role_id
-           CROSS JOIN LATERAL unnest(r.permissions) AS p
-           WHERE g.user_id = u.id
-       ), '{}')::text[] AS global_permissions
+       CAST(COALESCE((
+           SELECT json_group_array(perm) FROM (
+               SELECT DISTINCT p.value AS perm
+               FROM user_global_roles g
+               JOIN roles r ON r.id = g.role_id, json_each(r.permissions) AS p
+               WHERE g.user_id = u.id
+               ORDER BY perm
+           )
+       ), '[]') AS text_list) AS global_permissions
 FROM users u
-WHERE u.id = $1
+WHERE u.id = ?1
 `
 
 type GetGlobalPermissionInputsRow struct {
 	Active            bool
-	GlobalPermissions []string
+	GlobalPermissions store.StringList
 }
 
 func (q *Queries) GetGlobalPermissionInputs(ctx context.Context, userID uuid.UUID) (GetGlobalPermissionInputsRow, error) {
-	row := q.db.QueryRow(ctx, getGlobalPermissionInputs, userID)
+	row := q.db.QueryRowContext(ctx, getGlobalPermissionInputs, userID)
 	var i GetGlobalPermissionInputsRow
 	err := row.Scan(&i.Active, &i.GlobalPermissions)
 	return i, err
@@ -78,23 +71,27 @@ func (q *Queries) GetGlobalPermissionInputs(ctx context.Context, userID uuid.UUI
 const getPermissionInputs = `-- name: GetPermissionInputs :one
 SELECT
     u.active                                AS user_active,
-    (d.archived_at IS NOT NULL)::boolean    AS department_archived,
-    COALESCE((
+    CAST(d.archived_at IS NOT NULL AS BOOLEAN)    AS department_archived,
+    CAST(COALESCE((
         SELECT r.permissions
         FROM memberships m
         JOIN roles r ON r.id = m.role_id
         WHERE m.user_id = u.id AND m.department_id = d.id
-    ), '{}')::text[]                        AS department_permissions,
-    COALESCE((
-        SELECT array_agg(DISTINCT p ORDER BY p)
-        FROM user_global_roles g
-        JOIN roles r ON r.id = g.role_id
-        CROSS JOIN LATERAL unnest(r.permissions) AS p
-        WHERE g.user_id = u.id
-    ), '{}')::text[]                        AS global_permissions
+    ), '[]') AS text_list)                  AS department_permissions,
+    CAST(COALESCE((
+        -- An ORDER BY in the subquery stops SQLite flattening it into
+        -- the aggregate, so the array comes out sorted.
+        SELECT json_group_array(perm) FROM (
+            SELECT DISTINCT p.value AS perm
+            FROM user_global_roles g
+            JOIN roles r ON r.id = g.role_id, json_each(r.permissions) AS p
+            WHERE g.user_id = u.id
+            ORDER BY perm
+        )
+    ), '[]') AS text_list)                  AS global_permissions
 FROM users u
 CROSS JOIN departments d
-WHERE u.id = $1 AND d.id = $2
+WHERE u.id = ?1 AND d.id = ?2
 `
 
 type GetPermissionInputsParams struct {
@@ -105,14 +102,14 @@ type GetPermissionInputsParams struct {
 type GetPermissionInputsRow struct {
 	UserActive            bool
 	DepartmentArchived    bool
-	DepartmentPermissions []string
-	GlobalPermissions     []string
+	DepartmentPermissions store.StringList
+	GlobalPermissions     store.StringList
 }
 
 // Everything needed to resolve a user's permissions in one department, in
 // one round trip. No row means the user or the department does not exist.
 func (q *Queries) GetPermissionInputs(ctx context.Context, arg GetPermissionInputsParams) (GetPermissionInputsRow, error) {
-	row := q.db.QueryRow(ctx, getPermissionInputs, arg.UserID, arg.DepartmentID)
+	row := q.db.QueryRowContext(ctx, getPermissionInputs, arg.UserID, arg.DepartmentID)
 	var i GetPermissionInputsRow
 	err := row.Scan(
 		&i.UserActive,
@@ -124,7 +121,7 @@ func (q *Queries) GetPermissionInputs(ctx context.Context, arg GetPermissionInpu
 }
 
 const getRole = `-- name: GetRole :one
-SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles WHERE id = $1
+SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles WHERE id = ?1
 `
 
 type GetRoleRow struct {
@@ -132,13 +129,13 @@ type GetRoleRow struct {
 	Key         *string
 	Name        string
 	Scope       string
-	Permissions []string
+	Permissions store.StringList
 	BuiltIn     bool
 	RequireMfa  bool
 }
 
 func (q *Queries) GetRole(ctx context.Context, id uuid.UUID) (GetRoleRow, error) {
-	row := q.db.QueryRow(ctx, getRole, id)
+	row := q.db.QueryRowContext(ctx, getRole, id)
 	var i GetRoleRow
 	err := row.Scan(
 		&i.ID,
@@ -153,7 +150,7 @@ func (q *Queries) GetRole(ctx context.Context, id uuid.UUID) (GetRoleRow, error)
 }
 
 const grantGlobalRole = `-- name: GrantGlobalRole :execrows
-INSERT INTO user_global_roles (user_id, role_id) VALUES ($1, $2)
+INSERT INTO user_global_roles (user_id, role_id) VALUES (?1, ?2)
 ON CONFLICT DO NOTHING
 `
 
@@ -163,16 +160,16 @@ type GrantGlobalRoleParams struct {
 }
 
 func (q *Queries) GrantGlobalRole(ctx context.Context, arg GrantGlobalRoleParams) (int64, error) {
-	result, err := q.db.Exec(ctx, grantGlobalRole, arg.UserID, arg.RoleID)
+	result, err := q.db.ExecContext(ctx, grantGlobalRole, arg.UserID, arg.RoleID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const insertBuiltinRole = `-- name: InsertBuiltinRole :exec
 INSERT INTO roles (id, key, name, scope, permissions, builtin_baseline, built_in, require_mfa)
-VALUES ($1, $2::text, $3, $4, $5, $5, true, $6)
+VALUES (?1, CAST(?2 AS TEXT), ?3, ?4, ?5, ?5, 1, ?6)
 ON CONFLICT (key) DO NOTHING
 `
 
@@ -181,14 +178,14 @@ type InsertBuiltinRoleParams struct {
 	Key         string
 	Name        string
 	Scope       string
-	Permissions []string
+	Permissions store.StringList
 	RequireMfa  bool
 }
 
 // Creates a built-in role on first start; an existing one is left to
 // MergeBuiltinRole.
 func (q *Queries) InsertBuiltinRole(ctx context.Context, arg InsertBuiltinRoleParams) error {
-	_, err := q.db.Exec(ctx, insertBuiltinRole,
+	_, err := q.db.ExecContext(ctx, insertBuiltinRole,
 		arg.ID,
 		arg.Key,
 		arg.Name,
@@ -201,19 +198,19 @@ func (q *Queries) InsertBuiltinRole(ctx context.Context, arg InsertBuiltinRolePa
 
 const insertCustomRole = `-- name: InsertCustomRole :exec
 INSERT INTO roles (id, name, scope, permissions, require_mfa)
-VALUES ($1, $2, $3, $4, $5)
+VALUES (?1, ?2, ?3, ?4, ?5)
 `
 
 type InsertCustomRoleParams struct {
 	ID          uuid.UUID
 	Name        string
 	Scope       string
-	Permissions []string
+	Permissions store.StringList
 	RequireMfa  bool
 }
 
 func (q *Queries) InsertCustomRole(ctx context.Context, arg InsertCustomRoleParams) error {
-	_, err := q.db.Exec(ctx, insertCustomRole,
+	_, err := q.db.ExecContext(ctx, insertCustomRole,
 		arg.ID,
 		arg.Name,
 		arg.Scope,
@@ -226,12 +223,12 @@ func (q *Queries) InsertCustomRole(ctx context.Context, arg InsertCustomRolePara
 const listDepartmentsFor = `-- name: ListDepartmentsFor :many
 SELECT d.id, d.name, d.slug, d.ticket_prefix
 FROM departments d
-JOIN users u ON u.id = $1
+JOIN users u ON u.id = ?1
 WHERE u.active
   AND d.archived_at IS NULL
   AND (EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.department_id = d.id)
     OR EXISTS (SELECT 1 FROM user_global_roles g JOIN roles r ON r.id = g.role_id
-               WHERE g.user_id = u.id AND cardinality(r.permissions) > 0))
+               WHERE g.user_id = u.id AND json_array_length(r.permissions) > 0))
 ORDER BY d.name
 `
 
@@ -245,7 +242,7 @@ type ListDepartmentsForRow struct {
 // Departments a user can open: every active department for holders of a
 // global role with any permission, otherwise those they're a member of.
 func (q *Queries) ListDepartmentsFor(ctx context.Context, userID uuid.UUID) ([]ListDepartmentsForRow, error) {
-	rows, err := q.db.Query(ctx, listDepartmentsFor, userID)
+	rows, err := q.db.QueryContext(ctx, listDepartmentsFor, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -263,6 +260,9 @@ func (q *Queries) ListDepartmentsFor(ctx context.Context, userID uuid.UUID) ([]L
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -273,7 +273,7 @@ const listGlobalRoleGrants = `-- name: ListGlobalRoleGrants :many
 SELECT g.user_id, r.id AS role_id, r.key, r.name
 FROM user_global_roles g
 JOIN roles r ON r.id = g.role_id
-WHERE g.user_id = ANY($1::uuid[])
+WHERE g.user_id IN (/*SLICE:user_ids*/?)
 ORDER BY r.name
 `
 
@@ -285,7 +285,17 @@ type ListGlobalRoleGrantsRow struct {
 }
 
 func (q *Queries) ListGlobalRoleGrants(ctx context.Context, userIds []uuid.UUID) ([]ListGlobalRoleGrantsRow, error) {
-	rows, err := q.db.Query(ctx, listGlobalRoleGrants, userIds)
+	query := listGlobalRoleGrants
+	var queryParams []interface{}
+	if len(userIds) > 0 {
+		for _, v := range userIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:user_ids*/?", strings.Repeat(",?", len(userIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:user_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}
@@ -303,6 +313,9 @@ func (q *Queries) ListGlobalRoleGrants(ctx context.Context, userIds []uuid.UUID)
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -318,13 +331,13 @@ type ListRolesRow struct {
 	Key         *string
 	Name        string
 	Scope       string
-	Permissions []string
+	Permissions store.StringList
 	BuiltIn     bool
 	RequireMfa  bool
 }
 
 func (q *Queries) ListRoles(ctx context.Context) ([]ListRolesRow, error) {
-	rows, err := q.db.Query(ctx, listRoles)
+	rows, err := q.db.QueryContext(ctx, listRoles)
 	if err != nil {
 		return nil, err
 	}
@@ -345,6 +358,9 @@ func (q *Queries) ListRoles(ctx context.Context) ([]ListRolesRow, error) {
 		}
 		items = append(items, i)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -354,18 +370,17 @@ func (q *Queries) ListRoles(ctx context.Context) ([]ListRolesRow, error) {
 const lockBuiltinRole = `-- name: LockBuiltinRole :one
 SELECT id, permissions, builtin_baseline
 FROM roles
-WHERE key = $1::text
-FOR UPDATE
+WHERE key = CAST(?1 AS TEXT)
 `
 
 type LockBuiltinRoleRow struct {
 	ID              uuid.UUID
-	Permissions     []string
-	BuiltinBaseline []string
+	Permissions     store.StringList
+	BuiltinBaseline store.StringList
 }
 
 func (q *Queries) LockBuiltinRole(ctx context.Context, key string) (LockBuiltinRoleRow, error) {
-	row := q.db.QueryRow(ctx, lockBuiltinRole, key)
+	row := q.db.QueryRowContext(ctx, lockBuiltinRole, key)
 	var i LockBuiltinRoleRow
 	err := row.Scan(&i.ID, &i.Permissions, &i.BuiltinBaseline)
 	return i, err
@@ -374,8 +389,7 @@ func (q *Queries) LockBuiltinRole(ctx context.Context, key string) (LockBuiltinR
 const lockRole = `-- name: LockRole :one
 SELECT id, key, scope, built_in
 FROM roles
-WHERE id = $1
-FOR UPDATE
+WHERE id = ?1
 `
 
 type LockRoleRow struct {
@@ -386,7 +400,7 @@ type LockRoleRow struct {
 }
 
 func (q *Queries) LockRole(ctx context.Context, id uuid.UUID) (LockRoleRow, error) {
-	row := q.db.QueryRow(ctx, lockRole, id)
+	row := q.db.QueryRowContext(ctx, lockRole, id)
 	var i LockRoleRow
 	err := row.Scan(
 		&i.ID,
@@ -398,18 +412,18 @@ func (q *Queries) LockRole(ctx context.Context, id uuid.UUID) (LockRoleRow, erro
 }
 
 const lockUserActive = `-- name: LockUserActive :one
-SELECT active FROM users WHERE id = $1 FOR UPDATE
+SELECT active FROM users WHERE id = ?1
 `
 
 func (q *Queries) LockUserActive(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, lockUserActive, id)
+	row := q.db.QueryRowContext(ctx, lockUserActive, id)
 	var active bool
 	err := row.Scan(&active)
 	return active, err
 }
 
 const revokeGlobalRole = `-- name: RevokeGlobalRole :execrows
-DELETE FROM user_global_roles WHERE user_id = $1 AND role_id = $2
+DELETE FROM user_global_roles WHERE user_id = ?1 AND role_id = ?2
 `
 
 type RevokeGlobalRoleParams struct {
@@ -418,19 +432,19 @@ type RevokeGlobalRoleParams struct {
 }
 
 func (q *Queries) RevokeGlobalRole(ctx context.Context, arg RevokeGlobalRoleParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeGlobalRole, arg.UserID, arg.RoleID)
+	result, err := q.db.ExecContext(ctx, revokeGlobalRole, arg.UserID, arg.RoleID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const roleIsBuiltin = `-- name: RoleIsBuiltin :one
-SELECT built_in FROM roles WHERE id = $1
+SELECT built_in FROM roles WHERE id = ?1
 `
 
 func (q *Queries) RoleIsBuiltin(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, roleIsBuiltin, id)
+	row := q.db.QueryRowContext(ctx, roleIsBuiltin, id)
 	var built_in bool
 	err := row.Scan(&built_in)
 	return built_in, err
@@ -438,23 +452,23 @@ func (q *Queries) RoleIsBuiltin(ctx context.Context, id uuid.UUID) (bool, error)
 
 const setBuiltinRolePermissions = `-- name: SetBuiltinRolePermissions :exec
 UPDATE roles
-SET permissions = $1, builtin_baseline = $2
-WHERE id = $3
+SET permissions = ?1, builtin_baseline = ?2
+WHERE id = ?3
 `
 
 type SetBuiltinRolePermissionsParams struct {
-	Permissions []string
-	Baseline    []string
+	Permissions store.StringList
+	Baseline    store.StringList
 	ID          uuid.UUID
 }
 
 func (q *Queries) SetBuiltinRolePermissions(ctx context.Context, arg SetBuiltinRolePermissionsParams) error {
-	_, err := q.db.Exec(ctx, setBuiltinRolePermissions, arg.Permissions, arg.Baseline, arg.ID)
+	_, err := q.db.ExecContext(ctx, setBuiltinRolePermissions, arg.Permissions, arg.Baseline, arg.ID)
 	return err
 }
 
 const setRoleRequireMFA = `-- name: SetRoleRequireMFA :execrows
-UPDATE roles SET require_mfa = $1 WHERE id = $2
+UPDATE roles SET require_mfa = ?1 WHERE id = ?2
 `
 
 type SetRoleRequireMFAParams struct {
@@ -465,26 +479,26 @@ type SetRoleRequireMFAParams struct {
 // Allowed on every role, including locked built-ins: it is a security
 // policy, not part of the role's permissions.
 func (q *Queries) SetRoleRequireMFA(ctx context.Context, arg SetRoleRequireMFAParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setRoleRequireMFA, arg.RequireMfa, arg.ID)
+	result, err := q.db.ExecContext(ctx, setRoleRequireMFA, arg.RequireMfa, arg.ID)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected(), nil
+	return result.RowsAffected()
 }
 
 const updateRole = `-- name: UpdateRole :exec
 UPDATE roles
-SET name = $1, permissions = $2
-WHERE id = $3
+SET name = ?1, permissions = ?2
+WHERE id = ?3
 `
 
 type UpdateRoleParams struct {
 	Name        string
-	Permissions []string
+	Permissions store.StringList
 	ID          uuid.UUID
 }
 
 func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) error {
-	_, err := q.db.Exec(ctx, updateRole, arg.Name, arg.Permissions, arg.ID)
+	_, err := q.db.ExecContext(ctx, updateRole, arg.Name, arg.Permissions, arg.ID)
 	return err
 }

@@ -124,7 +124,7 @@ func TestDepartmentAdminOverHTTP(t *testing.T) {
 
 	t.Run("group mappings", func(t *testing.T) {
 		provider := uuid.Must(uuid.NewV7())
-		if _, err := admin.pool.Exec(t.Context(), `INSERT INTO auth_providers (id, kind, name) VALUES ($1, 'ldap', 'Client A AD')`, provider); err != nil {
+		if _, err := admin.pool.ExecContext(t.Context(), `INSERT INTO auth_providers (id, kind, name) VALUES (?1, 'ldap', 'Client A AD')`, provider); err != nil {
 			t.Fatal(err)
 		}
 		in := map[string]any{"provider_id": provider, "group_name": "Staff", "role_id": dana.roleID("requester"), "precedence": 1}

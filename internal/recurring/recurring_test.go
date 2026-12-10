@@ -12,13 +12,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kate-0713/linnet/internal/audit"
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/store"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/validate"
 )
@@ -48,7 +47,7 @@ func at(s string) time.Time {
 // world: IT (admin, tech, req) and Facilities (facTech).
 type world struct {
 	t                         *testing.T
-	pool                      *pgxpool.Pool
+	pool                      *store.DB
 	clock                     *clock
 	svc                       *recurring.Service
 	tickets                   *tickets.Service
@@ -60,12 +59,9 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	pool := pgtest.New(t)
+	pool := storetest.New(t)
 	ctx := context.Background()
 	log := slog.New(slog.DiscardHandler)
-	if err := database.Migrate(ctx, pool, log); err != nil {
-		t.Fatal(err)
-	}
 	store := rbac.NewStore(pool)
 	if err := store.EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
@@ -86,27 +82,27 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) exec(sql string, args ...any) {
 	w.t.Helper()
-	if _, err := w.pool.Exec(context.Background(), sql, args...); err != nil {
+	if _, err := w.pool.ExecContext(context.Background(), sql, args...); err != nil {
 		w.t.Fatalf("%s: %v", sql, err)
 	}
 }
 
 func (w *world) dept(slug, prefix string) uuid.UUID {
 	id := uuid.Must(uuid.NewV7())
-	w.exec(`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, $2, $2, $3)`, id, slug, prefix)
+	w.exec(`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, ?2, ?2, ?3)`, id, slug, prefix)
 	return id
 }
 
 func (w *world) user(name string, dept uuid.UUID, role string) uuid.UUID {
 	id := uuid.Must(uuid.NewV7())
-	w.exec(`INSERT INTO users (id, username, display_name) VALUES ($1, $2, $2)`, id, name)
-	w.exec(`INSERT INTO memberships (user_id, department_id, role_id) SELECT $1, $2, id FROM roles WHERE key = $3`, id, dept, role)
+	w.exec(`INSERT INTO users (id, username, display_name) VALUES (?1, ?2, ?2)`, id, name)
+	w.exec(`INSERT INTO memberships (user_id, department_id, role_id) SELECT ?1, ?2, id FROM roles WHERE key = ?3`, id, dept, role)
 	return id
 }
 
 func (w *world) category(dept uuid.UUID, name string) uuid.UUID {
 	id := uuid.Must(uuid.NewV7())
-	w.exec(`INSERT INTO categories (id, department_id, name) VALUES ($1, $2, $3)`, id, dept, name)
+	w.exec(`INSERT INTO categories (id, department_id, name) VALUES (?1, ?2, ?3)`, id, dept, name)
 	return id
 }
 
@@ -199,7 +195,7 @@ func TestTemplateValidation(t *testing.T) {
 	ctx := context.Background()
 	itCat, facCat := w.category(w.it, "Hardware"), w.category(w.fac, "Doors")
 	archived := w.category(w.it, "Old")
-	w.exec(`UPDATE categories SET archived_at = now() WHERE id = $1`, archived)
+	w.exec(`UPDATE categories SET archived_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now') WHERE id = ?1`, archived)
 	w.template("Backups", recurring.TemplatePatch{})
 
 	tests := []struct {
@@ -212,7 +208,7 @@ func TestTemplateValidation(t *testing.T) {
 		{"no title", recurring.TemplatePatch{Name: ptr("a")}, "title"},
 		{"bad impact", recurring.TemplatePatch{Name: ptr("a"), Title: ptr("x"), Impact: ptr(tickets.Level("huge"))}, "impact"},
 		{"bad priority", recurring.TemplatePatch{Name: ptr("a"), Title: ptr("x"), Priority: set(tickets.Priority("asap"))}, "priority"},
-		{"due too soon", recurring.TemplatePatch{Name: ptr("a"), Title: ptr("x"), DueAfterHours: set(int32(0))}, "due_after_hours"},
+		{"due too soon", recurring.TemplatePatch{Name: ptr("a"), Title: ptr("x"), DueAfterHours: set(int64(0))}, "due_after_hours"},
 		{"another department's category", recurring.TemplatePatch{Name: ptr("a"), Title: ptr("x"), Category: set(facCat)}, "category_id"},
 		{"archived category", recurring.TemplatePatch{Name: ptr("a"), Title: ptr("x"), Category: set(archived)}, "category_id"},
 		{"requester as assignee", recurring.TemplatePatch{Name: ptr("a"), Title: ptr("x"), Assignee: set(w.req)}, "assignee_id"},
@@ -229,7 +225,7 @@ func TestTemplateValidation(t *testing.T) {
 	full := w.template("Monthly patching", recurring.TemplatePatch{
 		Title: ptr("Patch servers"), Description: ptr("Run the patch checklist"),
 		Impact: ptr(tickets.LevelHigh), Urgency: ptr(tickets.LevelLow), Priority: set(tickets.PriorityCritical),
-		Category: set(itCat), Assignee: set(w.tech), Requester: ptr(w.req), DueAfterHours: set(int32(48)),
+		Category: set(itCat), Assignee: set(w.tech), Requester: ptr(w.req), DueAfterHours: set(int64(48)),
 	})
 	if full.RequesterID != w.req || *full.AssigneeID != w.tech || *full.Priority != tickets.PriorityCritical || *full.DueAfterHours != 48 {
 		t.Errorf("template = %+v", full)
@@ -266,7 +262,7 @@ func TestTemplateValidation(t *testing.T) {
 	})
 
 	var n int
-	_ = w.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action LIKE 'recurring.template_%'`).Scan(&n)
+	_ = w.pool.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action LIKE 'recurring.template_%'`).Scan(&n)
 	if n != 4 {
 		t.Errorf("audit entries = %d, want 4", n)
 	}
@@ -343,7 +339,7 @@ func TestRunDue(t *testing.T) {
 	cat := w.category(w.it, "Servers")
 	tpl := w.template("Backups", recurring.TemplatePatch{
 		Title: ptr("Check backups"), Description: ptr("See the runbook"), Impact: ptr(tickets.LevelHigh),
-		Category: set(cat), Assignee: set(w.tech), Requester: ptr(w.req), DueAfterHours: set(int32(24)),
+		Category: set(cat), Assignee: set(w.tech), Requester: ptr(w.req), DueAfterHours: set(int64(24)),
 	})
 	s := w.schedule(tpl.ID, "FREQ=DAILY", "2026-12-01T09:00", nil)
 
@@ -457,9 +453,9 @@ func TestScheduleLifecycle(t *testing.T) {
 
 	t.Run("a stale assignee is dropped, not fatal", func(t *testing.T) {
 		s := w.schedule(tpl.ID, "FREQ=DAILY", "2026-12-10T09:00", nil)
-		w.exec(`DELETE FROM memberships WHERE user_id = $1`, w.tech)
+		w.exec(`DELETE FROM memberships WHERE user_id = ?1`, w.tech)
 		t.Cleanup(func() {
-			w.exec(`INSERT INTO memberships (user_id, department_id, role_id) SELECT $1, $2, id FROM roles WHERE key = 'technician'`, w.tech, w.it)
+			w.exec(`INSERT INTO memberships (user_id, department_id, role_id) SELECT ?1, ?2, id FROM roles WHERE key = 'technician'`, w.tech, w.it)
 		})
 		w.clock.Set(at("2026-12-10T09:00"))
 		w.run(recurring.RunResult{Created: 1})
@@ -490,10 +486,10 @@ func TestScheduleLifecycle(t *testing.T) {
 
 	t.Run("archived departments wait, then catch up once", func(t *testing.T) {
 		s := w.schedule(tpl.ID, "FREQ=DAILY", "2026-12-15T09:00", nil)
-		w.exec(`UPDATE departments SET archived_at = now() WHERE id = $1`, w.it)
+		w.exec(`UPDATE departments SET archived_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now') WHERE id = ?1`, w.it)
 		w.clock.Set(at("2026-12-17T10:00"))
 		w.run(recurring.RunResult{})
-		w.exec(`UPDATE departments SET archived_at = NULL WHERE id = $1`, w.it)
+		w.exec(`UPDATE departments SET archived_at = NULL WHERE id = ?1`, w.it)
 		w.run(recurring.RunResult{Created: 1})
 		if tk := w.raised(s.ID); len(tk) != 1 || !tk[0].CatchUp {
 			t.Errorf("raised = %+v", tk)
@@ -504,7 +500,7 @@ func TestScheduleLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		var n int
-		_ = w.pool.QueryRow(ctx, `SELECT count(*) FROM tickets WHERE template_id = $1 AND schedule_id IS NULL`, tpl.ID).Scan(&n)
+		_ = w.pool.QueryRowContext(ctx, `SELECT count(*) FROM tickets WHERE template_id = ?1 AND schedule_id IS NULL`, tpl.ID).Scan(&n)
 		if n == 0 {
 			t.Error("tickets lost their template link or were deleted")
 		}

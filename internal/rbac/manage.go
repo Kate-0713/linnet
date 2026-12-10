@@ -5,22 +5,17 @@ package rbac
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/rbac/rbacdb"
 	"github.com/kate-0713/linnet/internal/validate"
 )
-
-// AdminGuardKey is the advisory-lock key that serialises every change that
-// could leave no active system admin: revoking the role here and
-// deactivating a user in package accounts. Both must use this key.
-const AdminGuardKey = 0x6c696e6e65740002
 
 var (
 	// ErrUserNotFound means no user has the ID.
@@ -47,7 +42,7 @@ func (s *Store) CreateRole(ctx context.Context, actor audit.Actor, name string, 
 	}
 	id := uuid.Must(uuid.NewV7())
 	sorted := sortedStrings(perms)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		err := s.q.WithTx(tx).InsertCustomRole(ctx, rbacdb.InsertCustomRoleParams{
 			ID: id, Name: name, Scope: string(scope), Permissions: sorted, RequireMfa: requireMFA,
 		})
@@ -71,7 +66,7 @@ func (s *Store) CreateRole(ctx context.Context, actor audit.Actor, name string, 
 // GetRole returns one role.
 func (s *Store) GetRole(ctx context.Context, id uuid.UUID) (Role, error) {
 	r, err := s.q.GetRole(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Role{}, ErrRoleNotFound
 	}
 	if err != nil {
@@ -97,13 +92,13 @@ func (s *Store) GrantGlobalRole(ctx context.Context, actor audit.Actor, userID, 
 	if userID == actor.UserID {
 		return ErrSelf
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		role, err := s.globalRole(ctx, q, roleID)
 		if err != nil {
 			return err
 		}
-		if _, err := q.LockUserActive(ctx, userID); errors.Is(err, pgx.ErrNoRows) {
+		if _, err := q.LockUserActive(ctx, userID); errors.Is(err, sql.ErrNoRows) {
 			return ErrUserNotFound
 		} else if err != nil {
 			return fmt.Errorf("load user: %w", err)
@@ -125,17 +120,17 @@ func (s *Store) RevokeGlobalRole(ctx context.Context, actor audit.Actor, userID,
 	if userID == actor.UserID {
 		return ErrSelf
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
+		// A write transaction holds the database's single write lock from
+		// its first statement (ADR 14), so this check and the revoke can't
+		// interleave with another revoke or a deactivation.
 		q := s.q.WithTx(tx)
-		if err := q.AdminGuardLock(ctx, AdminGuardKey); err != nil {
-			return fmt.Errorf("admin guard: %w", err)
-		}
 		role, err := s.globalRole(ctx, q, roleID)
 		if err != nil {
 			return err
 		}
 		active, err := q.LockUserActive(ctx, userID)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrUserNotFound
 		}
 		if err != nil {
@@ -163,7 +158,7 @@ func (s *Store) RevokeGlobalRole(ctx context.Context, actor audit.Actor, userID,
 
 func (s *Store) globalRole(ctx context.Context, q *rbacdb.Queries, roleID uuid.UUID) (rbacdb.GetRoleRow, error) {
 	r, err := q.GetRole(ctx, roleID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrRoleNotFound
 	}
 	if err != nil {

@@ -5,12 +5,12 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth/authdb"
@@ -133,7 +133,7 @@ func (s *Service) linkFallback(ctx context.Context, userID uuid.UUID, username, 
 
 // countFailure records a failed directory password for an identity.
 func (s *Service) countFailure(ctx context.Context, identityID uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		n, err := q.LockIdentityFailures(ctx, identityID)
 		if err != nil {
@@ -159,10 +159,10 @@ func (s *Service) SignIn(ctx context.Context, ext ExternalIdentity, meta Meta, m
 		return LoginResult{}, errors.New("auth: external identity without a subject")
 	}
 	var res LoginResult
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		pol, err := q.GetProviderPolicy(ctx, ext.ProviderID)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (!pol.Enabled || pol.Kind != ext.Kind)) {
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (!pol.Enabled || pol.Kind != ext.Kind)) {
 			return ErrProviderDisabled
 		}
 		if err != nil {
@@ -185,7 +185,7 @@ func (s *Service) SignIn(ctx context.Context, ext ExternalIdentity, meta Meta, m
 				return ErrInvalidCredentials
 			}
 			userID, identityID, mfaEnabled = cur.UserID, cur.IdentityID, cur.MfaEnabled
-		case errors.Is(err, pgx.ErrNoRows):
+		case errors.Is(err, sql.ErrNoRows):
 			userID, identityID, mfaEnabled, err = s.firstSignIn(ctx, tx, q, ext, pol.LinkByUsername, mappings, meta)
 			if err != nil {
 				return err
@@ -229,7 +229,7 @@ func (s *Service) SignIn(ctx context.Context, ext ExternalIdentity, meta Meta, m
 
 // firstSignIn links or creates the account for an identity seen for the
 // first time.
-func (s *Service) firstSignIn(ctx context.Context, tx pgx.Tx, q *authdb.Queries, ext ExternalIdentity, linkByUsername bool,
+func (s *Service) firstSignIn(ctx context.Context, tx *sql.Tx, q *authdb.Queries, ext ExternalIdentity, linkByUsername bool,
 	mappings []authdb.ProviderMappingsRow, meta Meta,
 ) (userID, identityID uuid.UUID, mfaEnabled bool, err error) {
 	identityID = uuid.Must(uuid.NewV7())
@@ -271,7 +271,7 @@ func (s *Service) firstSignIn(ctx context.Context, tx pgx.Tx, q *authdb.Queries,
 				"local_password_removed": removed > 0},
 		})
 		return existing.ID, identityID, existing.MfaEnabled, err
-	case !errors.Is(err, pgx.ErrNoRows):
+	case !errors.Is(err, sql.ErrNoRows):
 		return uuid.Nil, uuid.Nil, false, fmt.Errorf("look up username: %w", err)
 	}
 
@@ -338,7 +338,7 @@ func strEq(a, b *string) bool {
 }
 
 // syncGroups applies group mappings to the user's department roles.
-func (s *Service) syncGroups(ctx context.Context, tx pgx.Tx, q *authdb.Queries, actor audit.Actor, userID uuid.UUID,
+func (s *Service) syncGroups(ctx context.Context, tx *sql.Tx, q *authdb.Queries, actor audit.Actor, userID uuid.UUID,
 	ext ExternalIdentity, mappings []authdb.ProviderMappingsRow,
 ) error {
 	if len(mappings) == 0 || ext.GroupsIncomplete {

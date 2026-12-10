@@ -23,7 +23,7 @@ import (
 	"github.com/kate-0713/linnet/internal/tickets"
 )
 
-// Pinger reports whether a dependency (Postgres) is reachable.
+// Pinger reports whether a dependency (the database) is reachable.
 type Pinger interface {
 	Ping(ctx context.Context) error
 }

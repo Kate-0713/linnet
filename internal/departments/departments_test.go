@@ -7,34 +7,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kate-0713/linnet/internal/audit"
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/store"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
 type env struct {
 	t     *testing.T
-	pool  *pgxpool.Pool
+	pool  *store.DB
 	svc   *departments.Service
 	actor audit.Actor
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	pool := pgtest.New(t)
+	pool := storetest.New(t)
 	ctx := context.Background()
-	if err := database.Migrate(ctx, pool, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
 	if err := rbac.NewStore(pool).EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -45,20 +40,20 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) exec(sql string, args ...any) {
 	e.t.Helper()
-	if _, err := e.pool.Exec(context.Background(), sql, args...); err != nil {
+	if _, err := e.pool.ExecContext(context.Background(), sql, args...); err != nil {
 		e.t.Fatalf("%s: %v", sql, err)
 	}
 }
 
 func (e *env) user(name string) uuid.UUID {
 	id := uuid.Must(uuid.NewV7())
-	e.exec(`INSERT INTO users (id, username, display_name) VALUES ($1, $2, $2)`, id, name)
+	e.exec(`INSERT INTO users (id, username, display_name) VALUES (?1, ?2, ?2)`, id, name)
 	return id
 }
 
 func (e *env) role(key string) uuid.UUID {
 	var id uuid.UUID
-	if err := e.pool.QueryRow(context.Background(), `SELECT id FROM roles WHERE key = $1`, key).Scan(&id); err != nil {
+	if err := e.pool.QueryRowContext(context.Background(), `SELECT id FROM roles WHERE key = ?1`, key).Scan(&id); err != nil {
 		e.t.Fatal(err)
 	}
 	return id
@@ -75,7 +70,7 @@ func (e *env) dept(name, slug, prefix string) departments.Department {
 
 func (e *env) audited(action string) int {
 	var n int
-	_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action = $1`, action).Scan(&n)
+	_ = e.pool.QueryRowContext(context.Background(), `SELECT count(*) FROM audit_log WHERE action = ?1`, action).Scan(&n)
 	return n
 }
 
@@ -135,7 +130,7 @@ func TestCreateAndUpdate(t *testing.T) {
 	})
 
 	t.Run("prefix locked once tickets exist", func(t *testing.T) {
-		e.exec(`INSERT INTO ticket_counters (department_id, last_number) VALUES ($1, 1)`, it.ID)
+		e.exec(`INSERT INTO ticket_counters (department_id, last_number) VALUES (?1, 1)`, it.ID)
 		if _, err := e.svc.Update(ctx, e.actor, true, it.ID, departments.Patch{TicketPrefix: ptr("IT")}); !errors.Is(err, departments.ErrPrefixLocked) {
 			t.Fatalf("err = %v", err)
 		}
@@ -214,7 +209,7 @@ func TestMembers(t *testing.T) {
 	})
 
 	t.Run("group-synced membership becomes manual when changed", func(t *testing.T) {
-		e.exec(`UPDATE memberships SET source = 'group_sync' WHERE user_id = $1`, sam)
+		e.exec(`UPDATE memberships SET source = 'group_sync' WHERE user_id = ?1`, sam)
 		m, err := e.svc.SetMemberRole(ctx, e.actor, it.ID, sam, requester)
 		if err != nil || m.RoleKey != rbac.RoleRequester || m.Source != "manual" {
 			t.Fatalf("got %+v, %v", m, err)
@@ -277,7 +272,7 @@ func TestGroupMappings(t *testing.T) {
 	ctx := context.Background()
 	it := e.dept("IT", "it", "IT")
 	ldap, oidc := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	e.exec(`INSERT INTO auth_providers (id, kind, name) VALUES ($1, 'ldap', 'Zentyal'), ($2, 'oidc', 'Entra')`, ldap, oidc)
+	e.exec(`INSERT INTO auth_providers (id, kind, name) VALUES (?1, 'ldap', 'Zentyal'), (?2, 'oidc', 'Entra')`, ldap, oidc)
 	tech, admin, sysAdmin := e.role(rbac.RoleTechnician), e.role(rbac.RoleDepartmentAdmin), e.role(rbac.RoleSystemAdmin)
 
 	techs, err := e.svc.CreateGroupMapping(ctx, e.actor, it.ID, departments.MappingInput{ProviderID: ldap, GroupName: "IT Techs", RoleID: tech, Precedence: 10})
@@ -346,7 +341,7 @@ func TestReorderGroupMappings(t *testing.T) {
 	ctx := context.Background()
 	it, fac := e.dept("IT", "it", "IT"), e.dept("Facilities", "fac", "FAC")
 	ldap, oidc := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	e.exec(`INSERT INTO auth_providers (id, kind, name) VALUES ($1, 'ldap', 'Zentyal'), ($2, 'oidc', 'Entra')`, ldap, oidc)
+	e.exec(`INSERT INTO auth_providers (id, kind, name) VALUES (?1, 'ldap', 'Zentyal'), (?2, 'oidc', 'Entra')`, ldap, oidc)
 	tech := e.role(rbac.RoleTechnician)
 	add := func(d uuid.UUID, p uuid.UUID, group string, prec int) uuid.UUID {
 		m, err := e.svc.CreateGroupMapping(ctx, e.actor, d, departments.MappingInput{ProviderID: p, GroupName: group, RoleID: tech, Precedence: prec})

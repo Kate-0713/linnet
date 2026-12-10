@@ -6,6 +6,7 @@ package tickets
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/rbac"
@@ -57,7 +57,7 @@ func (s *Service) CheckMessage(ctx context.Context, c Caller, number int64, in M
 	if err := in.validate(true); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		cur, err := s.lock(ctx, s.q.WithTx(tx), c, number)
 		if err != nil {
 			return err
@@ -145,7 +145,7 @@ func (s *Service) OpenAttachment(ctx context.Context, c Caller, number int64, id
 	r, err := s.q.GetAttachment(ctx, ticketsdb.GetAttachmentParams{
 		DepartmentID: c.DepartmentID, TicketID: t.ID, ID: id, IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Attachment{}, nil, ErrNotFound
 	}
 	if err != nil {

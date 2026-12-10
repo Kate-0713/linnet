@@ -70,7 +70,7 @@ func TestTOTPEnrolment(t *testing.T) {
 		if n, _ := e.failures(t, kate); n != 1 {
 			t.Errorf("failed_attempts = %d, want 1", n)
 		}
-		if _, err := e.pool.Exec(ctx, `UPDATE identities SET failed_attempts = 0 WHERE user_id = $1`, kate); err != nil {
+		if _, err := e.pool.ExecContext(ctx, `UPDATE identities SET failed_attempts = 0 WHERE user_id = ?1`, kate); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -91,7 +91,7 @@ func TestTOTPEnrolment(t *testing.T) {
 		}
 		var stored []byte
 		var enabled *time.Time
-		if err := e.pool.QueryRow(ctx, `SELECT mfa_secret, mfa_enabled_at FROM users WHERE id = $1`, kate).Scan(&stored, &enabled); err != nil {
+		if err := e.pool.QueryRowContext(ctx, `SELECT mfa_secret, mfa_enabled_at FROM users WHERE id = ?1`, kate).Scan(&stored, &enabled); err != nil {
 			t.Fatal(err)
 		}
 		if bytes.Contains(stored, []byte(en.Secret)) {
@@ -125,14 +125,14 @@ func TestTOTPEnrolment(t *testing.T) {
 			t.Fatalf("%d codes", len(codes))
 		}
 		var n int
-		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL`, kate).Scan(&n); err != nil || n != recoveryCodeCount {
+		if err := e.pool.QueryRowContext(ctx, `SELECT count(*) FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL`, kate).Scan(&n); err != nil || n != recoveryCodeCount {
 			t.Errorf("stored codes = %d (%v)", n, err)
 		}
 	})
 
 	t.Run("enabling is audited", func(t *testing.T) {
 		var n int
-		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'user.mfa_enabled' AND target_id = $1 AND actor_id = $1`, kate).Scan(&n)
+		_ = e.pool.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action = 'user.mfa_enabled' AND target_id = ?1 AND actor_id = ?1`, kate).Scan(&n)
 		if n != 1 {
 			t.Errorf("%d user.mfa_enabled entries", n)
 		}
@@ -146,7 +146,7 @@ func TestTOTPEnrolment(t *testing.T) {
 
 	t.Run("non-local accounts are refused", func(t *testing.T) {
 		sso := uuid.Must(uuid.NewV7())
-		if _, err := e.pool.Exec(ctx, `INSERT INTO users (id, username, display_name) VALUES ($1, 'sso', 'SSO')`, sso); err != nil {
+		if _, err := e.pool.ExecContext(ctx, `INSERT INTO users (id, username, display_name) VALUES (?1, 'sso', 'SSO')`, sso); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.svc.BeginTOTP(ctx, sso, pw); !errors.Is(err, ErrLocalAccountsOnly) {
@@ -220,7 +220,7 @@ func TestMFALogin(t *testing.T) {
 		if _, err := e.svc.CompleteMFA(ctx, e.challenge(t, "kate"), code, Meta{}); !errors.Is(err, ErrInvalidCode) {
 			t.Fatalf("recovery code reused: %v", err)
 		}
-		_, _ = e.pool.Exec(ctx, `UPDATE identities SET failed_attempts = 0 WHERE user_id = $1`, kate)
+		_, _ = e.pool.ExecContext(ctx, `UPDATE identities SET failed_attempts = 0 WHERE user_id = ?1`, kate)
 	})
 
 	t.Run("expired challenge", func(t *testing.T) {
@@ -278,14 +278,14 @@ func TestDisableAndRegenerate(t *testing.T) {
 	})
 
 	t.Run("a role requiring MFA blocks disabling", func(t *testing.T) {
-		if _, err := e.pool.Exec(ctx, `INSERT INTO user_global_roles (user_id, role_id) SELECT $1, id FROM roles WHERE key = 'system.admin'`, kate); err != nil {
+		if _, err := e.pool.ExecContext(ctx, `INSERT INTO user_global_roles (user_id, role_id) SELECT ?1, id FROM roles WHERE key = 'system.admin'`, kate); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.svc.DisableTOTP(ctx, kate, e.code(t, secret)); !errors.Is(err, ErrMFARequired) {
 			t.Fatalf("err = %v", err)
 		}
 		e.clock.Add(totpPeriod * time.Second)
-		if _, err := e.pool.Exec(ctx, `DELETE FROM user_global_roles WHERE user_id = $1`, kate); err != nil {
+		if _, err := e.pool.ExecContext(ctx, `DELETE FROM user_global_roles WHERE user_id = ?1`, kate); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -301,7 +301,7 @@ func TestDisableAndRegenerate(t *testing.T) {
 			t.Fatal(err)
 		}
 		var n int
-		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM recovery_codes WHERE user_id = $1`, kate).Scan(&n)
+		_ = e.pool.QueryRowContext(ctx, `SELECT count(*) FROM recovery_codes WHERE user_id = ?1`, kate).Scan(&n)
 		if n != 0 {
 			t.Errorf("%d recovery codes left", n)
 		}
@@ -341,10 +341,10 @@ func TestMFAEnrolmentRequired(t *testing.T) {
 		t.Fatal("required with no roles")
 	}
 	var adminRole uuid.UUID
-	if err := e.pool.QueryRow(ctx, `SELECT id FROM roles WHERE key = 'system.admin'`).Scan(&adminRole); err != nil {
+	if err := e.pool.QueryRowContext(ctx, `SELECT id FROM roles WHERE key = 'system.admin'`).Scan(&adminRole); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `INSERT INTO user_global_roles (user_id, role_id) VALUES ($1, $2)`, kate, adminRole); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `INSERT INTO user_global_roles (user_id, role_id) VALUES (?1, ?2)`, kate, adminRole); err != nil {
 		t.Fatal(err)
 	}
 	if !required() {
@@ -360,17 +360,17 @@ func TestMFAEnrolmentRequired(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Department roles count too.
-	if _, err := e.pool.Exec(ctx, `DELETE FROM user_global_roles WHERE user_id = $1`, kate); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `DELETE FROM user_global_roles WHERE user_id = ?1`, kate); err != nil {
 		t.Fatal(err)
 	}
 	dept := uuid.Must(uuid.NewV7())
-	if _, err := e.pool.Exec(ctx, `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT')`, dept); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, 'IT', 'it', 'IT')`, dept); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `UPDATE roles SET require_mfa = true WHERE key = 'technician'`); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `UPDATE roles SET require_mfa = true WHERE key = 'technician'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `INSERT INTO memberships (user_id, department_id, role_id) SELECT $1, $2, id FROM roles WHERE key = 'technician'`, kate, dept); err != nil {
+	if _, err := e.pool.ExecContext(ctx, `INSERT INTO memberships (user_id, department_id, role_id) SELECT ?1, ?2, id FROM roles WHERE key = 'technician'`, kate, dept); err != nil {
 		t.Fatal(err)
 	}
 	if !required() {

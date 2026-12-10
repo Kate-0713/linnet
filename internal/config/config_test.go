@@ -19,9 +19,8 @@ func env(m map[string]string) func(string) (string, bool) {
 
 func valid() map[string]string {
 	return map[string]string{
-		"LINNET_DATABASE_URL": "postgres://linnet@db/linnet",
-		"LINNET_BASE_URL":     "https://help.example.org/",
-		"LINNET_SECRET_KEY":   goodSecret,
+		"LINNET_BASE_URL":   "https://help.example.org/",
+		"LINNET_SECRET_KEY": goodSecret,
 	}
 }
 
@@ -71,7 +70,7 @@ func TestFromEnv(t *testing.T) {
 		{
 			name:    "everything missing reports every error",
 			mutate:  func(m map[string]string) { clear(m) },
-			wantErr: []string{"LINNET_DATABASE_URL is required", "LINNET_BASE_URL is required", "LINNET_SECRET_KEY is required"},
+			wantErr: []string{"LINNET_BASE_URL is required", "LINNET_SECRET_KEY is required"},
 		},
 		{
 			name:    "short secret",

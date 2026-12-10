@@ -50,7 +50,7 @@ type templateJSON struct {
 	CategoryID    *uuid.UUID `json:"category_id"`
 	AssigneeID    *uuid.UUID `json:"assignee_id"`
 	RequesterID   uuid.UUID  `json:"requester_id"`
-	DueAfterHours *int32     `json:"due_after_hours"`
+	DueAfterHours *int64     `json:"due_after_hours"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
@@ -81,7 +81,7 @@ type templateRequest struct {
 	Priority      optional[string]    `json:"priority"`
 	CategoryID    optional[uuid.UUID] `json:"category_id"`
 	AssigneeID    optional[uuid.UUID] `json:"assignee_id"`
-	DueAfterHours optional[int32]     `json:"due_after_hours"`
+	DueAfterHours optional[int64]     `json:"due_after_hours"`
 }
 
 func (in templateRequest) patch() recurring.TemplatePatch {
@@ -108,7 +108,7 @@ func (in templateRequest) patch() recurring.TemplatePatch {
 		p.Assignee = tickets.Field[uuid.UUID]{Set: true, Value: in.AssigneeID.ptr()}
 	}
 	if in.DueAfterHours.Set {
-		p.DueAfterHours = tickets.Field[int32]{Set: true, Value: in.DueAfterHours.ptr()}
+		p.DueAfterHours = tickets.Field[int64]{Set: true, Value: in.DueAfterHours.ptr()}
 	}
 	return p
 }

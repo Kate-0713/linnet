@@ -8,13 +8,13 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base32"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth/authdb"
@@ -29,11 +29,8 @@ var (
 	ErrBadSetupToken = errors.New("auth: invalid setup token")
 )
 
-// setupLockKey is the advisory-lock key that serialises setup attempts.
-const setupLockKey = 0x6c696e6e65740001 // "linnet" + 1
-
 // deriveSetupToken derives the one-time setup token from the secret key.
-// Every replica derives the same token without storing anything, and only
+// Every start derives the same token without storing anything, and only
 // someone holding the secret key or reading the server log can claim a
 // fresh, internet-exposed instance.
 func deriveSetupToken(secretKey []byte) string {
@@ -134,11 +131,10 @@ func (s *Service) Setup(ctx context.Context, in SetupInput, meta Meta) (Session,
 	}
 
 	var sess Session
-	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err = s.db.InTx(ctx, func(tx *sql.Tx) error {
+		// The write transaction holds the database's write lock (ADR 14),
+		// so two setup attempts can't both see no users.
 		q := s.q.WithTx(tx)
-		if err := q.SetupLock(ctx, setupLockKey); err != nil {
-			return fmt.Errorf("setup lock: %w", err)
-		}
 		hasUsers, err := q.AnyUsers(ctx)
 		if err != nil {
 			return fmt.Errorf("check for users: %w", err)

@@ -3,21 +3,20 @@ INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (@id, @name, @slu
 
 -- name: GetDepartment :one
 SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.created_at,
-       EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id)::boolean AS has_tickets
+       CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
 FROM departments d
 WHERE d.id = @id;
 
 -- name: LockDepartment :one
 SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at,
-       EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id)::boolean AS has_tickets
+       CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
 FROM departments d
-WHERE d.id = @id
-FOR UPDATE OF d;
+WHERE d.id = @id;
 
 -- name: ListAllDepartments :many
 SELECT id, name, slug, ticket_prefix, auto_close_days, archived_at, created_at
 FROM departments
-WHERE @include_archived::boolean OR archived_at IS NULL
+WHERE CAST(@include_archived AS BOOLEAN) OR archived_at IS NULL
 ORDER BY name;
 
 -- name: UpdateDepartment :exec
@@ -38,7 +37,7 @@ WHERE m.department_id = @department_id
 ORDER BY lower(u.username);
 
 -- name: FindUserByUsername :one
-SELECT id, username, active FROM users WHERE lower(username) = lower(@username::text);
+SELECT id, username, active FROM users WHERE lower(username) = lower(CAST(@username AS TEXT));
 
 -- name: GetRoleScope :one
 SELECT scope, name FROM roles WHERE id = @id;
@@ -60,7 +59,7 @@ DELETE FROM memberships WHERE user_id = @user_id AND department_id = @department
 
 -- name: ListCategories :many
 SELECT id, name, archived_at FROM categories
-WHERE department_id = @department_id AND (@include_archived::boolean OR archived_at IS NULL)
+WHERE department_id = @department_id AND (CAST(@include_archived AS BOOLEAN) OR archived_at IS NULL)
 ORDER BY lower(name);
 
 -- name: InsertCategory :exec
@@ -82,7 +81,7 @@ WHERE g.department_id = @department_id
 ORDER BY p.name, g.precedence DESC;
 
 -- name: AuthProviderExists :one
-SELECT EXISTS (SELECT 1 FROM auth_providers WHERE id = @id)::boolean;
+SELECT CAST(EXISTS (SELECT 1 FROM auth_providers WHERE id = @id) AS BOOLEAN);
 
 -- name: InsertGroupMapping :exec
 INSERT INTO group_mappings (id, department_id, auth_provider_id, group_name, role_id, precedence)
@@ -106,8 +105,7 @@ SELECT id, name, kind, enabled FROM auth_providers ORDER BY position, name;
 -- name: LockProviderMappings :many
 SELECT id FROM group_mappings
 WHERE department_id = @department_id AND auth_provider_id = @auth_provider_id
-ORDER BY id
-FOR UPDATE;
+ORDER BY id;
 
 -- name: SetMappingPrecedence :exec
 UPDATE group_mappings SET precedence = @precedence WHERE id = @id AND department_id = @department_id;

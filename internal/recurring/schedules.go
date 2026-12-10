@@ -5,12 +5,12 @@ package recurring
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/recurring/recurringdb"
@@ -131,7 +131,7 @@ func (s *Service) Schedules(ctx context.Context, dept uuid.UUID) ([]Schedule, er
 // GetSchedule returns one schedule.
 func (s *Service) GetSchedule(ctx context.Context, dept, id uuid.UUID) (Schedule, error) {
 	r, err := s.q.GetSchedule(ctx, recurringdb.GetScheduleParams{ID: id, DepartmentID: dept})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Schedule{}, ErrNotFound
 	}
 	if err != nil {
@@ -199,7 +199,7 @@ func (s *Service) CreateSchedule(ctx context.Context, actor audit.Actor, dept uu
 	if p.SkipIfOpen != nil {
 		row.SkipIfOpen = *p.SkipIfOpen
 	}
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		if err := s.requireTemplate(ctx, q, dept, row.TemplateID); err != nil {
 			return err
@@ -228,10 +228,10 @@ func (s *Service) CreateSchedule(ctx context.Context, actor audit.Actor, dept uu
 // back on, recomputes the next run from now: runs missed while it was
 // paused are not caught up.
 func (s *Service) UpdateSchedule(ctx context.Context, actor audit.Actor, dept, id uuid.UUID, p SchedulePatch) (Schedule, error) {
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetSchedule(ctx, recurringdb.GetScheduleParams{ID: id, DepartmentID: dept})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -315,7 +315,7 @@ func (s *Service) retime(row *recurringdb.RecurringSchedule, startLocal *string)
 
 func (s *Service) requireTemplate(ctx context.Context, q *recurringdb.Queries, dept, id uuid.UUID) error {
 	_, err := q.GetTemplate(ctx, recurringdb.GetTemplateParams{ID: id, DepartmentID: dept})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return validate.FieldErrors{"template_id": "must be a template in this department"}
 	}
 	if err != nil {
@@ -334,7 +334,7 @@ func scheduleDetails(dept uuid.UUID, r recurringdb.RecurringSchedule) map[string
 // DeleteSchedule removes a schedule. Its tickets keep everything but the
 // link.
 func (s *Service) DeleteSchedule(ctx context.Context, actor audit.Actor, dept, id uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		n, err := q.DeleteSchedule(ctx, recurringdb.DeleteScheduleParams{ID: id, DepartmentID: dept})
 		if err != nil {
@@ -361,15 +361,17 @@ type RunResult struct {
 
 // RunDue raises tickets for every schedule that is due, each in its own
 // transaction that also advances the schedule, so a ticket is raised at
-// most once per run whatever crashes. Row locks (SKIP LOCKED) let several
-// instances run this at once without doubling up.
+// most once per run whatever crashes. Only one process runs it per
+// database (the instance lock), and each run holds the write lock.
 //
 // A run that was missed (the server was down) raises one ticket flagged
 // as a catch-up, never a burst, and the schedule moves on to its next
 // future run.
 func (s *Service) RunDue(ctx context.Context) (RunResult, error) {
 	var res RunResult
-	failed := []uuid.UUID{} // never nil: ANY(NULL) would match nothing
+	// Never empty: sqlc renders an empty slice as NULL, and NOT IN (NULL)
+	// matches nothing. uuid.Nil is no schedule's ID.
+	failed := []uuid.UUID{uuid.Nil}
 	for range maxPerRun {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
@@ -378,9 +380,9 @@ func (s *Service) RunDue(ctx context.Context) (RunResult, error) {
 			id   uuid.UUID
 			done bool
 		)
-		err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 			row, err := s.q.WithTx(tx).LockDueSchedule(ctx, recurringdb.LockDueScheduleParams{Now: s.now(), Exclude: failed})
-			if errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) {
 				done = true
 				return nil
 			}
@@ -407,7 +409,7 @@ func (s *Service) RunDue(ctx context.Context) (RunResult, error) {
 	return res, nil
 }
 
-func (s *Service) runOne(ctx context.Context, tx pgx.Tx, row recurringdb.LockDueScheduleRow, res *RunResult) error {
+func (s *Service) runOne(ctx context.Context, tx *sql.Tx, row recurringdb.LockDueScheduleRow, res *RunResult) error {
 	q := s.q.WithTx(tx)
 	now := s.now()
 	p, fe := parseTiming(row.Rrule, row.Timezone, row.StartsAt, nil)

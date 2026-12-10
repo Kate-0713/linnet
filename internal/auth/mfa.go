@@ -5,11 +5,11 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
 
 	"github.com/kate-0713/linnet/internal/audit"
@@ -60,10 +60,10 @@ func (s *Service) BeginTOTP(ctx context.Context, userID uuid.UUID, password stri
 		directory bool
 	)
 	now := s.cfg.Now()
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		id, err := q.LockLocalIdentityByUser(ctx, userID)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			directory = true
 			return nil
 		}
@@ -103,7 +103,7 @@ func (s *Service) BeginTOTP(ctx context.Context, userID uuid.UUID, password stri
 // get MFA from their provider and can't enrol here.
 func (s *Service) beginDirectoryTOTP(ctx context.Context, userID uuid.UUID, password string) (Enrolment, error) {
 	id, err := s.q.DirectoryIdentityByUser(ctx, userID)
-	if errors.Is(err, pgx.ErrNoRows) || s.dir == nil {
+	if errors.Is(err, sql.ErrNoRows) || s.dir == nil {
 		return Enrolment{}, ErrLocalAccountsOnly
 	}
 	if err != nil {
@@ -123,7 +123,7 @@ func (s *Service) beginDirectoryTOTP(ctx context.Context, userID uuid.UUID, pass
 		return Enrolment{}, err
 	}
 	var e Enrolment
-	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err = s.db.InTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		e, err = s.startTOTP(ctx, s.q.WithTx(tx), userID)
 		return err
@@ -157,7 +157,7 @@ func (s *Service) startTOTP(ctx context.Context, q *authdb.Queries, userID uuid.
 // works, and returns a fresh set of recovery codes to show once.
 func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string) ([]string, error) {
 	var codes []string
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		st, err := q.LockMFAState(ctx, userID)
 		if err != nil {
@@ -199,7 +199,7 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string
 // DisableTOTP turns MFA off after a valid TOTP or recovery code, unless a
 // role the user holds requires it.
 func (s *Service) DisableTOTP(ctx context.Context, userID uuid.UUID, code string) error {
-	return s.withVerifiedMFA(ctx, userID, code, func(tx pgx.Tx, q *authdb.Queries, st authdb.LockMFAStateRow) error {
+	return s.withVerifiedMFA(ctx, userID, code, func(tx *sql.Tx, q *authdb.Queries, st authdb.LockMFAStateRow) error {
 		if st.MfaRequired {
 			return ErrMFARequired
 		}
@@ -219,7 +219,7 @@ func (s *Service) DisableTOTP(ctx context.Context, userID uuid.UUID, code string
 // RegenerateRecoveryCodes replaces all recovery codes after a valid code.
 func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID uuid.UUID, code string) ([]string, error) {
 	var codes []string
-	err := s.withVerifiedMFA(ctx, userID, code, func(_ pgx.Tx, q *authdb.Queries, _ authdb.LockMFAStateRow) error {
+	err := s.withVerifiedMFA(ctx, userID, code, func(_ *sql.Tx, q *authdb.Queries, _ authdb.LockMFAStateRow) error {
 		var err error
 		codes, err = s.replaceRecoveryCodes(ctx, q, userID)
 		return err
@@ -229,8 +229,8 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID uuid.UUID,
 
 // withVerifiedMFA checks a TOTP or recovery code for a signed-in user, then
 // runs fn in the same transaction.
-func (s *Service) withVerifiedMFA(ctx context.Context, userID uuid.UUID, code string, fn func(pgx.Tx, *authdb.Queries, authdb.LockMFAStateRow) error) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+func (s *Service) withVerifiedMFA(ctx context.Context, userID uuid.UUID, code string, fn func(*sql.Tx, *authdb.Queries, authdb.LockMFAStateRow) error) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		st, err := q.LockMFAState(ctx, userID)
 		if err != nil {
@@ -251,7 +251,8 @@ func (s *Service) withVerifiedMFA(ctx context.Context, userID uuid.UUID, code st
 }
 
 // checkSecondFactor verifies a TOTP code (with replay protection) or
-// consumes a recovery code. The caller must hold the user row lock.
+// consumes a recovery code. The caller must be in a write transaction,
+// which holds the database's write lock, so the replay check holds.
 func (s *Service) checkSecondFactor(ctx context.Context, q *authdb.Queries, userID uuid.UUID, st authdb.LockMFAStateRow, input string) (bool, error) {
 	if c, ok := isTOTPCode(input); ok {
 		secret, err := s.box.Open(st.MfaSecret, totpContext(userID))
@@ -304,10 +305,10 @@ func (s *Service) CompleteMFA(ctx context.Context, challengeToken, code string, 
 		outcome   error // reported after commit, so counters persist
 		succeeded bool
 	)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		ch, err := q.LockMFAChallenge(ctx, hashToken(challengeToken))
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			outcome = ErrChallengeInvalid
 			return nil
 		}

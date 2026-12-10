@@ -9,6 +9,7 @@ package sso
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,13 +20,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/secretbox"
 	"github.com/kate-0713/linnet/internal/sso/ssodb"
+	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -49,7 +49,7 @@ const maxConcurrentLogins = 8
 // DB is what the service needs from the pool.
 type DB interface {
 	ssodb.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
+	InTx(ctx context.Context, fn func(*sql.Tx) error) error
 }
 
 // Service manages providers and talks to them.
@@ -101,7 +101,7 @@ type Provider struct {
 	Name           string
 	Enabled        bool
 	LinkByUsername bool
-	Position       int32
+	Position       int64
 	LDAP           *LDAPConfig
 	OIDC           *OIDCConfig
 	HasSecret      bool
@@ -118,7 +118,7 @@ type Input struct {
 	Name           *string
 	Enabled        *bool
 	LinkByUsername *bool
-	Position       *int32
+	Position       *int64
 	Config         json.RawMessage
 	// Preset fills empty configuration fields: "active_directory" or
 	// "openldap" for LDAP; "entra", "authentik" or "keycloak" for OIDC.
@@ -138,12 +138,12 @@ type row struct {
 	Kind           string
 	Name           string
 	Enabled        bool
-	Config         []byte
+	Config         store.JSON
 	Secret         []byte
+	LinkByUsername bool
+	Position       int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	LinkByUsername bool
-	Position       int32
 	IdentityCount  int64
 }
 
@@ -188,7 +188,7 @@ func (s *Service) Providers(ctx context.Context) ([]Provider, error) {
 // Get returns one provider.
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (Provider, error) {
 	r, err := s.q.GetProvider(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Provider{}, ErrNotFound
 	}
 	if err != nil {
@@ -224,7 +224,7 @@ func (s *Service) apply(r *row, in Input, creating bool) error {
 	switch r.Kind {
 	case KindLDAP:
 		var c LDAPConfig
-		if !mergeConfig(f, r.Config, in.Config, &c) {
+		if !mergeConfig(f, json.RawMessage(r.Config), in.Config, &c) {
 			return f.Err()
 		}
 		if creating && in.Preset != "" && !c.applyPreset(in.Preset) {
@@ -234,7 +234,7 @@ func (s *Service) apply(r *row, in Input, creating bool) error {
 		r.Config, _ = json.Marshal(c)
 	case KindOIDC:
 		var c OIDCConfig
-		if !mergeConfig(f, r.Config, in.Config, &c) {
+		if !mergeConfig(f, json.RawMessage(r.Config), in.Config, &c) {
 			return f.Err()
 		}
 		if creating && in.Preset != "" && !c.applyPreset(in.Preset) {
@@ -274,7 +274,7 @@ func (s *Service) Create(ctx context.Context, actor audit.Actor, in Input) (Prov
 	if err := s.apply(&r, in, true); err != nil {
 		return Provider{}, err
 	}
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		if err := s.q.WithTx(tx).InsertProvider(ctx, ssodb.InsertProviderParams{
 			ID: r.ID, Kind: r.Kind, Name: r.Name, Enabled: r.Enabled, Config: r.Config, Secret: r.Secret,
 			LinkByUsername: r.LinkByUsername, Position: r.Position,
@@ -294,10 +294,10 @@ func (s *Service) Create(ctx context.Context, actor audit.Actor, in Input) (Prov
 
 // Update changes a provider. The kind can't change.
 func (s *Service) Update(ctx context.Context, actor audit.Actor, id uuid.UUID, in Input) (Provider, error) {
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetProvider(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -333,10 +333,10 @@ func (s *Service) Update(ctx context.Context, actor audit.Actor, id uuid.UUID, i
 // One with linked accounts must be disabled instead, so history keeps
 // pointing somewhere real.
 func (s *Service) Delete(ctx context.Context, actor audit.Actor, id uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetProvider(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -346,8 +346,7 @@ func (s *Service) Delete(ctx context.Context, actor audit.Actor, id uuid.UUID) e
 			return ErrInUse
 		}
 		if _, err := q.DeleteProvider(ctx, id); err != nil {
-			var pe *pgconn.PgError
-			if errors.As(err, &pe) && pe.Code == "23503" {
+			if store.ConstraintOf(err) == store.ForeignKey {
 				return ErrInUse
 			}
 			return fmt.Errorf("delete provider: %w", err)
@@ -367,8 +366,7 @@ func auditDetails(r row) map[string]any {
 }
 
 func nameClash(err error) error {
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "23505" {
+	if store.ConstraintOf(err) == store.Unique {
 		return validate.FieldErrors{"name": "is already used by another provider"}
 	}
 	return fmt.Errorf("save provider: %w", err)
@@ -476,7 +474,7 @@ func (s *Service) VerifyPassword(ctx context.Context, providerID uuid.UUID, user
 	}
 	defer release()
 	r, err := s.q.GetProvider(ctx, providerID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (!r.Enabled || r.Kind != KindLDAP)) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!r.Enabled || r.Kind != KindLDAP)) {
 		return auth.ErrInvalidCredentials
 	}
 	if err != nil {
@@ -513,7 +511,7 @@ type TestResult struct {
 // document and checks the client secret can be read.
 func (s *Service) Test(ctx context.Context, id uuid.UUID, username string) (TestResult, error) {
 	r, err := s.q.GetProvider(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return TestResult{}, ErrNotFound
 	}
 	if err != nil {

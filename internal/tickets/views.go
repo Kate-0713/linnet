@@ -5,16 +5,16 @@ package tickets
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/tickets/ticketsdb"
 	"github.com/kate-0713/linnet/internal/validate"
 )
@@ -53,7 +53,7 @@ func (s *Service) Views(ctx context.Context, c Caller) ([]View, error) {
 // View returns one view the caller can see.
 func (s *Service) View(ctx context.Context, c Caller, id uuid.UUID) (View, error) {
 	r, err := s.q.GetView(ctx, ticketsdb.GetViewParams{ID: id, DepartmentID: c.DepartmentID, UserID: uuid.NullUUID{UUID: c.UserID, Valid: true}})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return View{}, ErrNotFound
 	}
 	if err != nil {
@@ -92,8 +92,7 @@ func (s *Service) checkView(c Caller, name, query *string) error {
 }
 
 func viewNameClash(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if store.ConstraintOf(err) == store.Unique {
 		return validate.FieldErrors{"name": "is already used by another view"}
 	}
 	return err

@@ -5,13 +5,13 @@ package departments
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/departments/departmentsdb"
@@ -55,7 +55,7 @@ func (s *Service) Members(ctx context.Context, dept uuid.UUID) ([]Member, error)
 // checkDepartmentRole confirms roleID is a department-scoped role.
 func checkDepartmentRole(ctx context.Context, q *departmentsdb.Queries, roleID uuid.UUID) (string, error) {
 	r, err := q.GetRoleScope(ctx, roleID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", validate.FieldErrors{"role_id": "no such role"}
 	}
 	if err != nil {
@@ -75,10 +75,10 @@ func checkDepartmentRole(ctx context.Context, q *departmentsdb.Queries, roleID u
 func (s *Service) AddMember(ctx context.Context, actor audit.Actor, dept uuid.UUID, username string, roleID uuid.UUID) (Member, error) {
 	username = strings.TrimSpace(username)
 	var userID uuid.UUID
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		u, err := q.FindUserByUsername(ctx, username)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return validate.FieldErrors{"username": "no user has this username"}
 		}
 		if err != nil {
@@ -93,7 +93,7 @@ func (s *Service) AddMember(ctx context.Context, actor audit.Actor, dept uuid.UU
 		}
 		if _, err := q.GetMembership(ctx, departmentsdb.GetMembershipParams{UserID: u.ID, DepartmentID: dept}); err == nil {
 			return ErrAlreadyMember
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("check membership: %w", err)
 		}
 		if err := q.InsertMembership(ctx, departmentsdb.InsertMembershipParams{UserID: u.ID, DepartmentID: dept, RoleID: roleID}); err != nil {
@@ -130,7 +130,7 @@ func (s *Service) SetMemberRole(ctx context.Context, actor audit.Actor, dept, us
 	if user == actor.UserID {
 		return Member{}, ErrSelf
 	}
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		roleName, err := checkDepartmentRole(ctx, q, roleID)
 		if err != nil {
@@ -160,7 +160,7 @@ func (s *Service) RemoveMember(ctx context.Context, actor audit.Actor, dept, use
 	if user == actor.UserID {
 		return ErrSelf
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		n, err := s.q.WithTx(tx).DeleteMembership(ctx, departmentsdb.DeleteMembershipParams{UserID: user, DepartmentID: dept})
 		if err != nil {
 			return fmt.Errorf("remove member: %w", err)

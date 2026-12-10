@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -22,13 +23,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kate-0713/linnet/internal/accounts/accountsdb"
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/auth"
-	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -63,7 +62,7 @@ const (
 // DB is what the service needs: queries plus transactions.
 type DB interface {
 	accountsdb.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
+	InTx(ctx context.Context, fn func(*sql.Tx) error) error
 }
 
 // Config holds link lifetimes. Zero fields take defaults.
@@ -205,7 +204,7 @@ func (s *Service) Invite(ctx context.Context, actor audit.Actor, in InviteInput)
 		Status: StatusInvited, Local: true, CreatedAt: s.cfg.Now(),
 	}
 	link := s.newLink(KindInvite, s.cfg.InviteTTL)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		var email *string
 		if in.Email != "" {
@@ -233,9 +232,8 @@ func (s *Service) Invite(ctx context.Context, actor audit.Actor, in InviteInput)
 }
 
 func uniqueToField(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		switch pgErr.ConstraintName {
+	if store.ConstraintOf(err) == store.Unique {
+		switch store.UniqueTarget(err) {
 		case "users_username_lower_key":
 			return validate.FieldErrors{"username": "is already taken"}
 		case "users_email_lower_key":
@@ -252,7 +250,7 @@ func (s *Service) lockTarget(ctx context.Context, q *accountsdb.Queries, actor a
 		return accountsdb.LockUserRow{}, ErrSelf
 	}
 	u, err := q.LockUser(ctx, userID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrUserNotFound
 	}
 	if err != nil {
@@ -264,7 +262,7 @@ func (s *Service) lockTarget(ctx context.Context, q *accountsdb.Queries, actor a
 // ReissueInvite replaces an unaccepted invite link (lost or expired).
 func (s *Service) ReissueInvite(ctx context.Context, actor audit.Actor, userID uuid.UUID) (Link, error) {
 	link := s.newLink(KindInvite, s.cfg.InviteTTL)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		u, err := s.lockTarget(ctx, q, actor, userID)
 		switch {
@@ -289,7 +287,7 @@ func (s *Service) ReissueInvite(ctx context.Context, actor audit.Actor, userID u
 // password. Redeeming it ends their sessions but leaves MFA in place.
 func (s *Service) IssuePasswordReset(ctx context.Context, actor audit.Actor, userID uuid.UUID) (Link, error) {
 	link := s.newLink(KindPasswordReset, s.cfg.ResetTTL)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		u, err := s.lockTarget(ctx, q, actor, userID)
 		switch {
@@ -314,7 +312,7 @@ func (s *Service) IssuePasswordReset(ctx context.Context, actor audit.Actor, use
 // ends their sessions. If a role requires MFA they must enrol again at next
 // sign-in.
 func (s *Service) ResetMFA(ctx context.Context, actor audit.Actor, userID uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		u, err := s.lockTarget(ctx, q, actor, userID)
 		if err != nil {
@@ -340,11 +338,10 @@ func (s *Service) ResetMFA(ctx context.Context, actor audit.Actor, userID uuid.U
 // revokes their links. Their history stays. The last active system admin
 // can't be deactivated.
 func (s *Service) Deactivate(ctx context.Context, actor audit.Actor, userID uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
+		// The write transaction holds the database's write lock (ADR 14),
+		// so the last-admin check can't interleave with a revoke.
 		q := s.q.WithTx(tx)
-		if err := q.AdminGuardLock(ctx, rbac.AdminGuardKey); err != nil {
-			return fmt.Errorf("admin guard: %w", err)
-		}
 		u, err := s.lockTarget(ctx, q, actor, userID)
 		if err != nil {
 			return err
@@ -376,7 +373,7 @@ func (s *Service) Deactivate(ctx context.Context, actor audit.Actor, userID uuid
 
 // Activate lets a deactivated user sign in again.
 func (s *Service) Activate(ctx context.Context, actor audit.Actor, userID uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		u, err := s.lockTarget(ctx, q, actor, userID)
 		if err != nil {
@@ -406,7 +403,7 @@ func (s *Service) InspectLink(ctx context.Context, value string) (LinkInfo, erro
 		return LinkInfo{}, ErrTokenInvalid
 	}
 	t, err := s.q.GetToken(ctx, hashToken(value))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return LinkInfo{}, ErrTokenInvalid
 	}
 	if err != nil {
@@ -434,10 +431,10 @@ func (s *Service) RedeemLink(ctx context.Context, value, password string, ip str
 		return err
 	}
 	now := s.cfg.Now()
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		t, err := q.LockToken(ctx, hashToken(value))
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrTokenInvalid
 		}
 		if err != nil {
@@ -473,7 +470,7 @@ func (s *Service) RedeemLink(ctx context.Context, value, password string, ip str
 // GetUser returns one user.
 func (s *Service) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 	r, err := s.q.GetUser(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrUserNotFound
 	}
 	if err != nil {
@@ -485,10 +482,6 @@ func (s *Service) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 	}, nil
 }
 
-// likeEscaper escapes LIKE wildcards so a search matches them literally
-// (PostgreSQL's default escape character is the backslash).
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-
 // MaxPageSize caps ListUsers.
 const MaxPageSize = 200
 
@@ -498,13 +491,12 @@ const MaxPageSize = 200
 // ignoring case.
 func (s *Service) ListUsers(ctx context.Context, after *uuid.UUID, search string, limit int) ([]User, *uuid.UUID, error) {
 	limit = min(max(limit, 1), MaxPageSize)
-	arg := accountsdb.ListUsersParams{MaxRows: int32(limit + 1)} //nolint:gosec // bounded above
+	arg := accountsdb.ListUsersParams{MaxRows: int64(limit + 1)}
 	if after != nil {
 		arg.After = uuid.NullUUID{UUID: *after, Valid: true}
 	}
 	if search = strings.TrimSpace(search); search != "" {
-		p := "%" + likeEscaper.Replace(search) + "%"
-		arg.Pattern = &p
+		arg.Search = &search
 	}
 	rows, err := s.q.ListUsers(ctx, arg)
 	if err != nil {
@@ -526,7 +518,7 @@ func (s *Service) ListUsers(ctx context.Context, after *uuid.UUID, search string
 	return out, next, nil
 }
 
-// PurgeLinks deletes expired and used links. Safe on every replica.
+// PurgeLinks deletes expired and used links.
 func (s *Service) PurgeLinks(ctx context.Context) (int64, error) {
 	return s.q.DeleteExpiredTokens(ctx, s.cfg.Now())
 }

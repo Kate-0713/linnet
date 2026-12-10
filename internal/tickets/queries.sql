@@ -19,17 +19,15 @@ VALUES (@id, @department_id, @number, @title, @description_md, @requester_id, @a
 -- callers without ticket.read.
 SELECT * FROM ticket_details
 WHERE department_id = @department_id AND number = @number
-  AND (sqlc.narg(only_requester)::uuid IS NULL OR requester_id = sqlc.narg(only_requester)::uuid);
+  AND (CAST(sqlc.narg(only_requester) AS uuid_text) IS NULL OR requester_id = CAST(sqlc.narg(only_requester) AS uuid_text));
 
 -- name: LockTicket :one
--- Explicit columns: search_vector is for the database, not the service.
 SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
        impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
        created_at, updated_at, category_id
 FROM tickets
 WHERE department_id = @department_id AND number = @number
-  AND (sqlc.narg(only_requester)::uuid IS NULL OR requester_id = sqlc.narg(only_requester)::uuid)
-FOR UPDATE;
+  AND (CAST(sqlc.narg(only_requester) AS uuid_text) IS NULL OR requester_id = CAST(sqlc.narg(only_requester) AS uuid_text));
 
 -- name: UpdateTicket :exec
 UPDATE tickets
@@ -50,7 +48,7 @@ SELECT m.id, m.author_id, m.body_md, m.visibility, m.created_at,
 FROM messages m
 JOIN users u ON u.id = m.author_id
 WHERE m.department_id = @department_id AND m.ticket_id = @ticket_id
-  AND (@include_internal::boolean OR m.visibility = 'public')
+  AND (CAST(@include_internal AS BOOLEAN) OR m.visibility = 'public')
 ORDER BY m.id;
 
 -- name: InsertEvent :exec
@@ -63,19 +61,19 @@ SELECT e.id, e.actor_id, e.type, e.visibility, e.before, e.after, e.created_at,
 FROM ticket_events e
 LEFT JOIN users u ON u.id = e.actor_id
 WHERE e.department_id = @department_id AND e.ticket_id = @ticket_id
-  AND (@include_internal::boolean OR e.visibility = 'public')
+  AND (CAST(@include_internal AS BOOLEAN) OR e.visibility = 'public')
 ORDER BY e.id;
 
 -- name: CloseResolved :many
 -- The auto-close job. Runs across departments by design: it acts for the
 -- system, not for a caller. Each department sets its own period.
-UPDATE tickets t
-SET status = 'closed', closed_at = @now::timestamptz
-FROM departments d
-WHERE d.id = t.department_id
-  AND t.status = 'resolved'
-  AND t.resolved_at + d.auto_close_days * interval '1 day' <= @now::timestamptz
-RETURNING t.id, t.department_id;
+UPDATE tickets
+SET status = 'closed', closed_at = CAST(@now AS time_text)
+WHERE status = 'resolved'
+  AND julianday(resolved_at)
+      + (SELECT d.auto_close_days FROM departments d WHERE d.id = tickets.department_id)
+      <= julianday(CAST(@now AS time_text))
+RETURNING id, department_id;
 
 -- name: GetCategory :one
 SELECT id, name, archived_at FROM categories WHERE id = @id AND department_id = @department_id;
@@ -87,7 +85,7 @@ SELECT id, username, display_name FROM users WHERE id = @id;
 -- Shared views first, then the caller's own.
 SELECT id, owner_id, name, query, created_at, updated_at FROM saved_views
 WHERE department_id = @department_id AND (owner_id IS NULL OR owner_id = @user_id)
-ORDER BY owner_id NULLS FIRST, lower(name);
+ORDER BY owner_id IS NOT NULL, lower(name);
 
 -- name: GetView :one
 SELECT id, owner_id, name, query FROM saved_views
@@ -114,7 +112,7 @@ SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.created_a
 FROM attachments a
 JOIN messages m ON m.id = a.message_id
 WHERE a.department_id = @department_id AND a.ticket_id = @ticket_id
-  AND (@include_internal::boolean OR m.visibility = 'public')
+  AND (CAST(@include_internal AS BOOLEAN) OR m.visibility = 'public')
 ORDER BY a.id;
 
 -- name: GetAttachment :one
@@ -122,7 +120,7 @@ SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.sha256, a
 FROM attachments a
 JOIN messages m ON m.id = a.message_id
 WHERE a.department_id = @department_id AND a.ticket_id = @ticket_id AND a.id = @id
-  AND (@include_internal::boolean OR m.visibility = 'public');
+  AND (CAST(@include_internal AS BOOLEAN) OR m.visibility = 'public');
 
 -- name: ExistingAttachmentIDs :many
-SELECT id FROM attachments WHERE id = ANY(@ids::uuid[]);
+SELECT id FROM attachments WHERE id IN (sqlc.slice(ids));

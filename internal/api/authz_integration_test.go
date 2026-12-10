@@ -12,20 +12,16 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 )
 
 // The middleware against real Postgres: department isolation end to end.
 func TestAuthzDepartmentIsolation(t *testing.T) {
 	t.Parallel()
-	pool := pgtest.New(t)
+	pool := storetest.New(t)
 	ctx := context.Background()
 	log := slog.New(slog.DiscardHandler)
-	if err := database.Migrate(ctx, pool, log); err != nil {
-		t.Fatal(err)
-	}
 	store := rbac.NewStore(pool)
 	if err := store.EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
@@ -37,12 +33,12 @@ func TestAuthzDepartmentIsolation(t *testing.T) {
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, 'IT', 'it', 'IT'), ($2, 'Side work – Client A', 'client-a', 'CA')`, []any{it, clientA}},
-		{`INSERT INTO users (id, username, display_name) VALUES ($1, 'tech', 'Tech'), ($2, 'client', 'Client')`, []any{tech, client}},
-		{`INSERT INTO memberships (user_id, department_id, role_id) SELECT $1, $2, id FROM roles WHERE key = 'technician'`, []any{tech, it}},
-		{`INSERT INTO memberships (user_id, department_id, role_id) SELECT $1, $2, id FROM roles WHERE key = 'requester'`, []any{client, clientA}},
+		{`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, 'IT', 'it', 'IT'), (?2, 'Side work – Client A', 'client-a', 'CA')`, []any{it, clientA}},
+		{`INSERT INTO users (id, username, display_name) VALUES (?1, 'tech', 'Tech'), (?2, 'client', 'Client')`, []any{tech, client}},
+		{`INSERT INTO memberships (user_id, department_id, role_id) SELECT ?1, ?2, id FROM roles WHERE key = 'technician'`, []any{tech, it}},
+		{`INSERT INTO memberships (user_id, department_id, role_id) SELECT ?1, ?2, id FROM roles WHERE key = 'requester'`, []any{client, clientA}},
 	} {
-		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+		if _, err := pool.ExecContext(ctx, q.sql, q.args...); err != nil {
 			t.Fatal(err)
 		}
 	}

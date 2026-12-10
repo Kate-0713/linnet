@@ -60,9 +60,13 @@ func newSearchWorld(t *testing.T) *searchWorld {
 	}))
 	must(w.svc.Update(ctx, tech, sw.keys["laptop"], tickets.Patch{DueAt: tickets.Field[time.Time]{Set: true, Value: &soon}}))
 	must(w.svc.Update(ctx, tech, sw.keys["paper"], tickets.Patch{Status: ptr(tickets.StatusResolved)}))
+	// updated_at comes from the database clock, which has millisecond
+	// precision: keep the last two touches in distinct milliseconds.
+	time.Sleep(2 * time.Millisecond)
 	if _, _, err := w.svc.AddMessage(ctx, tech, sw.keys["vpn"], tickets.MessageInput{Body: "Probably the firmware on the gateway", Visibility: tickets.Internal}); err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(2 * time.Millisecond)
 	if _, _, err := w.svc.AddMessage(ctx, tech, sw.keys["laptop"], tickets.MessageInput{Body: "A docking station is on order"}); err != nil {
 		t.Fatal(err)
 	}
@@ -258,6 +262,18 @@ func TestSearchInjection(t *testing.T) {
 	if got := sw.find(t, tech, ""); len(got) != 4 {
 		t.Fatalf("tickets table damaged: %v", got)
 	}
+	// FTS5 query syntax is searched as plain words, never interpreted: a
+	// column filter can't reach another column, and nothing is a syntax
+	// error (find fails the test on any error).
+	for _, q := range []string{
+		`title:printer`, `description_md:toner`, `{title description_md}: jam`, `NEAR(printer jam)`,
+		`print*`, `^printer`, `printer AND NOT`, `(((`, `"" "" ""`, `-`, `OR`, `- OR -`,
+	} {
+		sw.find(t, tech, q)
+	}
+	if got := sw.find(t, tech, `title:toner`); len(got) != 0 {
+		t.Errorf("title:toner matched %v: the text was read as a column filter", got)
+	}
 }
 
 func TestDateFiltersAndTimezone(t *testing.T) {
@@ -270,7 +286,7 @@ func TestDateFiltersAndTimezone(t *testing.T) {
 	at := func(title string, created time.Time) int64 {
 		t.Helper()
 		tk := w.create(tech, title)
-		w.exec(`UPDATE tickets SET created_at = $1 WHERE id = $2`, created, tk.ID)
+		w.exec(`UPDATE tickets SET created_at = ?1 WHERE id = ?2`, created, tk.ID)
 		return tk.Number
 	}
 	justNow := at("just now", time.Date(2026, 7, 1, 23, 20, 0, 0, time.UTC))        // 00:20 BST, 2 July

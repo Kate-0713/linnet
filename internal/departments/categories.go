@@ -5,12 +5,12 @@ package departments
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/departments/departmentsdb"
@@ -56,7 +56,7 @@ func (s *Service) CreateCategory(ctx context.Context, actor audit.Actor, dept uu
 		return Category{}, err
 	}
 	c := Category{ID: uuid.Must(uuid.NewV7()), Name: name}
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		if err := s.q.WithTx(tx).InsertCategory(ctx, departmentsdb.InsertCategoryParams{ID: c.ID, DepartmentID: dept, Name: name}); err != nil {
 			return uniqueField(err, categoryUnique)
 		}
@@ -76,10 +76,10 @@ func (s *Service) UpdateCategory(ctx context.Context, actor audit.Actor, dept, i
 		}
 	}
 	var out Category
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetCategory(ctx, departmentsdb.GetCategoryParams{ID: id, DepartmentID: dept})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {

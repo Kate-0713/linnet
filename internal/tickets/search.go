@@ -26,8 +26,9 @@ import (
 // The SQL is built here rather than by sqlc because filters and sort
 // orders combine freely. Two rules keep it safe:
 //
-//   - every user value is a $n parameter; only fixed strings from this
-//     file are ever concatenated into the SQL;
+//   - every user value is a ?n parameter; only fixed strings from this
+//     file are ever concatenated into the SQL, and free text reaches FTS5
+//     only as quoted strings (parseFTS);
 //   - department scoping, the requester restriction and internal-note
 //     filtering are added unconditionally, before any user filter.
 func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, string, error) {
@@ -62,14 +63,14 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 			}
 			ss[i] = string(st)
 		}
-		b.where("td.status = ANY(" + b.arg(ss) + "::text[])")
+		b.where("td.status IN (" + argList(b, ss) + ")")
 	}
 	if len(f.Priorities) > 0 {
-		ps := make([]int16, len(f.Priorities))
+		ps := make([]int64, len(f.Priorities))
 		for i, p := range f.Priorities {
 			ps[i] = priorityNum[p]
 		}
-		b.where("td.priority = ANY(" + b.arg(ps) + "::smallint[])")
+		b.where("td.priority IN (" + argList(b, ps) + ")")
 	}
 
 	switch {
@@ -133,13 +134,25 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 		return nil, "", validate.FieldErrors{"due": "must be overdue, week, none or any"}
 	}
 
-	// rank is the relevance of the ticket's own text (title and
-	// description); tickets matched only through a message rank 0.
-	rank := "0::real"
+	// rank is the relevance of the ticket's own text: 3 when both title and
+	// description match, 2 for the title alone, 1 for the description, 0
+	// for a match only through a message, a number or a fuzzy title.
+	//
+	// Not bm25(): its term weights come from the whole index, every
+	// department's tickets included, and the rank decides the order and
+	// travels in the cursor, so it would leak something about other
+	// departments' text. This rank depends on the ticket alone.
+	rank := "0.0" // not "0": ORDER BY 0 would mean a column number
 	if text != "" {
-		tsq := "websearch_to_tsquery('english', " + b.arg(text) + ")"
-		b.where(s.textMatch(b, c, text, tsq))
-		rank = "ts_rank(t.search_vector, " + tsq + ")"
+		q := parseFTS(text)
+		b.where(s.textMatch(b, c, text, q))
+		if q.Match != "" {
+			in := func(col string) string {
+				return "EXISTS (SELECT 1 FROM tickets_fts WHERE tickets_fts MATCH " + b.arg(col+" : ("+q.Match+")") +
+					" AND tickets_fts.rowid = t.rowid)"
+			}
+			rank = "(2 * " + in("title") + " + " + in("description_md") + ")"
+		}
 	}
 
 	if f.Cursor != "" {
@@ -155,19 +168,19 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 		" ORDER BY " + strings.ReplaceAll(order.by, "{rank}", rank) +
 		" LIMIT " + b.arg(limit+1)
 
-	rows, err := s.db.Query(ctx, sql, b.args...)
+	rows, err := s.db.QueryContext(ctx, sql, b.args...)
 	if err != nil {
 		return nil, "", fmt.Errorf("search tickets: %w", err)
 	}
 	defer rows.Close()
 	var (
 		out   []Ticket
-		ranks []float32
+		ranks []float64
 	)
 	for rows.Next() {
 		var (
 			r ticketsdb.TicketDetail
-			k float32
+			k float64
 		)
 		if err := rows.Scan(
 			&r.ID, &r.DepartmentID, &r.Number, &r.Title, &r.DescriptionMd, &r.RequesterID, &r.AssigneeID,
@@ -204,28 +217,37 @@ var ticketNumberRe = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9]{0,9}-)?([0-9]{1
 
 // textMatch builds the full-text condition:
 //
-//   - title and description, weighted (websearch syntax: "phrases", OR, -not);
+//   - title and description (websearch syntax: "phrases", OR, -not);
 //   - any message the caller may see, so text that only appears in an
 //     internal note never matches for a requester;
-//   - typo-tolerant title matching (pg_trgm word similarity) for a single word;
+//   - typo-tolerant title matching (word similarity) for a single word;
 //   - a ticket number, as IT-42 or 42.
-func (s *Service) textMatch(b *sqlBuilder, c Caller, text, q string) string {
-	conds := []string{
-		"t.search_vector @@ " + q,
-		"EXISTS (SELECT 1 FROM messages m WHERE m.ticket_id = td.id AND m.department_id = td.department_id" +
-			" AND m.search_vector @@ " + q +
-			" AND (" + b.arg(c.Perms.Has(rbac.TicketReadInternal)) + " OR m.visibility = 'public'))",
+func (s *Service) textMatch(b *sqlBuilder, c Caller, text string, q ftsQuery) string {
+	var conds []string
+	switch {
+	case q.Match != "":
+		m := b.arg(q.Match)
+		conds = append(conds,
+			"t.rowid IN (SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH "+m+")",
+			"EXISTS (SELECT 1 FROM messages m WHERE m.ticket_id = td.id AND m.department_id = td.department_id"+
+				" AND ("+b.arg(c.Perms.Has(rbac.TicketReadInternal))+" OR m.visibility = 'public')"+
+				" AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH "+m+"))")
+	case q.Exclude != "":
+		conds = append(conds, "t.rowid NOT IN (SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH "+b.arg(q.Exclude)+")")
 	}
 	// Only for a single plain word: with several words, a fuzzy match on
 	// one of them would let in titles the other words should rule out, and
 	// it would undo a -exclusion or a quoted phrase.
 	if !strings.ContainsAny(text, "\"- \t") {
-		conds = append(conds, b.arg(text)+" <% td.title")
+		conds = append(conds, "word_similarity("+b.arg(text)+", td.title) >= 0.6")
 	}
 	if m := ticketNumberRe.FindStringSubmatch(text); m != nil {
 		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
 			conds = append(conds, "td.number = "+b.arg(n))
 		}
+	}
+	if len(conds) == 0 {
+		return "0" // only stop words or punctuation: nothing to find
 	}
 	return "(" + strings.Join(conds, " OR ") + ")"
 }
@@ -235,9 +257,20 @@ type sqlBuilder struct {
 	conds []string
 }
 
+// arg adds a parameter and returns its placeholder. Placeholders are
+// numbered (?3), so one can appear several times and in any order.
 func (b *sqlBuilder) arg(v any) string {
 	b.args = append(b.args, v)
-	return "$" + strconv.Itoa(len(b.args))
+	return "?" + strconv.Itoa(len(b.args))
+}
+
+// argList adds one parameter per element, for IN (...).
+func argList[T any](b *sqlBuilder, vs []T) string {
+	ps := make([]string, len(vs))
+	for i, v := range vs {
+		ps[i] = b.arg(v)
+	}
+	return strings.Join(ps, ", ")
 }
 
 func (b *sqlBuilder) where(cond string) { b.conds = append(b.conds, cond) }
@@ -254,11 +287,11 @@ type cursor struct {
 	Sort     string    `json:"s"`
 	ID       uuid.UUID `json:"id"`
 	Updated  time.Time `json:"u,omitzero"`
-	Priority int16     `json:"p,omitempty"`
-	Rank     float32   `json:"r,omitempty"`
+	Priority int64     `json:"p,omitempty"`
+	Rank     float64   `json:"r,omitempty"`
 }
 
-func encodeCursor(sort string, t Ticket, rank float32) string {
+func encodeCursor(sort string, t Ticket, rank float64) string {
 	c := cursor{Sort: sort, ID: t.ID}
 	switch sort {
 	case SortUpdated:
@@ -313,7 +346,7 @@ var sortOrders = map[string]sortOrder{
 		by: "{rank} DESC, td.id DESC",
 		after: func(b *sqlBuilder, s, sort, rank string) (string, error) {
 			c, err := decodeCursor(s, sort)
-			r := b.arg(c.Rank) + "::real"
+			r := b.arg(c.Rank)
 			return "(" + rank + " < " + r + " OR (" + rank + " = " + r + " AND td.id < " + b.arg(c.ID) + "))", err
 		},
 	},

@@ -3,122 +3,185 @@
 
 version: "2"
 
-# One generated package per domain, all reading the same migrations as the
-# schema. Regenerate with `make generate`; CI fails if the output is stale.
-# Later domains reuse the type overrides with `overrides: *overrides`.
+# One generated package per domain, all reading the SQLite baseline and later
+# migrations as the schema. Regenerate with `make generate`; CI fails if the
+# output is stale. Each domain reuses the overrides with `overrides: *overrides`.
+#
+# STRICT tables only have INTEGER, TEXT, BLOB and REAL columns, so the Go
+# types come from these overrides (ADR 14). Order matters: sqlc takes the
+# first matching column override and ignores `nullable` on column
+# overrides, so every nullable ID or timestamp column is listed by name
+# before the globs. TestSQLCOverrides in internal/store checks this list
+# against the schema.
 sql:
-  - engine: postgresql
-    schema: internal/database/migrations
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/rbac/queries.sql
     gen:
       go:
         package: rbacdb
         out: internal/rbac/rbacdb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: &overrides
-          - db_type: uuid
+          # Typed casts, for parameters and expressions sqlc can't type
+          # from a column. The names contain TEXT so SQLite gives the cast
+          # TEXT affinity.
+          - db_type: uuid_text
             go_type: github.com/google/uuid.UUID
-          - db_type: uuid
+          - db_type: uuid_text
             nullable: true
-            go_type:
-              import: github.com/google/uuid
-              type: NullUUID
-          - db_type: timestamptz
+            go_type: {import: github.com/google/uuid, type: NullUUID}
+          - db_type: time_text
             go_type: time.Time
-          - db_type: timestamptz
+          - db_type: time_text
             nullable: true
-            go_type:
-              type: time.Time
-              pointer: true
-          - db_type: text
+            go_type: {type: time.Time, pointer: true}
+          - db_type: text_list
+            go_type: github.com/kate-0713/linnet/internal/store.StringList
+          - db_type: text_list
             nullable: true
-            go_type:
-              type: string
-              pointer: true
-          - db_type: pg_catalog.int8
-            nullable: true
-            go_type:
-              type: int64
-              pointer: true
-          - db_type: pg_catalog.int4
-            nullable: true
-            go_type:
-              type: int32
-              pointer: true
-          - db_type: pg_catalog.int2
-            nullable: true
-            go_type:
-              type: int16
-              pointer: true
-  - engine: postgresql
-    schema: internal/database/migrations
+            go_type: github.com/kate-0713/linnet/internal/store.StringList
+
+          # Not UUIDs.
+          - column: instance_settings.id
+            go_type: int64
+
+          # Nullable IDs.
+          - {column: account_tokens.created_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: audit_log.actor_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: audit_log.target_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: identities.auth_provider_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: recurring_schedules.last_ticket_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: saved_views.owner_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: ticket_events.actor_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: ticket_templates.category_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: ticket_templates.assignee_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: tickets.assignee_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: tickets.category_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: tickets.template_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: tickets.schedule_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: ticket_details.assignee_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: ticket_details.category_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: ticket_details.template_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: ticket_details.schedule_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+
+          # Nullable timestamps.
+          - {column: account_tokens.used_at, go_type: {type: time.Time, pointer: true}}
+          - {column: categories.archived_at, go_type: {type: time.Time, pointer: true}}
+          - {column: departments.archived_at, go_type: {type: time.Time, pointer: true}}
+          - {column: identities.locked_until, go_type: {type: time.Time, pointer: true}}
+          - {column: identities.last_login_at, go_type: {type: time.Time, pointer: true}}
+          - {column: recovery_codes.used_at, go_type: {type: time.Time, pointer: true}}
+          - {column: recurring_schedules.next_run_at, go_type: {type: time.Time, pointer: true}}
+          - {column: recurring_schedules.last_run_at, go_type: {type: time.Time, pointer: true}}
+          - {column: tickets.due_at, go_type: {type: time.Time, pointer: true}}
+          - {column: tickets.resolved_at, go_type: {type: time.Time, pointer: true}}
+          - {column: tickets.closed_at, go_type: {type: time.Time, pointer: true}}
+          - {column: ticket_details.due_at, go_type: {type: time.Time, pointer: true}}
+          - {column: ticket_details.resolved_at, go_type: {type: time.Time, pointer: true}}
+          - {column: ticket_details.closed_at, go_type: {type: time.Time, pointer: true}}
+          - {column: users.mfa_enabled_at, go_type: {type: time.Time, pointer: true}}
+
+          # Booleans (INTEGER CHECK (x IN (0, 1))).
+          - {column: auth_providers.enabled, go_type: bool}
+          - {column: auth_providers.link_by_username, go_type: bool}
+          - {column: recurring_schedules.active, go_type: bool}
+          - {column: recurring_schedules.skip_if_open, go_type: bool}
+          - {column: roles.built_in, go_type: bool}
+          - {column: roles.require_mfa, go_type: bool}
+          - {column: sessions.mfa_via_idp, go_type: bool}
+          - {column: tickets.priority_overridden, go_type: bool}
+          - {column: tickets.catch_up, go_type: bool}
+          - {column: ticket_details.priority_overridden, go_type: bool}
+          - {column: ticket_details.catch_up, go_type: bool}
+          - {column: users.active, go_type: bool}
+
+          # JSON.
+          - {column: auth_providers.config, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: audit_log.details, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: ticket_events.before, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: ticket_events.after, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: roles.permissions, go_type: github.com/kate-0713/linnet/internal/store.StringList}
+          - {column: roles.builtin_baseline, go_type: github.com/kate-0713/linnet/internal/store.StringList}
+
+          # The conventions: every other ID and timestamp.
+          - column: "*.id"
+            go_type: github.com/google/uuid.UUID
+          - column: "*.*_id"
+            go_type: github.com/google/uuid.UUID
+          - column: "*.*_at"
+            go_type: time.Time
+          - column: "*.*_until"
+            go_type: time.Time
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/auth/queries.sql
     gen:
       go:
         package: authdb
         out: internal/auth/authdb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: *overrides
-  - engine: postgresql
-    schema: internal/database/migrations
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/audit/queries.sql
     gen:
       go:
         package: auditdb
         out: internal/audit/auditdb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: *overrides
-  - engine: postgresql
-    schema: internal/database/migrations
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/accounts/queries.sql
     gen:
       go:
         package: accountsdb
         out: internal/accounts/accountsdb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: *overrides
-  - engine: postgresql
-    schema: internal/database/migrations
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/tickets/queries.sql
     gen:
       go:
         package: ticketsdb
         out: internal/tickets/ticketsdb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: *overrides
-  - engine: postgresql
-    schema: internal/database/migrations
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/departments/queries.sql
     gen:
       go:
         package: departmentsdb
         out: internal/departments/departmentsdb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: *overrides
-  - engine: postgresql
-    schema: internal/database/migrations
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/settings/queries.sql
     gen:
       go:
         package: settingsdb
         out: internal/settings/settingsdb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: *overrides
-  - engine: postgresql
-    schema: internal/database/migrations
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/recurring/queries.sql
     gen:
       go:
         package: recurringdb
         out: internal/recurring/recurringdb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: *overrides
-  - engine: postgresql
-    schema: internal/database/migrations
+  - engine: sqlite
+    schema: internal/store/migrations
     queries: internal/sso/queries.sql
     gen:
       go:
         package: ssodb
         out: internal/sso/ssodb
-        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
         overrides: *overrides

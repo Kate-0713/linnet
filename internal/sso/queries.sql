@@ -31,8 +31,8 @@ VALUES (@id, @state_hash, @auth_provider_id, @nonce, @code_verifier, @return_to,
 -- name: ConsumeOIDCLogin :one
 -- Single use: the row is gone whether or not the rest of the sign-in works.
 DELETE FROM oidc_logins
-WHERE state_hash = @state_hash AND expires_at > @now::timestamptz
+WHERE state_hash = @state_hash AND expires_at > CAST(@now AS time_text)
 RETURNING auth_provider_id, nonce, code_verifier, return_to;
 
 -- name: PurgeOIDCLogins :execrows
-DELETE FROM oidc_logins WHERE expires_at <= @now::timestamptz;
+DELETE FROM oidc_logins WHERE expires_at <= CAST(@now AS time_text);

@@ -19,18 +19,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sso"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/store"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
 
@@ -56,7 +55,7 @@ type harness struct {
 	client *http.Client
 	svc    *auth.Service
 	rbac   *rbac.Store
-	pool   *pgxpool.Pool
+	pool   *store.DB
 	csrf   string
 	// lastRaw is the last response body, for checks on the raw bytes.
 	lastRaw string
@@ -68,12 +67,9 @@ type harness struct {
 
 func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessions, store *rbac.Store)) *harness {
 	t.Helper()
-	pool := pgtest.New(t)
+	pool := storetest.New(t)
 	ctx := context.Background()
 	log := slog.New(slog.DiscardHandler)
-	if err := database.Migrate(ctx, pool, log); err != nil {
-		t.Fatal(err)
-	}
 	store := rbac.NewStore(pool)
 	if err := store.EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
@@ -175,7 +171,7 @@ func (h *harness) do(method, path string, body any, hdr map[string]string) (*htt
 // things. MFA enforcement has its own tests.
 func (h *harness) relaxAdminMFA() {
 	h.t.Helper()
-	if _, err := h.pool.Exec(h.t.Context(), `UPDATE roles SET require_mfa = false WHERE key = 'system.admin'`); err != nil {
+	if _, err := h.pool.ExecContext(h.t.Context(), `UPDATE roles SET require_mfa = false WHERE key = 'system.admin'`); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -374,7 +370,7 @@ func TestSessionDrivesAuthz(t *testing.T) {
 	expect(t, resp, 201)
 
 	var dept uuid.UUID
-	if err := h.pool.QueryRow(t.Context(), `SELECT id FROM departments WHERE slug = 'it'`).Scan(&dept); err != nil {
+	if err := h.pool.QueryRowContext(t.Context(), `SELECT id FROM departments WHERE slug = 'it'`).Scan(&dept); err != nil {
 		t.Fatal(err)
 	}
 	resp, _ = h.do("GET", "/api/v1/departments/"+dept.String()+"/probe", nil, nil)

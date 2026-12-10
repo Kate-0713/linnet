@@ -5,27 +5,21 @@ package audit_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kate-0713/linnet/internal/audit"
-	"github.com/kate-0713/linnet/internal/database"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/store"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 )
 
-func migrated(t *testing.T) *pgxpool.Pool {
+func migrated(t *testing.T) *store.DB {
 	t.Helper()
-	pool := pgtest.New(t)
-	if err := database.Migrate(context.Background(), pool, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
+	pool := storetest.New(t)
 	return pool
 }
 
@@ -50,7 +44,7 @@ func TestRecord(t *testing.T) {
 	var gotActor, gotTarget *uuid.UUID
 	var username, action, ip string
 	var details []byte
-	if err := pool.QueryRow(ctx, `SELECT actor_id, actor_username, action, target_id, details, ip FROM audit_log WHERE action = 'user.deactivated'`).
+	if err := pool.QueryRowContext(ctx, `SELECT actor_id, actor_username, action, target_id, details, ip FROM audit_log WHERE action = 'user.deactivated'`).
 		Scan(&gotActor, &username, &action, &gotTarget, &details, &ip); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +54,7 @@ func TestRecord(t *testing.T) {
 		t.Errorf("row = %v %q %q %v %s %q", gotActor, username, action, gotTarget, details, ip)
 	}
 	var nullActor *uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT actor_id FROM audit_log WHERE action = 'system.setup_completed'`).Scan(&nullActor); err != nil || nullActor != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT actor_id FROM audit_log WHERE action = 'system.setup_completed'`).Scan(&nullActor); err != nil || nullActor != nil {
 		t.Errorf("system actor stored as %v (%v)", nullActor, err)
 	}
 
@@ -76,7 +70,7 @@ func TestRolledBackWithTheAction(t *testing.T) {
 	pool := migrated(t)
 	ctx := context.Background()
 	boom := errors.New("action failed")
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pool.InTx(ctx, func(tx *sql.Tx) error {
 		if err := audit.Record(ctx, tx, audit.Entry{Action: "user.deactivated"}); err != nil {
 			return err
 		}
@@ -86,7 +80,7 @@ func TestRolledBackWithTheAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	_ = pool.QueryRow(ctx, `SELECT count(*) FROM audit_log`).Scan(&n)
+	_ = pool.QueryRowContext(ctx, `SELECT count(*) FROM audit_log`).Scan(&n)
 	if n != 0 {
 		t.Errorf("%d entries survived a rolled-back action", n)
 	}
@@ -99,21 +93,19 @@ func TestAppendOnly(t *testing.T) {
 	if err := audit.Record(ctx, pool, audit.Entry{Action: "user.invited"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, sql := range []string{
+	for _, stmt := range []string{
 		`UPDATE audit_log SET action = 'user.nothing_to_see'`,
 		`DELETE FROM audit_log`,
-		`TRUNCATE audit_log`,
 	} {
-		t.Run(sql, func(t *testing.T) {
-			_, err := pool.Exec(ctx, sql)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-				t.Fatalf("err = %v, want insufficient_privilege", err)
+		t.Run(stmt, func(t *testing.T) {
+			_, err := pool.ExecContext(ctx, stmt)
+			if store.ConstraintOf(err) != store.Trigger {
+				t.Fatalf("err = %v, want the append-only trigger", err)
 			}
 		})
 	}
 	var n int
-	_ = pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'user.invited'`).Scan(&n)
+	_ = pool.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action = 'user.invited'`).Scan(&n)
 	if n != 1 {
 		t.Errorf("entry altered: count = %d", n)
 	}

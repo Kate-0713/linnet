@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/text/cases"
 	"modernc.org/sqlite"
 )
 
@@ -39,30 +38,17 @@ func FormatTime(t time.Time) string {
 
 func init() {
 	base := &sqlite.Driver{}
-	// casefold(x) is Unicode simple case folding, for case-insensitive
-	// matching beyond ASCII: SQLite's lower() and LIKE fold ASCII only.
-	// Deterministic, so it may appear in indexes, but then the schema needs
-	// Linnet to open it; keep it to queries.
 	base.MustRegisterDeterministicScalarFunction("casefold", 1, casefold)
+	base.MustRegisterDeterministicScalarFunction("word_similarity", 2, wordSimilarity)
 	sql.Register(DriverName, wrapDriver{base})
-}
-
-func casefold(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-	switch v := args[0].(type) {
-	case string:
-		return cases.Fold().String(v), nil
-	case []byte:
-		return cases.Fold().String(string(v)), nil
-	default: // NULL and numbers pass through, as with lower()
-		return v, nil
-	}
 }
 
 // The wrapper changes two things and forwards everything else:
 //
 //   - Arguments: every time.Time (also behind a pointer or a driver.Valuer
 //     such as sql.NullTime) is written in TimeLayout. Without this the
-//     driver would store t.String(), which doesn't sort.
+//     driver would store t.String(), which doesn't sort. A nil []byte is
+//     NULL rather than an empty BLOB.
 //   - Results: a TEXT value in a column named by IsTimeColumn that parses
 //     as TimeLayout is delivered as a time.Time in UTC, so it scans into
 //     time.Time. Other columns are untouched, so a ticket title that
@@ -159,8 +145,15 @@ func checkNamedValue(nv *driver.NamedValue) error {
 	if err != nil {
 		return err
 	}
-	if t, ok := v.(time.Time); ok {
-		v = FormatTime(t)
+	switch x := v.(type) {
+	case time.Time:
+		v = FormatTime(x)
+	case []byte:
+		// A nil slice is NULL, as with pgx; the driver would bind an
+		// empty BLOB, which satisfies IS NOT NULL.
+		if x == nil {
+			v = nil
+		}
 	}
 	nv.Value = v
 	return nil

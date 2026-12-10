@@ -20,8 +20,8 @@ func (h *harness) member(username, roleKey string) *harness {
 	resp, _ = c.do("POST", "/api/v1/auth/links/redeem", map[string]string{"token": token, "password": testPassword}, nil)
 	expect(h.t, resp, 204)
 	if roleKey != "" {
-		if _, err := h.pool.Exec(h.t.Context(), `INSERT INTO memberships (user_id, department_id, role_id)
-			SELECT $1, d.id, r.id FROM departments d, roles r WHERE d.slug = 'it' AND r.key = $2`, id, roleKey); err != nil {
+		if _, err := h.pool.ExecContext(h.t.Context(), `INSERT INTO memberships (user_id, department_id, role_id)
+			SELECT ?1, d.id, r.id FROM departments d, roles r WHERE d.slug = 'it' AND r.key = ?2`, id, roleKey); err != nil {
 			h.t.Fatal(err)
 		}
 	}

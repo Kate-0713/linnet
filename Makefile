@@ -24,7 +24,7 @@ web-check:
 generate:
 	sqlc generate
 
-# Integration tests use Testcontainers, or LINNET_TEST_DATABASE_URL if set.
+# Integration tests open a temporary SQLite database each; nothing to install.
 test:
 	go test -race -count=1 ./...
 

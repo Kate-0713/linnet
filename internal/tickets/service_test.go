@@ -6,19 +6,17 @@ package tickets_test
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/rbac"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/store"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/validate"
 )
@@ -43,7 +41,7 @@ func (c *clock) Add(d time.Duration) {
 //	auditor      global auditor
 type world struct {
 	t                                        *testing.T
-	pool                                     *pgxpool.Pool
+	pool                                     *store.DB
 	svc                                      *tickets.Service
 	rbac                                     *rbac.Store
 	clock                                    *clock
@@ -53,11 +51,8 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	pool := pgtest.New(t)
+	pool := storetest.New(t)
 	ctx := context.Background()
-	if err := database.Migrate(ctx, pool, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
 	store := rbac.NewStore(pool)
 	if err := store.EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
@@ -69,28 +64,28 @@ func newWorld(t *testing.T) *world {
 	w.req, w.req2 = w.user("req", w.it, rbac.RoleRequester), w.user("req2", w.it, rbac.RoleRequester)
 	w.facTech = w.user("factech", w.fac, rbac.RoleTechnician)
 	w.auditor = w.user("auditor", uuid.Nil, "")
-	w.exec(`INSERT INTO user_global_roles (user_id, role_id) SELECT $1, id FROM roles WHERE key = 'auditor'`, w.auditor)
+	w.exec(`INSERT INTO user_global_roles (user_id, role_id) SELECT ?1, id FROM roles WHERE key = 'auditor'`, w.auditor)
 	return w
 }
 
 func (w *world) exec(sql string, args ...any) {
 	w.t.Helper()
-	if _, err := w.pool.Exec(context.Background(), sql, args...); err != nil {
+	if _, err := w.pool.ExecContext(context.Background(), sql, args...); err != nil {
 		w.t.Fatalf("%s: %v", sql, err)
 	}
 }
 
 func (w *world) dept(slug, prefix string) uuid.UUID {
 	id := uuid.Must(uuid.NewV7())
-	w.exec(`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES ($1, $2, $2, $3)`, id, slug, prefix)
+	w.exec(`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?1, ?2, ?2, ?3)`, id, slug, prefix)
 	return id
 }
 
 func (w *world) user(name string, dept uuid.UUID, roleKey string) uuid.UUID {
 	id := uuid.Must(uuid.NewV7())
-	w.exec(`INSERT INTO users (id, username, display_name) VALUES ($1, $2, $2)`, id, name)
+	w.exec(`INSERT INTO users (id, username, display_name) VALUES (?1, ?2, ?2)`, id, name)
 	if dept != uuid.Nil {
-		w.exec(`INSERT INTO memberships (user_id, department_id, role_id) SELECT $1, $2, id FROM roles WHERE key = $3`, id, dept, roleKey)
+		w.exec(`INSERT INTO memberships (user_id, department_id, role_id) SELECT ?1, ?2, id FROM roles WHERE key = ?3`, id, dept, roleKey)
 	}
 	return id
 }
@@ -635,20 +630,19 @@ func TestSchemaGuards(t *testing.T) {
 	tk := w.create(w.as(w.tech, w.it), "x")
 	ctx := context.Background()
 
-	_, err := w.pool.Exec(ctx, `INSERT INTO messages (id, ticket_id, department_id, author_id, body_md, visibility) VALUES ($1, $2, $3, $4, 'leak', 'public')`,
+	_, err := w.pool.ExecContext(ctx, `INSERT INTO messages (id, ticket_id, department_id, author_id, body_md, visibility) VALUES (?1, ?2, ?3, ?4, 'leak', 'public')`,
 		uuid.Must(uuid.NewV7()), tk.ID, w.fac, w.tech)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "messages_ticket_fk" {
+	if store.ConstraintOf(err) != store.ForeignKey {
 		t.Errorf("message filed under another department: %v", err)
 	}
 
-	_, err = w.pool.Exec(ctx, `UPDATE ticket_events SET type = 'tampered'`)
-	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+	_, err = w.pool.ExecContext(ctx, `UPDATE ticket_events SET type = 'tampered'`)
+	if store.ConstraintOf(err) != store.Trigger {
 		t.Errorf("ticket_events update: %v", err)
 	}
 
-	_, err = w.pool.Exec(ctx, `UPDATE tickets SET status = 'resolved' WHERE id = $1`, tk.ID)
-	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "tickets_resolved_at_matches_status" {
+	_, err = w.pool.ExecContext(ctx, `UPDATE tickets SET status = 'resolved' WHERE id = ?1`, tk.ID)
+	if store.ConstraintOf(err) != store.Check || !strings.Contains(err.Error(), "tickets_resolved_at_matches_status") {
 		t.Errorf("resolved without resolved_at: %v", err)
 	}
 }
@@ -660,7 +654,7 @@ func (w *world) category(dept uuid.UUID, name string, archived bool) uuid.UUID {
 		now := w.clock.Now()
 		at = &now
 	}
-	w.exec(`INSERT INTO categories (id, department_id, name, archived_at) VALUES ($1, $2, $3, $4)`, id, dept, name, at)
+	w.exec(`INSERT INTO categories (id, department_id, name, archived_at) VALUES (?1, ?2, ?3, ?4)`, id, dept, name, at)
 	return id
 }
 
@@ -715,7 +709,7 @@ func TestCategories(t *testing.T) {
 
 	t.Run("archiving keeps the category on existing tickets", func(t *testing.T) {
 		tk, _ := w.svc.Create(ctx, req, tickets.CreateInput{Title: "Mouse", Category: &hardware})
-		w.exec(`UPDATE categories SET archived_at = now() WHERE id = $1`, hardware)
+		w.exec(`UPDATE categories SET archived_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now') WHERE id = ?1`, hardware)
 		got, _ := w.svc.Get(ctx, req, tk.Number)
 		if got.Category == nil || got.Category.Name != "Hardware" {
 			t.Errorf("category = %+v", got.Category)
@@ -727,7 +721,7 @@ func TestPerDepartmentAutoClose(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	ctx := context.Background()
-	w.exec(`UPDATE departments SET auto_close_days = 1 WHERE id = $1`, w.fac)
+	w.exec(`UPDATE departments SET auto_close_days = 1 WHERE id = ?1`, w.fac)
 	it, fac := w.as(w.tech, w.it), w.as(w.facTech, w.fac)
 	itTicket, facTicket := w.create(it, "it"), w.create(fac, "fac")
 	for _, x := range []struct {

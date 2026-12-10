@@ -6,23 +6,18 @@ package settings_test
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"testing"
 
 	"github.com/kate-0713/linnet/internal/audit"
-	"github.com/kate-0713/linnet/internal/database"
 	"github.com/kate-0713/linnet/internal/settings"
-	"github.com/kate-0713/linnet/internal/testutil/pgtest"
+	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
 func TestTimezone(t *testing.T) {
 	t.Parallel()
-	pool := pgtest.New(t)
+	pool := storetest.New(t)
 	ctx := context.Background()
-	if err := database.Migrate(ctx, pool, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
 	svc := settings.NewService(pool)
 	actor := audit.Actor{Username: "admin"}
 
@@ -45,7 +40,7 @@ func TestTimezone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	_ = pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'settings.updated'`).Scan(&n)
+	_ = pool.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action = 'settings.updated'`).Scan(&n)
 	if n != 1 {
 		t.Errorf("audited %d times, want 1 (no-op not audited)", n)
 	}
@@ -56,7 +51,7 @@ func TestTimezone(t *testing.T) {
 
 	// A stored name that no longer loads falls back to UTC rather than
 	// breaking search.
-	if _, err := pool.Exec(ctx, `UPDATE instance_settings SET timezone = 'Gone/Away'`); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE instance_settings SET timezone = 'Gone/Away'`); err != nil {
 		t.Fatal(err)
 	}
 	if loc, err := svc.Location(ctx); err != nil || loc.String() != "UTC" {

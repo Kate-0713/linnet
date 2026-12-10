@@ -97,10 +97,10 @@ func user(body map[string]any) map[string]any {
 // role returns the user's role key and membership source in the department.
 func (w *ldapWorld) role(username string) (string, string) {
 	var key, source string
-	err := w.admin.pool.QueryRow(w.t.Context(), `
+	err := w.admin.pool.QueryRowContext(w.t.Context(), `
 		SELECT coalesce(r.key, r.name), m.source FROM memberships m
 		JOIN users u ON u.id = m.user_id JOIN roles r ON r.id = m.role_id
-		WHERE u.username = $1 AND m.department_id = $2`, username, w.dept).Scan(&key, &source)
+		WHERE u.username = ?1 AND m.department_id = ?2`, username, w.dept).Scan(&key, &source)
 	if err != nil {
 		return "", ""
 	}
@@ -109,7 +109,7 @@ func (w *ldapWorld) role(username string) (string, string) {
 
 func (w *ldapWorld) exec(sql string, args ...any) {
 	w.t.Helper()
-	if _, err := w.admin.pool.Exec(w.t.Context(), sql, args...); err != nil {
+	if _, err := w.admin.pool.ExecContext(w.t.Context(), sql, args...); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -117,7 +117,7 @@ func (w *ldapWorld) exec(sql string, args ...any) {
 func (w *ldapWorld) count(sql string, args ...any) int {
 	w.t.Helper()
 	var n int
-	if err := w.admin.pool.QueryRow(w.t.Context(), sql, args...).Scan(&n); err != nil {
+	if err := w.admin.pool.QueryRowContext(w.t.Context(), sql, args...).Scan(&n); err != nil {
 		w.t.Fatal(err)
 	}
 	return n
@@ -208,7 +208,7 @@ func TestLDAPSignIn(t *testing.T) {
 		if _, status, _ := w.login("dan", "dan-pw"); status != 200 {
 			t.Fatal(status)
 		}
-		w.exec(`UPDATE memberships SET source = 'manual', role_id = $1
+		w.exec(`UPDATE memberships SET source = 'manual', role_id = ?1
 			WHERE user_id = (SELECT id FROM users WHERE username = 'dan')`, w.admin.roleID("technician"))
 		w.login("dan", "dan-pw")
 		if role, src := w.role("dan"); role != "technician" || src != "manual" {
@@ -284,7 +284,7 @@ func TestLDAPLinking(t *testing.T) {
 	if _, status, _ := w.login("kate", testPassword); status != 401 {
 		t.Errorf("local password still works after linking: %d", status)
 	}
-	if n := w.count(`SELECT count(*) FROM audit_log WHERE action = 'auth.identity_linked' AND details->>'local_password_removed' = 'true'`); n != 1 {
+	if n := w.count(`SELECT count(*) FROM audit_log WHERE action = 'auth.identity_linked' AND details->>'local_password_removed' = 1`); n != 1 {
 		t.Errorf("link audit entries = %d", n)
 	}
 	// Still System admin: the link keeps the account and its roles.

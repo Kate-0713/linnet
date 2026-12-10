@@ -321,6 +321,10 @@ type TicketsFt struct {
 	DescriptionMd string
 }
 
+type TicketsTitleTrgm struct {
+	Title string
+}
+
 type User struct {
 	ID           uuid.UUID
 	Username     string

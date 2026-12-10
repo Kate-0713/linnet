@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,9 +51,9 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 
 	b := &sqlBuilder{}
 	// Scope first: nothing below can widen it.
-	b.where("td.department_id = " + b.arg(c.DepartmentID))
+	b.where("t.department_id = " + b.arg(c.DepartmentID))
 	if !c.Perms.Has(rbac.TicketRead) {
-		b.where("td.requester_id = " + b.arg(c.UserID))
+		b.where("t.requester_id = " + b.arg(c.UserID))
 	}
 
 	if len(f.Statuses) > 0 {
@@ -63,38 +64,38 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 			}
 			ss[i] = string(st)
 		}
-		b.where("td.status IN (" + argList(b, ss) + ")")
+		b.where("t.status IN (" + argList(b, ss) + ")")
 	}
 	if len(f.Priorities) > 0 {
 		ps := make([]int64, len(f.Priorities))
 		for i, p := range f.Priorities {
 			ps[i] = priorityNum[p]
 		}
-		b.where("td.priority IN (" + argList(b, ps) + ")")
+		b.where("t.priority IN (" + argList(b, ps) + ")")
 	}
 
 	switch {
 	case f.Unassigned:
-		b.where("td.assignee_id IS NULL")
+		b.where("t.assignee_id IS NULL")
 	case f.Assignee != nil:
-		b.where("td.assignee_id = " + b.arg(*f.Assignee))
+		b.where("t.assignee_id = " + b.arg(*f.Assignee))
 	case f.AssigneeName != "":
 		// An unknown username simply matches nothing.
-		b.where("td.assignee_id = (SELECT id FROM users WHERE lower(username) = lower(" + b.arg(f.AssigneeName) + "))")
+		b.where("t.assignee_id = (SELECT id FROM users WHERE lower(username) = lower(" + b.arg(f.AssigneeName) + "))")
 	}
 	switch {
 	case f.Requester != nil:
-		b.where("td.requester_id = " + b.arg(*f.Requester))
+		b.where("t.requester_id = " + b.arg(*f.Requester))
 	case f.RequesterName != "":
-		b.where("td.requester_id = (SELECT id FROM users WHERE lower(username) = lower(" + b.arg(f.RequesterName) + "))")
+		b.where("t.requester_id = (SELECT id FROM users WHERE lower(username) = lower(" + b.arg(f.RequesterName) + "))")
 	}
 	switch {
 	case f.NoCategory:
-		b.where("td.category_id IS NULL")
+		b.where("t.category_id IS NULL")
 	case f.Category != nil:
-		b.where("td.category_id = " + b.arg(*f.Category))
+		b.where("t.category_id = " + b.arg(*f.Category))
 	case f.CategoryName != "":
-		b.where("td.category_id IN (SELECT id FROM categories WHERE department_id = " + b.arg(c.DepartmentID) +
+		b.where("t.category_id IN (SELECT id FROM categories WHERE department_id = " + b.arg(c.DepartmentID) +
 			" AND lower(name) = lower(" + b.arg(f.CategoryName) + "))")
 	}
 
@@ -115,21 +116,21 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 			b.where(col + " < " + b.arg(*to))
 		}
 	}
-	dateRange("td.created_at", f.Created)
-	dateRange("td.updated_at", f.Updated)
-	dateRange("td.due_at", f.DueOn)
+	dateRange("t.created_at", f.Created)
+	dateRange("t.updated_at", f.Updated)
+	dateRange("t.due_at", f.DueOn)
 
 	switch f.Due {
 	case "", DueAny:
 		if f.Due == DueAny {
-			b.where("td.due_at IS NOT NULL")
+			b.where("t.due_at IS NOT NULL")
 		}
 	case DueNone:
-		b.where("td.due_at IS NULL")
+		b.where("t.due_at IS NULL")
 	case DueOverdue:
-		b.where("td.due_at < " + b.arg(now) + " AND td.status NOT IN ('resolved', 'closed')")
+		b.where("t.due_at < " + b.arg(now) + " AND t.status NOT IN ('resolved', 'closed')")
 	case DueWeek:
-		b.where("td.due_at >= " + b.arg(now) + " AND td.due_at < " + b.arg(now.Add(7*24*time.Hour)))
+		b.where("t.due_at >= " + b.arg(now) + " AND t.due_at < " + b.arg(now.Add(7*24*time.Hour)))
 	default:
 		return nil, "", validate.FieldErrors{"due": "must be overdue, week, none or any"}
 	}
@@ -141,15 +142,15 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 	// Not bm25(): its term weights come from the whole index, every
 	// department's tickets included, and the rank decides the order and
 	// travels in the cursor, so it would leak something about other
-	// departments' text. This rank depends on the ticket alone.
+	// departments' text. This rank depends on the ticket alone. Each part
+	// is a set built once per query, not a search per row.
 	rank := "0.0" // not "0": ORDER BY 0 would mean a column number
 	if text != "" {
 		q := parseFTS(text)
 		b.where(s.textMatch(b, c, text, q))
-		if q.Match != "" {
+		if q.Match != "" && sort == SortRelevance { // other sorts never read it
 			in := func(col string) string {
-				return "EXISTS (SELECT 1 FROM tickets_fts WHERE tickets_fts MATCH " + b.arg(col+" : ("+q.Match+")") +
-					" AND tickets_fts.rowid = t.rowid)"
+				return "(t.rowid IN (SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH " + b.arg(col+" : ("+q.Match+")") + "))"
 			}
 			rank = "(2 * " + in("title") + " + " + in("description_md") + ")"
 		}
@@ -163,10 +164,16 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 		b.where(cond)
 	}
 
-	sql := "SELECT " + ticketDetailColumns + ", " + rank + " FROM ticket_details td JOIN tickets t ON t.id = td.id" +
+	// Filter, rank and page on the tickets table alone, then fetch the
+	// page's rows from the view: building view rows (with their joins) for
+	// every match before sorting is what made a common word slow.
+	inner := "SELECT t.id, " + rank + " AS relevance FROM tickets t" +
 		" WHERE " + strings.Join(b.conds, " AND ") +
-		" ORDER BY " + strings.ReplaceAll(order.by, "{rank}", rank) +
+		" ORDER BY " + order.orderBy("t", "relevance") +
 		" LIMIT " + b.arg(limit+1)
+	sql := "SELECT " + ticketDetailColumns + ", k.relevance FROM (" + inner + ") k" +
+		" JOIN ticket_details td ON td.id = k.id" +
+		" ORDER BY " + order.orderBy("td", "k.relevance")
 
 	rows, err := s.db.QueryContext(ctx, sql, b.args...)
 	if err != nil {
@@ -215,23 +222,29 @@ const ticketDetailColumns = "td.id, td.department_id, td.number, td.title, td.de
 
 var ticketNumberRe = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9]{0,9}-)?([0-9]{1,18})$`)
 
-// textMatch builds the full-text condition:
+// textMatch builds the full-text condition. A ticket matches through any
+// of:
 //
-//   - title and description (websearch syntax: "phrases", OR, -not);
-//   - any message the caller may see, so text that only appears in an
+//   - its title and description (websearch syntax: "phrases", OR, -not);
+//   - a message the caller may see, so text that only appears in an
 //     internal note never matches for a requester;
-//   - typo-tolerant title matching (word similarity) for a single word;
-//   - a ticket number, as IT-42 or 42.
+//   - a typo-tolerant title match (word similarity) for a single word;
+//   - its number, as IT-42 or 42.
+//
+// Each source yields a set of ticket rowids, built once; the condition is
+// membership in their union, not a search per row.
 func (s *Service) textMatch(b *sqlBuilder, c Caller, text string, q ftsQuery) string {
-	var conds []string
+	dept := b.arg(c.DepartmentID)
+	var sets, conds []string
 	switch {
 	case q.Match != "":
 		m := b.arg(q.Match)
-		conds = append(conds,
-			"t.rowid IN (SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH "+m+")",
-			"EXISTS (SELECT 1 FROM messages m WHERE m.ticket_id = td.id AND m.department_id = td.department_id"+
+		sets = append(sets,
+			"SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH "+m,
+			"SELECT mt.rowid FROM messages m JOIN tickets mt ON mt.id = m.ticket_id"+
+				" WHERE m.department_id = "+dept+
 				" AND ("+b.arg(c.Perms.Has(rbac.TicketReadInternal))+" OR m.visibility = 'public')"+
-				" AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH "+m+"))")
+				" AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH "+m+")")
 	case q.Exclude != "":
 		conds = append(conds, "t.rowid NOT IN (SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH "+b.arg(q.Exclude)+")")
 	}
@@ -239,17 +252,62 @@ func (s *Service) textMatch(b *sqlBuilder, c Caller, text string, q ftsQuery) st
 	// one of them would let in titles the other words should rule out, and
 	// it would undo a -exclusion or a quoted phrase.
 	if !strings.ContainsAny(text, "\"- \t") {
-		conds = append(conds, "word_similarity("+b.arg(text)+", td.title) >= 0.6")
+		fuzzy := "SELECT ft.rowid FROM tickets ft WHERE ft.department_id = " + dept +
+			" AND word_similarity(" + b.arg(text) + ", ft.title) >= 0.6"
+		if tq := trigramQuery(text); tq != "" {
+			fuzzy += " AND ft.rowid IN (SELECT rowid FROM tickets_title_trgm WHERE tickets_title_trgm MATCH " + b.arg(tq) + ")"
+		}
+		sets = append(sets, fuzzy)
 	}
 	if m := ticketNumberRe.FindStringSubmatch(text); m != nil {
 		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-			conds = append(conds, "td.number = "+b.arg(n))
+			sets = append(sets, "SELECT rowid FROM tickets WHERE department_id = "+dept+" AND number = "+b.arg(n))
 		}
+	}
+	if len(sets) > 0 {
+		conds = append(conds, "t.rowid IN ("+strings.Join(sets, " UNION ")+")")
 	}
 	if len(conds) == 0 {
 		return "0" // only stop words or punctuation: nothing to find
 	}
 	return "(" + strings.Join(conds, " OR ") + ")"
+}
+
+// trigramQuery narrows the fuzzy title match to titles sharing at least
+// one of the word's inner trigrams, through the trigram index. It returns
+// "" when that could drop a real match, and the caller scans the
+// department's titles instead.
+//
+// word_similarity counts the word's distinct trigrams, including the three
+// padded ones at its edges ("  p", " pr", "nt " for "print"), which the
+// index can't look up. A match needs at least 0.6 of them. With three or
+// more distinct inner trigrams there are six or more in all, so a match
+// needs at least four, one of them inner. With fewer it can match through
+// the padded ones alone: "prnt" against "print", or "gkgkg", whose inner
+// trigrams repeat. The proof also needs the index and word_similarity to
+// fold letters alike, which holds for ASCII letters and digits; anything
+// else is scanned. TestTrigramPrefilterNeverDropsAMatch checks the claim.
+func trigramQuery(word string) string {
+	for i := 0; i < len(word); i++ {
+		if !isASCIIAlnum(word[i]) {
+			return ""
+		}
+	}
+	w := strings.ToLower(word)
+	var parts []string
+	for i := 0; i+3 <= len(w); i++ {
+		if p := `"` + w[i:i+3] + `"`; !slices.Contains(parts, p) {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) < 3 {
+		return ""
+	}
+	return strings.Join(parts, " OR ")
+}
+
+func isASCIIAlnum(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }
 
 type sqlBuilder struct {
@@ -277,10 +335,15 @@ func (b *sqlBuilder) where(cond string) { b.conds = append(b.conds, cond) }
 
 // Keyset pagination: the cursor carries the last row's sort key and ID, so
 // pages stay stable while tickets are added or updated.
-// by may contain {rank}, replaced with the relevance expression.
+// by names columns as t.x and the relevance as {rank}; orderBy renders it
+// for a table alias and a relevance column.
 type sortOrder struct {
 	by    string
 	after func(b *sqlBuilder, cursor, sort, rank string) (string, error)
+}
+
+func (o sortOrder) orderBy(table, rank string) string {
+	return strings.NewReplacer("t.", table+".", "{rank}", rank).Replace(o.by)
 }
 
 type cursor struct {
@@ -320,43 +383,43 @@ func decodeCursor(s, sort string) (cursor, error) {
 
 var sortOrders = map[string]sortOrder{
 	SortNewest: {
-		by: "td.id DESC",
+		by: "t.id DESC",
 		after: func(b *sqlBuilder, s, sort, _ string) (string, error) {
 			c, err := decodeCursor(s, sort)
-			return "td.id < " + b.arg(c.ID), err
+			return "t.id < " + b.arg(c.ID), err
 		},
 	},
 	SortOldest: {
-		by: "td.id ASC",
+		by: "t.id ASC",
 		after: func(b *sqlBuilder, s, sort, _ string) (string, error) {
 			c, err := decodeCursor(s, sort)
-			return "td.id > " + b.arg(c.ID), err
+			return "t.id > " + b.arg(c.ID), err
 		},
 	},
 	SortUpdated: {
-		by: "td.updated_at DESC, td.id DESC",
+		by: "t.updated_at DESC, t.id DESC",
 		after: func(b *sqlBuilder, s, sort, _ string) (string, error) {
 			c, err := decodeCursor(s, sort)
-			return "(td.updated_at, td.id) < (" + b.arg(c.Updated) + ", " + b.arg(c.ID) + ")", err
+			return "(t.updated_at, t.id) < (" + b.arg(c.Updated) + ", " + b.arg(c.ID) + ")", err
 		},
 	},
 	SortRelevance: {
 		// Best match first; the rank is recomputed identically on each page,
 		// so (rank, id) is a stable keyset while the text doesn't change.
-		by: "{rank} DESC, td.id DESC",
+		by: "{rank} DESC, t.id DESC",
 		after: func(b *sqlBuilder, s, sort, rank string) (string, error) {
 			c, err := decodeCursor(s, sort)
 			r := b.arg(c.Rank)
-			return "(" + rank + " < " + r + " OR (" + rank + " = " + r + " AND td.id < " + b.arg(c.ID) + "))", err
+			return "(" + rank + " < " + r + " OR (" + rank + " = " + r + " AND t.id < " + b.arg(c.ID) + "))", err
 		},
 	},
 	SortPriority: {
 		// Most urgent first; newest first within a priority.
-		by: "td.priority ASC, td.id DESC",
+		by: "t.priority ASC, t.id DESC",
 		after: func(b *sqlBuilder, s, sort, _ string) (string, error) {
 			c, err := decodeCursor(s, sort)
 			p := b.arg(c.Priority)
-			return "(td.priority > " + p + " OR (td.priority = " + p + " AND td.id < " + b.arg(c.ID) + "))", err
+			return "(t.priority > " + p + " OR (t.priority = " + p + " AND t.id < " + b.arg(c.ID) + "))", err
 		},
 	},
 }

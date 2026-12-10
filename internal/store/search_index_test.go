@@ -44,11 +44,17 @@ func TestSearchIndexesFollowWrites(t *testing.T) {
 	if matches(t, db, "tickets_fts", "printer") != 1 || matches(t, db, "tickets_fts", "tray") != 1 || matches(t, db, "messages_fts", "firmware") != 1 {
 		t.Fatal("new ticket or message not indexed")
 	}
+	if matches(t, db, "tickets_title_trgm", `"rin"`) != 1 {
+		t.Fatal("new title not in the trigram index")
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE tickets SET title = 'Scanner offline', description_md = 'Floor three' WHERE id = ?`, ticket); err != nil {
 		t.Fatal(err)
 	}
 	if matches(t, db, "tickets_fts", "printer") != 0 || matches(t, db, "tickets_fts", "scanner") != 1 || matches(t, db, "tickets_fts", "tray") != 0 {
 		t.Fatal("edited ticket not reindexed")
+	}
+	if matches(t, db, "tickets_title_trgm", `"rin"`) != 0 || matches(t, db, "tickets_title_trgm", `"can"`) != 1 {
+		t.Fatal("edited title not reindexed in the trigram index")
 	}
 	// An update that doesn't touch the text (status, the updated_at
 	// trigger) leaves the index alone and correct.
@@ -61,7 +67,7 @@ func TestSearchIndexesFollowWrites(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `DELETE FROM tickets WHERE id = ?`, ticket); err != nil {
 		t.Fatal(err)
 	}
-	if matches(t, db, "tickets_fts", "scanner") != 0 || matches(t, db, "messages_fts", "firmware") != 0 {
+	if matches(t, db, "tickets_fts", "scanner") != 0 || matches(t, db, "messages_fts", "firmware") != 0 || matches(t, db, "tickets_title_trgm", `"can"`) != 0 {
 		t.Fatal("deleted ticket or its messages still indexed")
 	}
 }

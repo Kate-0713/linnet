@@ -5,6 +5,8 @@ package store
 
 import (
 	"math"
+	"math/rand/v2"
+	"strings"
 	"testing"
 )
 
@@ -44,5 +46,31 @@ func TestWordSimilaritySQL(t *testing.T) {
 	}
 	if math.Abs(got-5.0/7) > 1e-9 || !null {
 		t.Fatalf("word_similarity = %v, NULL in gives NULL: %v", got, null)
+	}
+}
+
+// The fast path agrees with the straightforward one on random text,
+// including mixed case, digits, punctuation and non-ASCII letters.
+func TestWordSimilarityFastMatchesSlow(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	alphabet := []rune("abcdeprintABCDE019 .-_éßÉ")
+	gen := func(n int) string {
+		var b strings.Builder
+		for range n {
+			b.WriteRune(alphabet[rng.IntN(len(alphabet))])
+		}
+		return b.String()
+	}
+	for range 20000 {
+		w, text := gen(1+rng.IntN(8)), gen(rng.IntN(40))
+		if fast, slow := WordSimilarity(w, text), wordSimilaritySlow(w, text); math.Abs(fast-slow) > 1e-9 {
+			t.Fatalf("WordSimilarity(%q, %q) = %v, reference says %v", w, text, fast, slow)
+		}
+	}
+}
+
+func BenchmarkWordSimilarity(b *testing.B) {
+	for b.Loop() {
+		WordSimilarity("printr", "Printer on floor 2 jammed again after the toner swap")
 	}
 }

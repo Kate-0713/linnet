@@ -5,8 +5,13 @@ package store
 
 import (
 	"database/sql/driver"
+	"math/bits"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 	"modernc.org/sqlite"
@@ -47,8 +52,100 @@ func wordSimilarity(_ *sqlite.FunctionContext, args []driver.Value) (driver.Valu
 	return WordSimilarity(word, text), nil
 }
 
-// WordSimilarity is the Go side of word_similarity, exported for tests.
+// WordSimilarity is the Go side of word_similarity. It runs once per
+// candidate row, so it avoids allocating: the word's trigrams are computed
+// once and cached, and each word of text is scanned with a three-rune
+// window, marking the word's trigrams it contains in a bitmask.
 func WordSimilarity(word, text string) float64 {
+	q := wordTrigrams(word)
+	if len(q) == 0 {
+		return 0
+	}
+	if len(q) > 64 { // a word over 60 characters: not worth a fast path
+		return wordSimilaritySlow(word, text)
+	}
+	if !isASCII(text) {
+		text = cases.Fold().String(text)
+	}
+	best := 0
+	inWord := false
+	var a, b rune // the two runes before the current one
+	var mask uint64
+	see := func(t trigram) {
+		for i := range q {
+			if q[i] == t {
+				mask |= 1 << i
+				return
+			}
+		}
+	}
+	finish := func() {
+		if inWord {
+			see(trigram{a, b, ' '})
+			best = max(best, bits.OnesCount64(mask))
+		}
+		inWord, mask = false, 0
+	}
+	for _, r := range text {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			finish()
+			continue
+		}
+		if r < utf8.RuneSelf && 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		if !inWord {
+			inWord, a, b = true, ' ', ' '
+		}
+		see(trigram{a, b, r})
+		a, b = b, r
+	}
+	finish()
+	return float64(best) / float64(len(q))
+}
+
+type trigram [3]rune
+
+// queryCache holds the trigrams of recently searched words: word_similarity
+// gets the same word on every row of a query.
+var queryCache sync.Map // string -> []trigram
+
+func wordTrigrams(word string) []trigram {
+	if v, ok := queryCache.Load(word); ok {
+		return v.([]trigram)
+	}
+	var out []trigram
+	for _, w := range trigramWords(word) {
+		for _, t := range trigrams(w) {
+			r := []rune(t)
+			tg := trigram{r[0], r[1], r[2]}
+			if !slices.Contains(out, tg) {
+				out = append(out, tg)
+			}
+		}
+	}
+	if n := cacheSize.Add(1); n > 1024 { // bounded: forget everything now and then
+		queryCache.Clear()
+		cacheSize.Store(0)
+	}
+	queryCache.Store(word, out)
+	return out
+}
+
+var cacheSize atomic.Int64
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// wordSimilaritySlow is the straightforward version: the reference the
+// fast one is tested against, and the fallback for very long words.
+func wordSimilaritySlow(word, text string) float64 {
 	want := map[string]bool{}
 	for _, w := range trigramWords(word) {
 		for _, t := range trigrams(w) {

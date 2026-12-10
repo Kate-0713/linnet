@@ -61,8 +61,12 @@ make e2e         # browser tests against the real binary (Playwright)
 ```
 
 `make e2e` builds the binary, starts it on a throwaway data directory and
-port 18080, seeds it through the API (setup, two-factor, a second
-department, a ticket) and runs `web/e2e` in Chromium. Install the browser
+port 18080, seeds it through the API (an admin with two-factor, a second
+department, a ticket, a technician and a requester) and runs `web/e2e` in
+Chromium: first-run setup and sign-in (on a second instance, port 18081),
+invites and membership, a ticket's life including internal-note isolation,
+search, administration and the recurring scheduler, and every page's menus.
+It takes about two minutes, most of it waiting for the scheduler. Install the browser
 once with `cd web && npx playwright install chromium`; where Playwright's
 browser can't run (NixOS), set `LINNET_E2E_CHROME` to an installed Chrome
 or Chromium instead.

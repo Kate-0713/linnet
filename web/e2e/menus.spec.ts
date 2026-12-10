@@ -6,8 +6,9 @@
 // its parent, say) only show up when the component renders, so the
 // menus have to be opened to be checked.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { adminState } from './global-setup.ts';
+import { watchErrors } from './util.ts';
 
 test.use({ storageState: adminState });
 
@@ -27,16 +28,6 @@ const pages = [
 	'/admin/roles',
 	'/admin/providers'
 ];
-
-/** Collects uncaught exceptions and console errors from the page. */
-function watchErrors(page: Page): string[] {
-	const errors: string[] = [];
-	page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-	page.on('console', (m) => {
-		if (m.type() === 'error') errors.push(`console: ${m.text()}`);
-	});
-	return errors;
-}
 
 for (const path of pages) {
 	test(`${path}: loads and every menu opens`, async ({ page }) => {

@@ -160,7 +160,7 @@
 
 <svelte:head><title>{t.key}: {t.title} · Linnet</title></svelte:head>
 
-<div class="page">
+<main class="page">
 	<nav aria-label="Breadcrumb" class="crumbs">
 		<a href="/{dept.slug}/tickets">{dept.name}</a><span aria-hidden="true">/</span><span>{t.key}</span>
 	</nav>
@@ -503,7 +503,7 @@
 			</dl>
 		</aside>
 	</div>
-</div>
+</main>
 
 <style>
 	.page {

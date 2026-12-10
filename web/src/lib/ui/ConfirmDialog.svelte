@@ -1,13 +1,17 @@
 <!-- SPDX-FileCopyrightText: 2026 Kate O'Grady -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-	import { Dialog } from 'bits-ui';
+	import { AlertDialog } from 'bits-ui';
 	import { ApiError } from '#lib/api.ts';
 	import Alert from './Alert.svelte';
 	import Button from './Button.svelte';
 
 	// Asks before something that's hard to undo. onconfirm may throw an
 	// ApiError; its detail shows in the dialog, which stays open.
+	//
+	// An alert dialog: screen readers announce it as needing a response, a
+	// click outside doesn't dismiss it, and opening it focuses the dialog
+	// rather than the confirm button. Escape and Cancel close it.
 	let {
 		open = $bindable(false),
 		title,
@@ -45,19 +49,19 @@
 	}
 </script>
 
-<Dialog.Root bind:open>
-	<Dialog.Portal>
-		<Dialog.Overlay class="overlay" />
-		<Dialog.Content class="dialog">
-			<Dialog.Title class="dialog-title">{title}</Dialog.Title>
-			<Dialog.Description class="dialog-desc">{description}</Dialog.Description>
+<AlertDialog.Root bind:open>
+	<AlertDialog.Portal>
+		<AlertDialog.Overlay class="overlay" />
+		<AlertDialog.Content class="dialog">
+			<AlertDialog.Title class="dialog-title">{title}</AlertDialog.Title>
+			<AlertDialog.Description class="dialog-desc">{description}</AlertDialog.Description>
 			{#if error}<Alert>{error}</Alert>{/if}
 			<div class="dialog-actions">
-				<Dialog.Close type="button" class="btn-plain">Cancel</Dialog.Close>
+				<AlertDialog.Cancel type="button" class="btn-plain">Cancel</AlertDialog.Cancel>
 				<Button variant={danger ? 'danger' : 'primary'} loading={busy} onclick={confirm}>
 					{confirmLabel}
 				</Button>
 			</div>
-		</Dialog.Content>
-	</Dialog.Portal>
-</Dialog.Root>
+		</AlertDialog.Content>
+	</AlertDialog.Portal>
+</AlertDialog.Root>

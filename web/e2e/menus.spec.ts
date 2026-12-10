@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Kate O'Grady
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Every page an admin can reach loads, and every menu and list box on it
-// opens, without a page error. Component errors (a Bits UI part outside
+// Every page an admin can reach loads with one main landmark, and every
+// menu and list box on it opens, without a page error. Component errors (a Bits UI part outside
 // its parent, say) only show up when the component renders, so the
 // menus have to be opened to be checked.
 
@@ -35,6 +35,8 @@ for (const path of pages) {
 		await page.goto(path);
 		await page.waitForLoadState('networkidle');
 		expect(new URL(page.url()).pathname, 'no redirect to sign-in').toBe(path);
+		// Screen readers jump to the content by its landmark: exactly one.
+		await expect(page.getByRole('main'), 'one main landmark').toHaveCount(1);
 
 		const triggers = page.locator('[aria-haspopup="menu"], [aria-haspopup="listbox"]');
 		const n = await triggers.count();

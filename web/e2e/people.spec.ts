@@ -92,9 +92,20 @@ test('deactivating someone ends their session and stops sign-in', async ({ brows
 	const admin = await adminPage(browser);
 	await admin.goto('/admin/users');
 	const row = admin.getByRole('row').filter({ hasText: pat.name });
+	// The confirmation is an alert dialog: announced as needing an answer,
+	// opened without focus on the destructive button, and Escape cancels it.
+	const confirm = admin.getByRole('alertdialog');
 	await row.getByRole('button', { name: 'Actions' }).click();
 	await admin.getByRole('menuitem', { name: 'Deactivate' }).click();
-	await admin.getByRole('dialog').getByRole('button', { name: 'Deactivate' }).click();
+	await expect(confirm).toBeVisible();
+	await expect(confirm.getByRole('button', { name: 'Deactivate' })).not.toBeFocused();
+	await admin.keyboard.press('Escape');
+	await expect(confirm).toBeHidden();
+	await expect(row).not.toContainText(/deactivated/i);
+
+	await row.getByRole('button', { name: 'Actions' }).click();
+	await admin.getByRole('menuitem', { name: 'Deactivate' }).click();
+	await confirm.getByRole('button', { name: 'Deactivate' }).click();
 	await expect(row).toContainText(/deactivated/i);
 	await admin.context().close();
 

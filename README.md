@@ -57,7 +57,15 @@ make test        # unit + integration tests (each on its own SQLite database)
 make test-short  # the same tests without the race detector (faster)
 make lint        # golangci-lint v2
 make web-check   # UI: type check, formatting, unit tests
+make e2e         # browser tests against the real binary (Playwright)
 ```
+
+`make e2e` builds the binary, starts it on a throwaway data directory and
+port 18080, seeds it through the API (setup, two-factor, a second
+department, a ticket) and runs `web/e2e` in Chromium. Install the browser
+once with `cd web && npx playwright install chromium`; where Playwright's
+browser can't run (NixOS), set `LINNET_E2E_CHROME` to an installed Chrome
+or Chromium instead.
 
 The UI is a SvelteKit single-page app in `web/` (Svelte 5, Bits UI). For
 live reloading, run the server (`make run`) and, in `web/`, `npm run dev`:

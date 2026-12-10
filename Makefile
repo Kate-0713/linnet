@@ -4,7 +4,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build build-go web web-check generate test test-short lint vuln run
+.PHONY: build build-go web web-check e2e generate test test-short lint vuln run
 
 # The web UI is built first and embedded in the binary.
 build: web build-go
@@ -20,6 +20,12 @@ web:
 # Type-check, format check and unit tests for the UI.
 web-check:
 	cd web && npm ci --no-audit --no-fund && npm run check && npm run lint && npm test
+
+# Browser tests against the real binary on a throwaway data directory.
+# First time: cd web && npx playwright install chromium (or set
+# LINNET_E2E_CHROME to an installed Chrome/Chromium, e.g. on NixOS).
+e2e: build
+	cd web && npx playwright test
 
 generate:
 	sqlc generate

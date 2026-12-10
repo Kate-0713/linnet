@@ -27,12 +27,14 @@
 		</DropdownMenu.Trigger>
 		<DropdownMenu.Portal>
 			<DropdownMenu.Content class="menu" align="start" sideOffset={6}>
-				<DropdownMenu.GroupHeading class="menu-heading">Departments</DropdownMenu.GroupHeading>
-				{#each departments as d (d.id)}
-					<DropdownMenu.Item class="menu-item" onSelect={() => goto(`/${d.slug}/tickets`)}>
-						<span class="name">{d.name}</span><span class="prefix">{d.ticket_prefix}</span>
-					</DropdownMenu.Item>
-				{/each}
+				<DropdownMenu.Group>
+					<DropdownMenu.GroupHeading class="menu-heading">Departments</DropdownMenu.GroupHeading>
+					{#each departments as d (d.id)}
+						<DropdownMenu.Item class="menu-item" onSelect={() => goto(`/${d.slug}/tickets`)}>
+							<span class="name">{d.name}</span><span class="prefix">{d.ticket_prefix}</span>
+						</DropdownMenu.Item>
+					{/each}
+				</DropdownMenu.Group>
 			</DropdownMenu.Content>
 		</DropdownMenu.Portal>
 	</DropdownMenu.Root>

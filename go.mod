@@ -2,6 +2,8 @@ module github.com/kate-0713/linnet
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/go-asn1-ber/asn1-ber v1.5.8

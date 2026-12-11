@@ -36,7 +36,38 @@ export type Ticket = {
 	tags?: TicketTag[];
 	/** Staff only; absent when no SLA policy applies. */
 	sla_policy?: { id: string; name: string };
+	/** SLA clocks; staff only. */
+	sla?: { response: SLATimer | null; resolution: SLATimer | null };
 };
+
+export type SLATimer = {
+	state: 'running' | 'paused' | 'stopped';
+	target_mins: number | null;
+	elapsed_mins: number;
+	due_at: string | null;
+	stopped_at: string | null;
+	warned_at: string | null;
+	breached_at: string | null;
+};
+
+/** How an SLA clock stands, for a badge: null when it has no target. */
+export function slaState(
+	t: SLATimer | null | undefined
+): 'missed' | 'at_risk' | 'met' | 'paused' | 'on_track' | null {
+	if (!t || t.target_mins === null) return null;
+	if (t.breached_at) return 'missed';
+	if (t.state === 'stopped') return 'met';
+	if (t.state === 'paused') return 'paused';
+	return t.warned_at ? 'at_risk' : 'on_track';
+}
+
+/** The worse of a ticket's two clocks, for lists: missed, at risk, or null. */
+export function slaFlag(t: Ticket): 'missed' | 'at_risk' | null {
+	const states = [slaState(t.sla?.response), slaState(t.sla?.resolution)];
+	if (states.includes('missed')) return 'missed';
+	if (states.includes('at_risk')) return 'at_risk';
+	return null;
+}
 
 export type Attachment = { id: string; filename: string; content_type: string; size: number };
 

@@ -350,6 +350,10 @@ func (s *Service) UpdatePolicy(ctx context.Context, actor audit.Actor, dept, id 
 	if err != nil {
 		return Policy{}, err
 	}
+	// Its calendar may have changed: running clocks get new deadlines.
+	if _, err := s.Recompute(ctx); err != nil {
+		return Policy{}, err
+	}
 	return s.GetPolicy(ctx, dept, id)
 }
 

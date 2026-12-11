@@ -71,7 +71,7 @@ type Service struct {
 	// Every change publishes to the outbox in its own transaction
 	// (ADR 15). Always set: there's no way to turn it off by omission.
 	outbox *outbox.Publisher
-	sla    SLAPicker // nil: no SLA policies
+	sla    SLA // nil: no SLA policies or clocks
 }
 
 // NewService returns a Service. now may be nil for the real clock.
@@ -285,7 +285,10 @@ func (s *Service) insert(ctx context.Context, tx *sql.Tx, n newTicket) (Ticket, 
 	if err != nil {
 		return Ticket{}, err
 	}
-	if err := s.repick(ctx, ev, uuid.NullUUID{}, SLAFacts{Priority: n.priority, Category: n.category, Tags: tagIDs}); err != nil {
+	if _, err := s.repick(ctx, ev, uuid.NullUUID{}, SLAFacts{Priority: n.priority, Category: n.category, Tags: tagIDs}); err != nil {
+		return Ticket{}, err
+	}
+	if err := s.track(ctx, tx, SLAChange{TicketID: id, DepartmentID: n.dept, At: s.now(), Created: true, From: n.status, To: n.status}); err != nil {
 		return Ticket{}, err
 	}
 	t, err := s.get(ctx, q, n.dept, number, uuid.NullUUID{})
@@ -399,6 +402,9 @@ type Filter struct {
 	// match. NoTags: untagged tickets. Staff only.
 	Tags   [][]string
 	NoTags bool
+
+	// SLA: SLABreached or SLAAtRisk. Staff only.
+	SLA string
 
 	Due   string     // DueOverdue, DueWeek, DueNone, DueAny or ""
 	DueOn *DateRange // due:<date>
@@ -593,13 +599,22 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 			return err
 		}
 		// Triage changes re-pick the SLA policy until the ticket is done.
+		policyChanged := false
 		if (tagsChanged || next.Priority != cur.Priority || next.CategoryID != cur.CategoryID) && !isDone(Status(next.Status)) {
 			tagIDs, err := s.tagIDs(ctx, q, c.DepartmentID, cur.ID)
 			if err != nil {
 				return err
 			}
 			f := SLAFacts{Priority: priorityFrom(next.Priority), Category: ptrUUID(next.CategoryID), Tags: tagIDs}
-			if err := s.repick(ctx, ev, cur.SlaPolicyID, f); err != nil {
+			if policyChanged, err = s.repick(ctx, ev, cur.SlaPolicyID, f); err != nil {
+				return err
+			}
+		}
+		if policyChanged || next.Status != cur.Status {
+			if err := s.track(ctx, tx, SLAChange{
+				TicketID: cur.ID, DepartmentID: c.DepartmentID, At: s.now(),
+				From: Status(cur.Status), To: Status(next.Status), PolicyChanged: policyChanged,
+			}); err != nil {
 				return err
 			}
 		}
@@ -808,6 +823,13 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 			ID: id, Author: Person{ID: author.ID, Username: author.Username, DisplayName: author.DisplayName},
 			BodyMD: in.Body, Visibility: in.Visibility, Attachments: atts, CreatedAt: now,
 		}
+		if err := s.track(ctx, tx, SLAChange{
+			TicketID: cur.ID, DepartmentID: c.DepartmentID, At: now,
+			From: Status(cur.Status), To: Status(next.Status),
+			PublicStaffReply: in.Visibility == Public && !isRequester,
+		}); err != nil {
+			return err
+		}
 		if out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{}); err != nil {
 			return err
 		}
@@ -887,6 +909,9 @@ func (s *Service) CloseResolved(ctx context.Context) (int, error) {
 		for _, r := range rows {
 			ev := s.events(tx, r.ID, r.DepartmentID, uuid.Nil)
 			if err := ev.add(ctx, EventStatusChanged, map[string]any{"status": StatusResolved}, map[string]any{"status": StatusClosed, "reason": "auto_close"}); err != nil {
+				return err
+			}
+			if err := s.track(ctx, tx, SLAChange{TicketID: r.ID, DepartmentID: r.DepartmentID, At: now, From: StatusResolved, To: StatusClosed}); err != nil {
 				return err
 			}
 			t, err := s.get(ctx, q, r.DepartmentID, r.Number, uuid.NullUUID{})

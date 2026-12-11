@@ -13,12 +13,14 @@ import (
 
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/rbac"
+	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
 type departmentsHandlers struct {
 	svc  *departments.Service
 	rbac *rbac.Store
+	sla  *sla.Service
 	log  *slog.Logger
 }
 
@@ -191,6 +193,12 @@ func (h *departmentsHandlers) update(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.writeError(w, err, "update department")
 		return
+	}
+	if p.BusinessCalendar != nil && h.sla != nil {
+		// Running SLA clocks get deadlines on the new hours now.
+		if _, err := h.sla.Recompute(r.Context()); err != nil {
+			h.log.Warn("recompute SLA deadlines", "err", err)
+		}
 	}
 	h.respondDepartment(w, r, d)
 }

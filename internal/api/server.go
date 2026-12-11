@@ -61,7 +61,7 @@ func NewHandler(d Deps) http.Handler {
 	authz := &Authz{Resolver: d.RBAC, User: UserFromSession, Log: d.Log}
 	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
 	th := &ticketsHandlers{svc: d.Tickets, rbac: d.RBAC, log: d.Log}
-	dh := &departmentsHandlers{svc: d.Departments, rbac: d.RBAC, log: d.Log}
+	dh := &departmentsHandlers{svc: d.Departments, rbac: d.RBAC, sla: d.SLA, log: d.Log}
 	ph := &providersHandlers{svc: d.SSO, log: d.Log}
 	rech := &recurringHandlers{svc: d.Recurring, log: d.Log}
 	calh := &calendarsHandlers{svc: d.SLA, log: d.Log, now: time.Now}

@@ -7,6 +7,7 @@ package sladb
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -121,6 +122,53 @@ func (q *Queries) DepartmentCalendarID(ctx context.Context, departmentID uuid.UU
 	var business_calendar_id uuid.NullUUID
 	err := row.Scan(&business_calendar_id)
 	return business_calendar_id, err
+}
+
+const dueTimers = `-- name: DueTimers :many
+SELECT ticket_id, department_id, kind, target_mins, elapsed_ms, resumed_at, stopped_at, due_at, warn_at, warned_at, breached_at, created_at, updated_at FROM sla_timers
+WHERE (due_at IS NOT NULL AND breached_at IS NULL AND due_at <= CAST(?1 AS time_text))
+   OR (warn_at IS NOT NULL AND warned_at IS NULL AND warn_at <= CAST(?1 AS time_text))
+ORDER BY ticket_id, kind
+LIMIT 500
+`
+
+// Running timers whose warning or breach time has come: the minute job.
+// Across departments by design: it acts for the system.
+func (q *Queries) DueTimers(ctx context.Context, now time.Time) ([]SlaTimer, error) {
+	rows, err := q.db.QueryContext(ctx, dueTimers, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SlaTimer
+	for rows.Next() {
+		var i SlaTimer
+		if err := rows.Scan(
+			&i.TicketID,
+			&i.DepartmentID,
+			&i.Kind,
+			&i.TargetMins,
+			&i.ElapsedMs,
+			&i.ResumedAt,
+			&i.StoppedAt,
+			&i.DueAt,
+			&i.WarnAt,
+			&i.WarnedAt,
+			&i.BreachedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getCalendar = `-- name: GetCalendar :one
@@ -389,6 +437,42 @@ func (q *Queries) NextPolicyPosition(ctx context.Context, departmentID uuid.UUID
 	return column_1, err
 }
 
+const openTicketsWithoutTimers = `-- name: OpenTicketsWithoutTimers :many
+SELECT t.id, t.department_id FROM tickets t
+WHERE t.status NOT IN ('resolved', 'closed')
+  AND NOT EXISTS (SELECT 1 FROM sla_timers s WHERE s.ticket_id = t.id)
+LIMIT 500
+`
+
+type OpenTicketsWithoutTimersRow struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+// Tickets raised before SLA timers existed (or before a restore).
+func (q *Queries) OpenTicketsWithoutTimers(ctx context.Context) ([]OpenTicketsWithoutTimersRow, error) {
+	rows, err := q.db.QueryContext(ctx, openTicketsWithoutTimers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OpenTicketsWithoutTimersRow
+	for rows.Next() {
+		var i OpenTicketsWithoutTimersRow
+		if err := rows.Scan(&i.ID, &i.DepartmentID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const policyCategories = `-- name: PolicyCategories :many
 SELECT policy_id, category_id FROM sla_policy_categories WHERE department_id = ?1
 `
@@ -471,6 +555,93 @@ func (q *Queries) PolicyTickets(ctx context.Context, arg PolicyTicketsParams) (i
 	return count, err
 }
 
+const runningTimers = `-- name: RunningTimers :many
+SELECT s.ticket_id, s.department_id, s.kind, s.target_mins, s.elapsed_ms, s.resumed_at, s.stopped_at, s.due_at, s.warn_at, s.warned_at, s.breached_at, s.created_at, s.updated_at, t.sla_policy_id
+FROM sla_timers s
+JOIN tickets t ON t.id = s.ticket_id
+WHERE s.resumed_at IS NOT NULL
+ORDER BY s.ticket_id, s.kind
+`
+
+type RunningTimersRow struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	Kind         string
+	TargetMins   *int64
+	ElapsedMs    int64
+	ResumedAt    *time.Time
+	StoppedAt    *time.Time
+	DueAt        *time.Time
+	WarnAt       *time.Time
+	WarnedAt     *time.Time
+	BreachedAt   *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	SlaPolicyID  uuid.NullUUID
+}
+
+// For recomputing deadlines after a calendar change. Across departments
+// by design: it acts for the system.
+func (q *Queries) RunningTimers(ctx context.Context) ([]RunningTimersRow, error) {
+	rows, err := q.db.QueryContext(ctx, runningTimers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RunningTimersRow
+	for rows.Next() {
+		var i RunningTimersRow
+		if err := rows.Scan(
+			&i.TicketID,
+			&i.DepartmentID,
+			&i.Kind,
+			&i.TargetMins,
+			&i.ElapsedMs,
+			&i.ResumedAt,
+			&i.StoppedAt,
+			&i.DueAt,
+			&i.WarnAt,
+			&i.WarnedAt,
+			&i.BreachedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SlaPolicyID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setDeadlines = `-- name: SetDeadlines :exec
+UPDATE sla_timers SET due_at = ?1, warn_at = ?2
+WHERE ticket_id = ?3 AND kind = ?4 AND resumed_at IS NOT NULL
+`
+
+type SetDeadlinesParams struct {
+	DueAt    *time.Time
+	WarnAt   *time.Time
+	TicketID uuid.UUID
+	Kind     string
+}
+
+func (q *Queries) SetDeadlines(ctx context.Context, arg SetDeadlinesParams) error {
+	_, err := q.db.ExecContext(ctx, setDeadlines,
+		arg.DueAt,
+		arg.WarnAt,
+		arg.TicketID,
+		arg.Kind,
+	)
+	return err
+}
+
 const setPolicyPosition = `-- name: SetPolicyPosition :exec
 UPDATE sla_policies SET position = ?1 WHERE id = ?2 AND department_id = ?3
 `
@@ -484,6 +655,177 @@ type SetPolicyPositionParams struct {
 func (q *Queries) SetPolicyPosition(ctx context.Context, arg SetPolicyPositionParams) error {
 	_, err := q.db.ExecContext(ctx, setPolicyPosition, arg.Position, arg.ID, arg.DepartmentID)
 	return err
+}
+
+const ticketTimers = `-- name: TicketTimers :many
+
+SELECT ticket_id, department_id, kind, target_mins, elapsed_ms, resumed_at, stopped_at, due_at, warn_at, warned_at, breached_at, created_at, updated_at FROM sla_timers WHERE ticket_id = ?1 AND department_id = ?2 ORDER BY kind
+`
+
+type TicketTimersParams struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+// SLA timers: department-scoped like the tickets they belong to.
+func (q *Queries) TicketTimers(ctx context.Context, arg TicketTimersParams) ([]SlaTimer, error) {
+	rows, err := q.db.QueryContext(ctx, ticketTimers, arg.TicketID, arg.DepartmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SlaTimer
+	for rows.Next() {
+		var i SlaTimer
+		if err := rows.Scan(
+			&i.TicketID,
+			&i.DepartmentID,
+			&i.Kind,
+			&i.TargetMins,
+			&i.ElapsedMs,
+			&i.ResumedAt,
+			&i.StoppedAt,
+			&i.DueAt,
+			&i.WarnAt,
+			&i.WarnedAt,
+			&i.BreachedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const timerTicket = `-- name: TimerTicket :one
+SELECT t.id, t.department_id, t.status, t.created_at, t.sla_policy_id,
+       td.ticket_prefix, t.number, t.title, t.priority, t.assignee_id
+FROM tickets t
+JOIN ticket_details td ON td.id = t.id
+WHERE t.id = ?1 AND t.department_id = ?2
+`
+
+type TimerTicketParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type TimerTicketRow struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Status       string
+	CreatedAt    time.Time
+	SlaPolicyID  uuid.NullUUID
+	TicketPrefix string
+	Number       int64
+	Title        string
+	Priority     int64
+	AssigneeID   uuid.NullUUID
+}
+
+// What the clock needs to know about a ticket.
+func (q *Queries) TimerTicket(ctx context.Context, arg TimerTicketParams) (TimerTicketRow, error) {
+	row := q.db.QueryRowContext(ctx, timerTicket, arg.ID, arg.DepartmentID)
+	var i TimerTicketRow
+	err := row.Scan(
+		&i.ID,
+		&i.DepartmentID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.SlaPolicyID,
+		&i.TicketPrefix,
+		&i.Number,
+		&i.Title,
+		&i.Priority,
+		&i.AssigneeID,
+	)
+	return i, err
+}
+
+const timersFor = `-- name: TimersFor :many
+SELECT s.ticket_id, s.department_id, s.kind, s.target_mins, s.elapsed_ms, s.resumed_at, s.stopped_at, s.due_at, s.warn_at, s.warned_at, s.breached_at, s.created_at, s.updated_at, t.sla_policy_id
+FROM sla_timers s
+JOIN tickets t ON t.id = s.ticket_id
+WHERE s.department_id = ?1 AND s.ticket_id IN (/*SLICE:ticket_ids*/?)
+`
+
+type TimersForParams struct {
+	DepartmentID uuid.UUID
+	TicketIds    []uuid.UUID
+}
+
+type TimersForRow struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	Kind         string
+	TargetMins   *int64
+	ElapsedMs    int64
+	ResumedAt    *time.Time
+	StoppedAt    *time.Time
+	DueAt        *time.Time
+	WarnAt       *time.Time
+	WarnedAt     *time.Time
+	BreachedAt   *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	SlaPolicyID  uuid.NullUUID
+}
+
+func (q *Queries) TimersFor(ctx context.Context, arg TimersForParams) ([]TimersForRow, error) {
+	query := timersFor
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.DepartmentID)
+	if len(arg.TicketIds) > 0 {
+		for _, v := range arg.TicketIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ticket_ids*/?", strings.Repeat(",?", len(arg.TicketIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ticket_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TimersForRow
+	for rows.Next() {
+		var i TimersForRow
+		if err := rows.Scan(
+			&i.TicketID,
+			&i.DepartmentID,
+			&i.Kind,
+			&i.TargetMins,
+			&i.ElapsedMs,
+			&i.ResumedAt,
+			&i.StoppedAt,
+			&i.DueAt,
+			&i.WarnAt,
+			&i.WarnedAt,
+			&i.BreachedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SlaPolicyID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateCalendar = `-- name: UpdateCalendar :execrows
@@ -544,6 +886,48 @@ func (q *Queries) UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) erro
 		arg.CalendarID,
 		arg.ID,
 		arg.DepartmentID,
+	)
+	return err
+}
+
+const upsertTimer = `-- name: UpsertTimer :exec
+INSERT INTO sla_timers (ticket_id, department_id, kind, target_mins, elapsed_ms, resumed_at, stopped_at,
+                        due_at, warn_at, warned_at, breached_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+        ?8, ?9, ?10, ?11)
+ON CONFLICT (ticket_id, kind) DO UPDATE SET
+    target_mins = excluded.target_mins, elapsed_ms = excluded.elapsed_ms, resumed_at = excluded.resumed_at,
+    stopped_at = excluded.stopped_at, due_at = excluded.due_at, warn_at = excluded.warn_at,
+    warned_at = excluded.warned_at, breached_at = excluded.breached_at
+`
+
+type UpsertTimerParams struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	Kind         string
+	TargetMins   *int64
+	ElapsedMs    int64
+	ResumedAt    *time.Time
+	StoppedAt    *time.Time
+	DueAt        *time.Time
+	WarnAt       *time.Time
+	WarnedAt     *time.Time
+	BreachedAt   *time.Time
+}
+
+func (q *Queries) UpsertTimer(ctx context.Context, arg UpsertTimerParams) error {
+	_, err := q.db.ExecContext(ctx, upsertTimer,
+		arg.TicketID,
+		arg.DepartmentID,
+		arg.Kind,
+		arg.TargetMins,
+		arg.ElapsedMs,
+		arg.ResumedAt,
+		arg.StoppedAt,
+		arg.DueAt,
+		arg.WarnAt,
+		arg.WarnedAt,
+		arg.BreachedAt,
 	)
 	return err
 }

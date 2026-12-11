@@ -158,6 +158,8 @@ type Ticket struct {
 	Tags []TagRef
 	// SLAPolicy is staff-only too: nil for others, or when none applies.
 	SLAPolicy *SLAPolicyRef
+	// SLA is the ticket's clocks (staff-only): nil for others.
+	SLA *SLAStatus
 }
 
 func ticketKey(prefix string, number int64) string {

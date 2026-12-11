@@ -71,6 +71,33 @@ type ticketJSON struct {
 	Tags *[]tagRefJSON `json:"tags,omitempty"`
 	// Staff only too: absent for others, and when no policy applies.
 	SLAPolicy *policyRefJSON `json:"sla_policy,omitempty"`
+	// SLA clocks; staff only, absent for others.
+	SLA *slaJSON `json:"sla,omitempty"`
+}
+
+type slaJSON struct {
+	Response   *slaTimerJSON `json:"response"`
+	Resolution *slaTimerJSON `json:"resolution"`
+}
+
+type slaTimerJSON struct {
+	State       string     `json:"state"` // running, paused or stopped
+	TargetMins  *int       `json:"target_mins"`
+	ElapsedMins int        `json:"elapsed_mins"`
+	DueAt       *time.Time `json:"due_at"` // running timers with a target
+	StoppedAt   *time.Time `json:"stopped_at"`
+	WarnedAt    *time.Time `json:"warned_at"`
+	BreachedAt  *time.Time `json:"breached_at"`
+}
+
+func toSLATimerJSON(t *tickets.SLATimer) *slaTimerJSON {
+	if t == nil {
+		return nil
+	}
+	return &slaTimerJSON{
+		State: t.State, TargetMins: t.TargetMins, ElapsedMins: int(t.Elapsed / time.Minute),
+		DueAt: utc(t.DueAt), StoppedAt: utc(t.StoppedAt), WarnedAt: utc(t.WarnedAt), BreachedAt: utc(t.BreachedAt),
+	}
 }
 
 type policyRefJSON struct {
@@ -119,6 +146,9 @@ func toTicketJSON(t tickets.Ticket) ticketJSON {
 	}
 	if t.SLAPolicy != nil {
 		out.SLAPolicy = &policyRefJSON{ID: t.SLAPolicy.ID.String(), Name: t.SLAPolicy.Name}
+	}
+	if t.SLA != nil {
+		out.SLA = &slaJSON{Response: toSLATimerJSON(t.SLA.Response), Resolution: toSLATimerJSON(t.SLA.Resolution)}
 	}
 	return out
 }

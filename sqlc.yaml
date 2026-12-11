@@ -85,6 +85,12 @@ sql:
           - {column: ticket_details.resolved_at, go_type: {type: time.Time, pointer: true}}
           - {column: ticket_details.closed_at, go_type: {type: time.Time, pointer: true}}
           - {column: users.mfa_enabled_at, go_type: {type: time.Time, pointer: true}}
+          - {column: sla_timers.resumed_at, go_type: {type: time.Time, pointer: true}}
+          - {column: sla_timers.stopped_at, go_type: {type: time.Time, pointer: true}}
+          - {column: sla_timers.due_at, go_type: {type: time.Time, pointer: true}}
+          - {column: sla_timers.warn_at, go_type: {type: time.Time, pointer: true}}
+          - {column: sla_timers.warned_at, go_type: {type: time.Time, pointer: true}}
+          - {column: sla_timers.breached_at, go_type: {type: time.Time, pointer: true}}
           - {column: outbox_events.dispatched_at, go_type: {type: time.Time, pointer: true}}
           - {column: outbox_deliveries.delivered_at, go_type: {type: time.Time, pointer: true}}
           - {column: outbox_deliveries.failed_at, go_type: {type: time.Time, pointer: true}}

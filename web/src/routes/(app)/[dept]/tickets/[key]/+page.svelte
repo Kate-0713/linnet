@@ -14,6 +14,7 @@
 		manualStatuses,
 		matrixPriority,
 		priorityLabels,
+		slaState,
 		statusLabels,
 		type Level,
 		type Message,
@@ -26,6 +27,7 @@
 	import StatusPill from '#lib/tickets/StatusPill.svelte';
 	import PriorityLabel from '#lib/tickets/PriorityLabel.svelte';
 	import TagChip from '#lib/tickets/TagChip.svelte';
+	import { formatMins } from '#lib/sla.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Alert from '#lib/ui/Alert.svelte';
 	import Prose from '#lib/ui/Prose.svelte';
@@ -525,6 +527,26 @@
 				{#if t.tags !== undefined}
 					<dt>SLA policy</dt>
 					<dd class:muted={!t.sla_policy}>{t.sla_policy?.name ?? 'None'}</dd>
+					{#each [['First response', t.sla?.response], ['Resolution', t.sla?.resolution]] as const as [label, timer] (label)}
+						{@const st = slaState(timer)}
+						{#if timer && st}
+							<dt>{label}</dt>
+							<dd class="sla {st}">
+								{#if st === 'met'}
+									Met {timer.stopped_at ? relative(timer.stopped_at) : ''}
+								{:else if st === 'missed'}
+									Missed{timer.breached_at ? ` (due ${dateTime(timer.breached_at)})` : ''}
+								{:else if st === 'paused'}
+									Paused while waiting
+								{:else if timer.due_at}
+									Due {dateTime(timer.due_at)}{st === 'at_risk' ? ' (at risk)' : ''}
+								{/if}
+								<span class="hint">
+									{formatMins(timer.elapsed_mins)} of {formatMins(timer.target_mins ?? 0)}
+								</span>
+							</dd>
+						{/if}
+					{/each}
 				{/if}
 
 				<dt>Due</dt>
@@ -875,5 +897,17 @@
 		width: 1em;
 		text-align: center;
 		color: var(--accent);
+	}
+	.sla.at_risk {
+		color: var(--warn);
+	}
+	.sla.missed {
+		color: var(--danger);
+	}
+	.sla.met {
+		color: var(--success);
+	}
+	.sla.paused {
+		color: var(--muted);
 	}
 </style>

@@ -39,7 +39,13 @@ func TestSLAPoliciesOverHTTP(t *testing.T) {
 	if _, ok := mine["sla_policy"]; ok {
 		t.Errorf("requester sees the SLA policy: %v", mine["sla_policy"])
 	}
+	if _, ok := mine["sla"]; ok {
+		t.Errorf("requester sees SLA clocks: %v", mine["sla"])
+	}
 	_, seen := tech.do("GET", dept+"/tickets/1", nil, nil)
+	if clocks, _ := seen["sla"].(map[string]any); clocks == nil || clocks["resolution"].(map[string]any)["state"] != "running" {
+		t.Errorf("tech sees clocks %v", seen["sla"])
+	}
 	if p, _ := seen["sla_policy"].(map[string]any); p == nil || p["name"] != "Default" {
 		t.Errorf("tech sees %v", seen["sla_policy"])
 	}

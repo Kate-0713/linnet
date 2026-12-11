@@ -19,6 +19,7 @@ import (
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/calendar"
+	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/sla/sladb"
 	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -46,9 +47,10 @@ type DB interface {
 
 // Service implements business calendars (and, later, policies and timers).
 type Service struct {
-	db  DB
-	q   *sladb.Queries
-	now func() time.Time
+	db     DB
+	q      *sladb.Queries
+	now    func() time.Time
+	outbox *outbox.Publisher
 }
 
 // NewService returns a Service. now may be nil for the real clock.
@@ -56,7 +58,7 @@ func NewService(db DB, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{db: db, q: sladb.New(db), now: now}
+	return &Service{db: db, q: sladb.New(db), now: now, outbox: outbox.NewPublisher(now)}
 }
 
 // Closure is one of the organisation's own closed days.
@@ -373,6 +375,10 @@ func (s *Service) UpdateCalendar(ctx context.Context, actor audit.Actor, id uuid
 		})
 	})
 	if err != nil {
+		return Calendar{}, err
+	}
+	// Running clocks on this calendar get new deadlines now.
+	if _, err := s.Recompute(ctx); err != nil {
 		return Calendar{}, err
 	}
 	return s.GetCalendar(ctx, id)

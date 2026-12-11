@@ -44,6 +44,8 @@ func TestParseQuery(t *testing.T) {
 		{"tag:VPN,Urgent", Filter{Tags: [][]string{{"VPN", "Urgent"}}}}, // case kept; matched case-insensitively
 		{`tag:vpn tag:"on hold"`, Filter{Tags: [][]string{{"vpn"}, {"on hold"}}}},
 		{"tag:none", Filter{NoTags: true}},
+		{"sla:breached", Filter{SLA: SLABreached}},
+		{"SLA:At_Risk", Filter{SLA: SLAAtRisk}},
 		{"tag:a,,b", Filter{Tags: [][]string{{"a", "b"}}}},
 		{"due:overdue", Filter{Due: DueOverdue}},
 		{"sort:priority", Filter{Sort: SortPriority}},
@@ -82,6 +84,7 @@ func TestParseQueryErrors(t *testing.T) {
 		`"unclosed`,
 		`category:"Office 365`,
 		"tag:",
+		"sla:late",
 		"tag:,",
 		strings.Repeat("a", MaxQueryLen+1),
 	}

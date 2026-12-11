@@ -295,6 +295,22 @@ type SlaPolicyTag struct {
 	UpdatedAt    time.Time
 }
 
+type SlaTimer struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	Kind         string
+	TargetMins   *int64
+	ElapsedMs    int64
+	ResumedAt    *time.Time
+	StoppedAt    *time.Time
+	DueAt        *time.Time
+	WarnAt       *time.Time
+	WarnedAt     *time.Time
+	BreachedAt   *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type Tag struct {
 	ID           uuid.UUID
 	DepartmentID uuid.UUID

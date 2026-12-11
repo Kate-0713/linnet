@@ -23,6 +23,8 @@ import (
 //	category:<name> | none          quote names with spaces: category:"Office 365"
 //	tag:<name>,<name> | none        any of these tags; repeat tag: to need several
 //	                                (tag:vpn tag:urgent); staff only
+//	sla:breached | at_risk          an SLA target missed, or past 80% and still
+//	                                running (staff only)
 //	due:overdue | week | none | any  overdue = past due and not done; week = due in the next 7 days
 //	created:<date>  updated:<date>  due:<date>
 //	                                <date> is 2026-12-01, today, yesterday or tomorrow, optionally
@@ -95,7 +97,7 @@ func queryErr(format string, args ...any) error {
 var queryKeys = map[string]bool{
 	"status": true, "is": true, "priority": true, "assignee": true, "requester": true,
 	"category": true, "due": true, "sort": true, "created": true, "updated": true,
-	"tag": true,
+	"tag": true, "sla": true,
 }
 
 type token struct {
@@ -223,6 +225,13 @@ func (f *Filter) apply(key, val string, me uuid.UUID) error {
 			return queryErr("tag: needs a value")
 		}
 		f.Tags = append(f.Tags, names)
+	case "sla":
+		switch v := strings.ToLower(val); v {
+		case SLABreached, SLAAtRisk:
+			f.SLA = v
+		default:
+			return queryErr("sla: must be breached or at_risk")
+		}
 	case "due":
 		switch d := strings.ToLower(val); d {
 		case DueOverdue, DueWeek, DueNone, DueAny:

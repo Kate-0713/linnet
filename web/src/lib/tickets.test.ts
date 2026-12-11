@@ -7,6 +7,7 @@ import {
 	formatSize,
 	manualStatuses,
 	matrixPriority,
+	slaState,
 	tagQuery,
 	ticketNumber,
 	type TicketEvent
@@ -138,4 +139,27 @@ describe('tags', () => {
 		expect(tagQuery('vpn')).toBe('tag:vpn');
 		expect(tagQuery('on hold')).toBe('tag:"on hold"');
 	});
+});
+
+describe('slaState', () => {
+	const timer = (over: object) => ({
+		state: 'running' as const,
+		target_mins: 60,
+		elapsed_mins: 10,
+		due_at: '2026-12-14T10:00:00Z',
+		stopped_at: null,
+		warned_at: null,
+		breached_at: null,
+		...over
+	});
+	it.each([
+		[timer({}), 'on_track'],
+		[timer({ warned_at: 'x' }), 'at_risk'],
+		[timer({ warned_at: 'x', breached_at: 'y' }), 'missed'],
+		[timer({ state: 'paused', due_at: null }), 'paused'],
+		[timer({ state: 'stopped', stopped_at: 'z' }), 'met'],
+		[timer({ state: 'stopped', breached_at: 'y' }), 'missed'],
+		[timer({ target_mins: null }), null],
+		[null, null]
+	])('%j → %s', (t, want) => expect(slaState(t)).toBe(want));
 });

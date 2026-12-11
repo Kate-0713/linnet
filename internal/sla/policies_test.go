@@ -6,6 +6,7 @@ package sla_test
 import (
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,7 +59,21 @@ type world struct {
 	it, fac uuid.UUID
 	tech    uuid.UUID
 	req     uuid.UUID
+	clock   *clock
 }
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *clock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = t
+}
+func (c *clock) Add(d time.Duration) { c.Set(c.Now().Add(d)) }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
@@ -67,8 +82,8 @@ func newWorld(t *testing.T) *world {
 	if err := rs.EnsureBuiltinRoles(ctx); err != nil {
 		t.Fatal(err)
 	}
-	now := func() time.Time { return time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC) }
-	w := &world{t: t, db: db, svc: sla.NewService(db, now), tickets: tickets.NewService(db, rs, now), rbac: rs}
+	w := &world{t: t, db: db, rbac: rs, clock: &clock{t: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)}}
+	w.svc, w.tickets = sla.NewService(db, w.clock.Now), tickets.NewService(db, rs, w.clock.Now)
 	w.tickets.SetSLA(w.svc)
 	w.it, w.fac = w.uuid(), w.uuid()
 	w.exec(`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?, 'IT', 'it', 'IT'), (?, 'Facilities', 'facilities', 'FAC')`, w.it, w.fac)

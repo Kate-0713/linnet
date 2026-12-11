@@ -131,6 +131,7 @@ func run(args []string, log *slog.Logger) error {
 	ticketSvc.SetTimezone(settingsSvc.Location)
 	slaSvc := sla.NewService(db, nil)
 	ticketSvc.SetSLA(slaSvc)
+	go slaSvc.Run(ctx, log)
 	attDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "attachments"))
 	if err != nil {
 		return err

@@ -74,12 +74,21 @@ test('a ticket gets the first match, and a new one when triage changes it', asyn
 	await tess.getByLabel('Priority').selectOption('critical');
 	await expect(details).toContainText('Critical', { timeout: 10_000 });
 	await expect(tess.locator('main')).toContainText('The SLA policy is now Critical');
+
+	// Its clocks: response due within 30 minutes, until someone replies.
+	await expect(details).toContainText('First response');
+	await expect(details.locator('dd.sla').first()).toContainText('Due');
+	await tess.locator('textarea').last().fill('Looking into it now.');
+	await tess.getByRole('button', { name: 'Send reply' }).click();
+	await expect(details.locator('dd.sla').first()).toContainText('Met');
+	await expect(details).toContainText('Resolution');
 });
 
 test('the requester never sees policies', async () => {
 	await rory.goto(`/it/tickets/${key}`);
 	await expect(rory.locator('main')).toContainText('Payroll server unreachable');
 	await expect(rory.getByRole('complementary', { name: 'Details' })).not.toContainText('SLA policy');
+	await expect(rory.getByRole('complementary', { name: 'Details' })).not.toContainText('First response');
 	await expect(rory.locator('main')).not.toContainText('The SLA policy is now');
 });
 

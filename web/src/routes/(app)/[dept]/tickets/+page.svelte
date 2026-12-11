@@ -5,7 +5,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { api, ApiError } from '#lib/api.ts';
 	import { can, mySettingsSections } from '#lib/departments.ts';
-	import type { Ticket, View } from '#lib/tickets.ts';
+	import { slaFlag, type Ticket, type View } from '#lib/tickets.ts';
 	import { due, relative } from '#lib/time.ts';
 	import StatusPill from '#lib/tickets/StatusPill.svelte';
 	import PriorityLabel from '#lib/tickets/PriorityLabel.svelte';
@@ -172,7 +172,7 @@
 				type="search"
 				bind:value={search}
 				placeholder={can(dept, 'ticket.read_internal')
-					? 'Search, or filter: status: priority: assignee: due: category: tag:'
+					? 'Search, or filter: status: priority: assignee: due: category: tag: sla:'
 					: 'Search, or filter: status: priority: assignee: due: category:'}
 				autocomplete="off"
 				spellcheck="false"
@@ -211,6 +211,8 @@
 									<a href="{base}/{t.key}">{t.title}</a>
 									{#if t.schedule_id || t.template_id}<span class="tag">↻ Recurring</span>{/if}
 									{#if t.catch_up}<span class="tag warn">Catch-up</span>{/if}
+									{#if slaFlag(t) === 'missed'}<span class="tag danger">SLA missed</span>
+									{:else if slaFlag(t) === 'at_risk'}<span class="tag warn">SLA at risk</span>{/if}
 									<div class="sub">{t.requester.display_name}{t.category ? ` · ${t.category.name}` : ''}</div>
 									{#if t.tags?.length}
 										<div class="row-tags">
@@ -461,5 +463,12 @@
 		flex-wrap: wrap;
 		gap: 4px;
 		margin-top: 4px;
+	}
+	.tag.danger {
+		margin-left: 6px;
+		padding: 1px 6px;
+		border-radius: 4px;
+		background: var(--danger-soft);
+		color: var(--danger);
 	}
 </style>

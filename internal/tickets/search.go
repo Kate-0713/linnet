@@ -115,6 +115,23 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 		}
 	}
 
+	// SLA filters read the sla package's timers table: a read-only join,
+	// like the view the list uses.
+	switch f.SLA {
+	case "":
+	case SLABreached, SLAAtRisk:
+		if !c.canSeeTags() { // SLA clocks are staff-only, like tags
+			return nil, "", validate.FieldErrors{"q": "sla: is only available to staff"}
+		}
+		cond := "st.breached_at IS NOT NULL"
+		if f.SLA == SLAAtRisk {
+			cond = "st.warned_at IS NOT NULL AND st.breached_at IS NULL AND st.resumed_at IS NOT NULL"
+		}
+		b.where("t.id IN (SELECT st.ticket_id FROM sla_timers st WHERE st.department_id = " + b.arg(c.DepartmentID) + " AND " + cond + ")")
+	default:
+		return nil, "", validate.FieldErrors{"q": "sla: must be breached or at_risk"}
+	}
+
 	now := s.now()
 	loc, err := s.location(ctx)
 	if err != nil {

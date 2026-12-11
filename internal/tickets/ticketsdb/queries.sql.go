@@ -21,12 +21,13 @@ WHERE status = 'resolved'
   AND julianday(resolved_at)
       + (SELECT d.auto_close_days FROM departments d WHERE d.id = tickets.department_id)
       <= julianday(CAST(?1 AS time_text))
-RETURNING id, department_id
+RETURNING id, department_id, number
 `
 
 type CloseResolvedRow struct {
 	ID           uuid.UUID
 	DepartmentID uuid.UUID
+	Number       int64
 }
 
 // The auto-close job. Runs across departments by design: it acts for the
@@ -40,7 +41,7 @@ func (q *Queries) CloseResolved(ctx context.Context, now time.Time) ([]CloseReso
 	var items []CloseResolvedRow
 	for rows.Next() {
 		var i CloseResolvedRow
-		if err := rows.Scan(&i.ID, &i.DepartmentID); err != nil {
+		if err := rows.Scan(&i.ID, &i.DepartmentID, &i.Number); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

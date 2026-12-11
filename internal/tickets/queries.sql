@@ -73,7 +73,7 @@ WHERE status = 'resolved'
   AND julianday(resolved_at)
       + (SELECT d.auto_close_days FROM departments d WHERE d.id = tickets.department_id)
       <= julianday(CAST(@now AS time_text))
-RETURNING id, department_id;
+RETURNING id, department_id, number;
 
 -- name: GetCategory :one
 SELECT id, name, archived_at FROM categories WHERE id = @id AND department_id = @department_id;

@@ -81,6 +81,9 @@ sql:
           - {column: ticket_details.resolved_at, go_type: {type: time.Time, pointer: true}}
           - {column: ticket_details.closed_at, go_type: {type: time.Time, pointer: true}}
           - {column: users.mfa_enabled_at, go_type: {type: time.Time, pointer: true}}
+          - {column: outbox_events.dispatched_at, go_type: {type: time.Time, pointer: true}}
+          - {column: outbox_deliveries.delivered_at, go_type: {type: time.Time, pointer: true}}
+          - {column: outbox_deliveries.failed_at, go_type: {type: time.Time, pointer: true}}
 
           # Booleans (INTEGER CHECK (x IN (0, 1))).
           - {column: auth_providers.enabled, go_type: bool}
@@ -101,6 +104,7 @@ sql:
           - {column: audit_log.details, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: ticket_events.before, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: ticket_events.after, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: outbox_events.payload, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: roles.permissions, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: roles.builtin_baseline, go_type: github.com/kate-0713/linnet/internal/store.StringList}
 
@@ -183,5 +187,14 @@ sql:
       go:
         package: ssodb
         out: internal/sso/ssodb
+        emit_pointers_for_null_types: true
+        overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/outbox/queries.sql
+    gen:
+      go:
+        package: outboxdb
+        out: internal/outbox/outboxdb
         emit_pointers_for_null_types: true
         overrides: *overrides

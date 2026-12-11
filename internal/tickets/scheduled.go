@@ -91,7 +91,7 @@ func (s *Service) CreateScheduled(ctx context.Context, tx *sql.Tx, in ScheduledI
 	if len(dropped) > 0 {
 		details["dropped"] = dropped
 	}
-	return s.insert(ctx, q, newTicket{
+	return s.insert(ctx, tx, newTicket{
 		dept: in.DepartmentID, title: in.Title, description: in.Description,
 		requester: in.Requester, assignee: assignee, status: status,
 		impact: in.Impact, urgency: in.Urgency, priority: priority, overridden: overridden,

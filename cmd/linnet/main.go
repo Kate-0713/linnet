@@ -35,6 +35,7 @@ import (
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/departments"
+	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
@@ -143,6 +144,14 @@ func run(args []string, log *slog.Logger) error {
 	recurringSvc := recurring.NewService(db, ticketSvc, rbacStore, nil, log)
 	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
 	go runSchedules(ctx, recurringSvc, log)
+	// Delivers outbox events to sinks (ADR 15). None are registered yet:
+	// webhooks, Matrix and email arrive as sinks in v2.
+	dispatcher := outbox.NewDispatcher(db, outbox.Config{}, log)
+	outboxDone := make(chan struct{})
+	go func() {
+		defer close(outboxDone)
+		dispatcher.Run(ctx)
+	}()
 
 	ui, err := web.New()
 	if err != nil {
@@ -183,7 +192,14 @@ func run(args []string, log *slog.Logger) error {
 	log.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	err = srv.Shutdown(shutdownCtx)
+	// Let in-flight deliveries record their outcome before the database
+	// closes; an unrecorded one is retried after its lease anyway.
+	select {
+	case <-outboxDone:
+	case <-shutdownCtx.Done():
+	}
+	return err
 }
 
 // purgeExpired deletes expired sessions, MFA challenges and account links

@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kate-0713/linnet/internal/attachments"
+	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/tickets/ticketsdb"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -67,6 +68,9 @@ type Service struct {
 	now   func() time.Time
 	tz    func(context.Context) (*time.Location, error)
 	store attachments.Store // nil: attachments disabled
+	// Every change publishes to the outbox in its own transaction
+	// (ADR 15). Always set: there's no way to turn it off by omission.
+	outbox *outbox.Publisher
 }
 
 // NewService returns a Service. now may be nil for the real clock.
@@ -74,7 +78,7 @@ func NewService(db DB, perms PermissionResolver, now func() time.Time) *Service 
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{db: db, q: ticketsdb.New(db), perms: perms, now: now}
+	return &Service{db: db, q: ticketsdb.New(db), perms: perms, now: now, outbox: outbox.NewPublisher(now)}
 }
 
 // onlyRequester restricts queries to the caller's own tickets unless they
@@ -180,7 +184,7 @@ func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket,
 	var out Ticket
 	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		out, err = s.insert(ctx, s.q.WithTx(tx), newTicket{
+		out, err = s.insert(ctx, tx, newTicket{
 			dept: c.DepartmentID, actor: c.UserID, title: in.Title, description: in.Description,
 			requester: requester, assignee: assignee, status: status,
 			impact: in.Impact, urgency: in.Urgency, priority: priority, overridden: overridden,
@@ -209,7 +213,8 @@ type newTicket struct {
 }
 
 // insert allocates a number, writes the ticket and its opening events.
-func (s *Service) insert(ctx context.Context, q *ticketsdb.Queries, n newTicket) (Ticket, error) {
+func (s *Service) insert(ctx context.Context, tx *sql.Tx, n newTicket) (Ticket, error) {
+	q := s.q.WithTx(tx)
 	number, err := q.NextTicketNumber(ctx, n.dept)
 	if err != nil {
 		return Ticket{}, fmt.Errorf("allocate number: %w", err)
@@ -225,7 +230,7 @@ func (s *Service) insert(ctx context.Context, q *ticketsdb.Queries, n newTicket)
 	}); err != nil {
 		return Ticket{}, fmt.Errorf("insert ticket: %w", err)
 	}
-	ev := eventWriter{q: q, ticketID: id, dept: n.dept, actor: n.actor}
+	ev := s.events(tx, id, n.dept, n.actor)
 	after := map[string]any{"title": n.title, "status": n.status}
 	for k, v := range n.createdDetails {
 		after[k] = v
@@ -238,7 +243,11 @@ func (s *Service) insert(ctx context.Context, q *ticketsdb.Queries, n newTicket)
 			return Ticket{}, err
 		}
 	}
-	return s.get(ctx, q, n.dept, number, uuid.NullUUID{})
+	t, err := s.get(ctx, q, n.dept, number, uuid.NullUUID{})
+	if err != nil {
+		return Ticket{}, err
+	}
+	return t, ev.publish(ctx, t)
 }
 
 // requireCategory checks that a category belongs to the department and
@@ -421,7 +430,7 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 			return err
 		}
 		next := cur
-		ev := eventWriter{q: q, ticketID: cur.ID, dept: c.DepartmentID, actor: c.UserID}
+		ev := s.events(tx, cur.ID, c.DepartmentID, c.UserID)
 
 		before, after := map[string]any{}, map[string]any{}
 		if p.Title != nil && *p.Title != cur.Title {
@@ -509,8 +518,10 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 		if err := s.write(ctx, q, next); err != nil {
 			return err
 		}
-		out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{})
-		return err
+		if out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{}); err != nil {
+			return err
+		}
+		return ev.publish(ctx, out)
 	})
 	return out, err
 }
@@ -679,11 +690,12 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 		if err != nil {
 			return err
 		}
-		ev := eventWriter{q: q, ticketID: cur.ID, dept: c.DepartmentID, actor: c.UserID}
+		ev := s.events(tx, cur.ID, c.DepartmentID, c.UserID)
 		after := map[string]any{"message_id": id}
 		if len(atts) > 0 {
 			after["attachments"] = len(atts)
 		}
+		ev.message = &messageSnapshot{ID: id, Visibility: in.Visibility, BodyMD: in.Body, Attachments: len(atts)}
 		if err := ev.addWith(ctx, EventMessageAdded, in.Visibility, nil, after); err != nil {
 			return err
 		}
@@ -707,8 +719,10 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 			ID: id, Author: Person{ID: author.ID, Username: author.Username, DisplayName: author.DisplayName},
 			BodyMD: in.Body, Visibility: in.Visibility, Attachments: atts, CreatedAt: now,
 		}
-		out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{})
-		return err
+		if out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{}); err != nil {
+			return err
+		}
+		return ev.publish(ctx, out)
 	})
 	return msg, out, err
 }
@@ -778,8 +792,15 @@ func (s *Service) CloseResolved(ctx context.Context) (int, error) {
 			return fmt.Errorf("close resolved: %w", err)
 		}
 		for _, r := range rows {
-			ev := eventWriter{q: q, ticketID: r.ID, dept: r.DepartmentID}
+			ev := s.events(tx, r.ID, r.DepartmentID, uuid.Nil)
 			if err := ev.add(ctx, EventStatusChanged, map[string]any{"status": StatusResolved}, map[string]any{"status": StatusClosed, "reason": "auto_close"}); err != nil {
+				return err
+			}
+			t, err := s.get(ctx, q, r.DepartmentID, r.Number, uuid.NullUUID{})
+			if err != nil {
+				return err
+			}
+			if err := ev.publish(ctx, t); err != nil {
 				return err
 			}
 		}
@@ -787,40 +808,6 @@ func (s *Service) CloseResolved(ctx context.Context) (int, error) {
 		return nil
 	})
 	return n, err
-}
-
-// eventWriter appends events for one ticket.
-type eventWriter struct {
-	q        *ticketsdb.Queries
-	ticketID uuid.UUID
-	dept     uuid.UUID
-	actor    uuid.UUID // uuid.Nil for the system
-}
-
-func (w eventWriter) add(ctx context.Context, typ string, before, after map[string]any) error {
-	return w.addWith(ctx, typ, eventVisibility[typ], before, after)
-}
-
-func (w eventWriter) addWith(ctx context.Context, typ string, vis Visibility, before, after map[string]any) error {
-	if vis == "" {
-		return fmt.Errorf("event %s: no visibility", typ) // fail closed on a new event type
-	}
-	b, err := json.Marshal(orEmpty(before))
-	if err != nil {
-		return err
-	}
-	a, err := json.Marshal(orEmpty(after))
-	if err != nil {
-		return err
-	}
-	if err := w.q.InsertEvent(ctx, ticketsdb.InsertEventParams{
-		ID: uuid.Must(uuid.NewV7()), TicketID: w.ticketID, DepartmentID: w.dept,
-		ActorID: uuid.NullUUID{UUID: w.actor, Valid: w.actor != uuid.Nil},
-		Type:    typ, Visibility: string(vis), Before: b, After: a,
-	}); err != nil {
-		return fmt.Errorf("record %s event: %w", typ, err)
-	}
-	return nil
 }
 
 func orEmpty(m map[string]any) map[string]any {

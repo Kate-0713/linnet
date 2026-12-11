@@ -370,6 +370,16 @@ func TestRunDue(t *testing.T) {
 	if ev := w.createdEvent(tk.Number); ev["scheduled_for"] != at("2026-12-08T09:00").UTC().Format(time.RFC3339) || ev["catch_up"] != nil {
 		t.Errorf("created event = %v", ev)
 	}
+	// Raised by the system, so the outbox events have no actor.
+	var types string
+	var withActor int
+	if err := w.pool.QueryRowContext(ctx, `SELECT group_concat(type, ' ' ORDER BY id), count(*) FILTER (WHERE payload->'$.data.actor' <> 'null')
+		FROM outbox_events WHERE payload->>'$.data.ticket.id' = ?`, tk.ID.String()).Scan(&types, &withActor); err != nil {
+		t.Fatal(err)
+	}
+	if types != "ticket.created ticket.assigned" || withActor != 0 {
+		t.Errorf("outbox = %q, %d with an actor", types, withActor)
+	}
 	cur, _ := w.svc.GetSchedule(ctx, w.it, s.ID)
 	if !cur.NextRunAt.Equal(at("2026-12-09T09:00")) || cur.LastResult != "created" || *cur.LastTicketNumber != tk.Number {
 		t.Errorf("after run: %+v", cur)

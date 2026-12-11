@@ -163,6 +163,33 @@ type OidcLogin struct {
 	UpdatedAt      time.Time
 }
 
+type OutboxDelivery struct {
+	ID            uuid.UUID
+	EventID       uuid.UUID
+	DepartmentID  uuid.UUID
+	Sink          string
+	Target        string
+	Attempts      int64
+	NextAttemptAt time.Time
+	ExpiresAt     time.Time
+	LastError     *string
+	DeliveredAt   *time.Time
+	FailedAt      *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type OutboxEvent struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Type         string
+	Visibility   string
+	Payload      store.JSON
+	DispatchedAt *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type RecoveryCode struct {
 	ID        uuid.UUID
 	UserID    uuid.UUID

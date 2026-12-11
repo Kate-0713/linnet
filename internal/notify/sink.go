@@ -14,19 +14,34 @@ import (
 	"github.com/kate-0713/linnet/internal/outbox"
 )
 
-// SinkKind is the webhook sink's name in outbox deliveries.
-const SinkKind = "webhook"
+// Sink names in outbox deliveries.
+const (
+	SinkKind   = "webhook"
+	MatrixSink = "matrix"
+)
 
-// Sink returns the outbox sink for generic webhooks.
-func (s *Service) Sink() outbox.Sink { return webhookSink{s} }
+func sinkFor(kind string) string {
+	if kind == KindMatrix {
+		return MatrixSink
+	}
+	return SinkKind
+}
 
-type webhookSink struct{ s *Service }
+// Sinks returns the outbox sinks: generic webhooks and Matrix rooms.
+func (s *Service) Sinks() []outbox.Sink {
+	return []outbox.Sink{webhookSink{s, KindGeneric}, webhookSink{s, KindMatrix}}
+}
 
-func (webhookSink) Kind() string { return SinkKind }
+type webhookSink struct {
+	s    *Service
+	kind string
+}
 
-// Routes: the department's active generic webhooks that want this type.
+func (k webhookSink) Kind() string { return sinkFor(k.kind) }
+
+// Routes: the department's active webhooks of this kind that want the type.
 func (k webhookSink) Routes(ctx context.Context, e outbox.Event) ([]outbox.Route, error) {
-	rows, err := k.s.q.RouteWebhooks(ctx, notifydb.RouteWebhooksParams{DepartmentID: e.DepartmentID, Kind: "generic", EventType: e.Type})
+	rows, err := k.s.q.RouteWebhooks(ctx, notifydb.RouteWebhooksParams{DepartmentID: e.DepartmentID, Kind: k.kind, EventType: e.Type})
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +58,7 @@ func (k webhookSink) load(ctx context.Context, target string) (notifydb.Webhook,
 		return notifydb.Webhook{}, outbox.ErrGone
 	}
 	w, err := k.s.q.WebhookByID(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !w.Active) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!w.Active || w.Kind != k.kind)) {
 		return notifydb.Webhook{}, outbox.ErrGone
 	}
 	return w, err
@@ -58,7 +73,7 @@ func (k webhookSink) Lookup(ctx context.Context, target string) (outbox.Route, e
 	return outbox.Route{Target: target, Internal: w.Internal}, nil
 }
 
-// Deliver POSTs the event's envelope, signed.
+// Deliver sends the event: a signed POST, or a Matrix notice.
 func (k webhookSink) Deliver(ctx context.Context, target string, e outbox.Event) error {
 	w, err := k.load(ctx, target)
 	if err != nil {
@@ -66,6 +81,9 @@ func (k webhookSink) Deliver(ctx context.Context, target string, e outbox.Event)
 	}
 	if w.DepartmentID != e.DepartmentID {
 		return outbox.Permanent(errors.New("webhook belongs to another department")) // defence in depth
+	}
+	if k.kind == KindMatrix {
+		return k.s.deliverMatrix(ctx, w, e)
 	}
 	_, err = k.s.post(ctx, w, e.ID, e.Type, e.Payload)
 	return err

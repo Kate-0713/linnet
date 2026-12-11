@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
 	import { api, ApiError } from '#lib/api.ts';
-	import { eventLabels, isInternalOnly, type Webhook } from '#lib/webhooks.ts';
+	import { eventLabels, isInternalOnly, type Webhook, type WebhookKind } from '#lib/webhooks.ts';
 	import Alert from '#lib/ui/Alert.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
@@ -23,8 +23,11 @@
 		oncancel: () => void;
 	} = $props();
 
+	let kind = $state<WebhookKind>('generic');
 	let name = $state('');
 	let url = $state('');
+	let room = $state('');
+	let token = $state('');
 	let events = $state<string[]>([]);
 	let internal = $state(false);
 	let active = $state(true);
@@ -33,8 +36,11 @@
 		const key = webhook?.id ?? 'new';
 		if (key === shown) return;
 		shown = key;
+		kind = webhook?.kind ?? 'generic';
 		name = webhook?.name ?? '';
 		url = webhook?.url ?? '';
+		room = webhook?.room ?? '';
+		token = '';
 		events = [...(webhook?.events ?? ['ticket.created'])];
 		internal = webhook?.internal ?? false;
 		active = webhook?.active ?? true;
@@ -45,6 +51,10 @@
 	$effect(() => {
 		if (!internal && events.some(isInternalOnly)) events = events.filter((e) => !isInternalOnly(e));
 	});
+
+	const matrix = $derived(kind === 'matrix');
+	// A new homeserver needs the token again (the server insists too).
+	const needToken = $derived(matrix && (!webhook || url.trim().replace(/\/+$/, '') !== webhook.url));
 
 	let errors = $state<Record<string, string>>({});
 	let error = $state('');
@@ -59,7 +69,12 @@
 		saving = true;
 		errors = {};
 		error = '';
-		const body = { name: name.trim(), url: url.trim(), events, internal, active };
+		const body: Record<string, unknown> = { name: name.trim(), url: url.trim(), events, internal, active };
+		if (!webhook) body.kind = kind;
+		if (matrix) {
+			body.room = room.trim();
+			if (token.trim()) body.access_token = token.trim();
+		}
 		try {
 			const saved = webhook
 				? await api<Webhook>('PATCH', `/departments/${deptId}/webhooks/${webhook.id}`, body)
@@ -77,8 +92,25 @@
 </script>
 
 <form class="card padded" onsubmit={save}>
-	<h2>{webhook ? `Edit: ${webhook.name}` : 'New webhook'}</h2>
+	<h2>{webhook ? `Edit: ${webhook.name}` : matrix ? 'New Matrix room' : 'New webhook'}</h2>
 	{#if error}<Alert>{error}</Alert>{/if}
+	{#if !webhook}
+		<fieldset class="kind">
+			<legend>Send to</legend>
+			<label class="check">
+				<input type="radio" name="kind" value="generic" bind:group={kind} />
+				<span><strong>Webhook</strong> <span class="help">Signed JSON to any URL.</span></span>
+			</label>
+			<label class="check">
+				<input type="radio" name="kind" value="matrix" bind:group={kind} />
+				<span>
+					<strong>Matrix room</strong>
+					<span class="help">A short notice in a room, posted by a bot account.</span>
+				</span>
+			</label>
+			{#if errors.kind}<span class="field-error">{errors.kind}</span>{/if}
+		</fieldset>
+	{/if}
 	<div class="field-grid">
 		<TextField label="Name" bind:value={name} error={errors.name} required maxlength={100} />
 		<label class="check end">
@@ -86,16 +118,52 @@
 			Active
 		</label>
 	</div>
-	<TextField
-		label="Payload URL"
-		type="url"
-		bind:value={url}
-		error={errors.url}
-		hint="Linnet POSTs JSON here, signed with the webhook's secret. Redirects aren't followed."
-		placeholder="https://"
-		required
-		maxlength={2000}
-	/>
+	{#if matrix}
+		<TextField
+			label="Homeserver"
+			type="url"
+			bind:value={url}
+			error={errors.url}
+			hint="The base address, such as https://matrix.example.org."
+			placeholder="https://"
+			required
+			maxlength={2000}
+		/>
+		<TextField
+			label="Room ID"
+			bind:value={room}
+			error={errors.room}
+			hint="Starts with ! (in Element: Room settings, Advanced). Use a room without encryption, and invite the bot."
+			placeholder="!abc123:example.org"
+			required
+			maxlength={255}
+		/>
+		<TextField
+			label={webhook ? 'Replace access token' : 'Access token'}
+			type="password"
+			autocomplete="off"
+			bind:value={token}
+			error={errors.access_token}
+			hint={needToken && webhook
+				? 'Required again because the homeserver changed.'
+				: webhook
+					? 'Leave empty to keep the current token. It is never shown again.'
+					: "The bot account's access token. Use a dedicated account: it can post as that account."}
+			required={needToken}
+			maxlength={1024}
+		/>
+	{:else}
+		<TextField
+			label="Payload URL"
+			type="url"
+			bind:value={url}
+			error={errors.url}
+			hint="Linnet POSTs JSON here, signed with the webhook's secret. Redirects aren't followed."
+			placeholder="https://"
+			required
+			maxlength={2000}
+		/>
+	{/if}
 
 	<fieldset>
 		<legend>Who it's for</legend>
@@ -140,7 +208,7 @@
 		{#if webhook}<Button variant="danger" onclick={() => ondelete(webhook)}>Delete</Button>{/if}
 		<Button onclick={oncancel}>Cancel</Button>
 		<Button type="submit" variant="primary" loading={saving}>
-			{webhook ? 'Save webhook' : 'Create webhook'}
+			{webhook ? 'Save' : matrix ? 'Add room' : 'Create webhook'}
 		</Button>
 	</div>
 </form>
@@ -179,6 +247,10 @@
 		align-self: end;
 		min-height: 40px;
 		align-items: center;
+	}
+	.kind {
+		padding-top: 0;
+		border-top: 0;
 	}
 	.events {
 		display: grid;

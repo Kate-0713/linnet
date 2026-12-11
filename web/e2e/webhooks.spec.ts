@@ -121,9 +121,38 @@ test('a new ticket is delivered, and a private note is not', async () => {
 	await expect(admin.getByRole('table')).toContainText('Delivered');
 });
 
+test('a department admin adds a Matrix room; the token is never shown', async () => {
+	await admin.goto('/it/settings/webhooks?w=new');
+	await admin.getByLabel('Matrix room').check();
+	await admin.getByLabel('Name', { exact: true }).fill('Ops room');
+	await admin.getByLabel('Homeserver').fill('http://matrix.example.invalid');
+	await admin.getByLabel('Room ID').fill('#ops:example.invalid');
+	await admin.getByLabel('Access token').fill('syt_e2e_token');
+	await admin.getByRole('button', { name: 'Add room' }).click();
+	await expect(admin.getByText('must be https://')).toBeVisible();
+	await expect(admin.getByText('must be a room ID')).toBeVisible();
+
+	await admin.getByLabel('Homeserver').fill('https://matrix.example.invalid');
+	await admin.getByLabel('Room ID').fill('!ops:example.invalid');
+	await admin.getByRole('button', { name: 'Add room' }).click();
+	await expect(admin.getByText('!ops:example.invalid on https://matrix.example.invalid')).toBeVisible();
+	await expect(admin.locator('main')).not.toContainText('syt_e2e_token');
+
+	await admin.getByRole('link', { name: 'Ops room' }).click();
+	await expect(admin.getByLabel('Replace access token')).toHaveValue('');
+	await expect(admin.getByRole('button', { name: 'Rotate secret' })).toHaveCount(0);
+	await admin.getByRole('button', { name: 'Send test message' }).click();
+	await expect(admin.getByRole('status')).toContainText('Not delivered');
+
+	// A new homeserver needs the token again.
+	await admin.getByLabel('Homeserver').fill('https://other.example.invalid');
+	await expect(admin.getByText('Required again because the homeserver changed.')).toBeVisible();
+	await expect(admin.getByLabel('Replace access token')).toHaveAttribute('required');
+});
+
 test('technicians can’t manage webhooks', async () => {
 	await tess.goto('/it/settings/webhooks');
-	await expect(tess.getByRole('heading', { name: 'Webhooks' })).toHaveCount(0);
+	await expect(tess.getByRole('heading', { name: 'Webhooks and Matrix' })).toHaveCount(0);
 });
 
 test('no unexpected console errors', () => {

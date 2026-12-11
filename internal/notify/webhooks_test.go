@@ -64,7 +64,9 @@ func newWorld(t *testing.T) *world {
 	}
 	w.svc = notify.NewService(db, box, allow, clock)
 	w.disp = outbox.NewDispatcher(db, outbox.Config{Now: clock, Jitter: func() float64 { return 0 }}, nil)
-	w.disp.Register(w.svc.Sink())
+	for _, s := range w.svc.Sinks() {
+		w.disp.Register(s)
+	}
 	w.pub = outbox.NewPublisher(clock)
 	w.it, w.fac = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	if _, err := db.ExecContext(ctx, `INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?, 'IT', 'it', 'IT'), (?, 'Facilities', 'facilities', 'FAC')`, w.it, w.fac); err != nil {
@@ -81,7 +83,7 @@ func (w *world) publish(dept uuid.UUID, typ string, vis outbox.Visibility) uuid.
 	var id uuid.UUID
 	err := w.db.InTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		id, err = w.pub.Publish(ctx, tx, dept, typ, vis, map[string]any{"ticket": map[string]any{"number": "IT-1"}})
+		id, err = w.pub.Publish(ctx, tx, dept, typ, vis, map[string]any{"ticket": map[string]any{"key": "IT-1", "number": 1, "title": "Printer jammed"}})
 		return err
 	})
 	if err != nil {

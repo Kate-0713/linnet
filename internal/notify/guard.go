@@ -5,6 +5,7 @@ package notify
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -75,6 +76,9 @@ const (
 	maxResponseRead = 4 << 10
 )
 
+// testRoots lets tests trust an httptest TLS server; nil otherwise.
+var testRoots = func() *tls.Config { return nil }
+
 // newClient returns an HTTP client that only connects to allowed
 // addresses, ignores proxy settings (a proxy would hide the destination)
 // and never follows redirects (a redirect could point anywhere).
@@ -100,6 +104,7 @@ func newClient(allow []netip.Prefix) *http.Client {
 		MaxResponseHeaderBytes: 16 << 10,
 		DisableKeepAlives:      true, // each delivery dials, and is checked, afresh
 		ForceAttemptHTTP2:      true,
+		TLSClientConfig:        testRoots(),
 	}
 	return &http.Client{
 		Transport: tr,

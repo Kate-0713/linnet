@@ -473,4 +473,5 @@ type Webhook struct {
 	Active       bool
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	MatrixRoom   *string
 }

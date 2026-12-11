@@ -150,14 +150,17 @@ func run(args []string, log *slog.Logger) error {
 	recurringSvc := recurring.NewService(db, ticketSvc, rbacStore, nil, log)
 	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
 	go runSchedules(ctx, recurringSvc, log)
-	// Delivers outbox events to sinks (ADR 15): webhooks (ADR 17).
+	// Delivers outbox events to sinks (ADR 15): webhooks and Matrix (ADR 17, 18).
 	box, err := secretbox.New(cfg.SecretKey)
 	if err != nil {
 		return err
 	}
 	notifySvc := notify.NewService(db, box, settingsSvc.PrivateDestinations, nil)
+	notifySvc.SetBaseURL(cfg.BaseURL)
 	dispatcher := outbox.NewDispatcher(db, outbox.Config{}, log)
-	dispatcher.Register(notifySvc.Sink())
+	for _, s := range notifySvc.Sinks() {
+		dispatcher.Register(s)
+	}
 	outboxDone := make(chan struct{})
 	go func() {
 		defer close(outboxDone)

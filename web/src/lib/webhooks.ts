@@ -1,16 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Kate O'Grady
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Webhooks, mirroring /api/v1/departments/{dept}/webhooks (ADR 17).
+// Webhooks and Matrix rooms, mirroring /api/v1/departments/{dept}/webhooks
+// (ADR 17, 18).
+
+export type WebhookKind = 'generic' | 'matrix';
 
 export type Webhook = {
 	id: string;
+	kind: WebhookKind;
 	name: string;
-	url: string;
+	url: string; // payload URL, or a Matrix homeserver
+	room?: string; // Matrix room ID
 	events: string[];
 	internal: boolean;
 	active: boolean;
-	secret?: string; // only when made or rotated
+	secret?: string; // generic only, when made or rotated
 };
 
 export type Delivery = {

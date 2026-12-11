@@ -3,7 +3,10 @@
 
 package api
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestWebhooksOverHTTP(t *testing.T) {
 	t.Parallel()
@@ -61,6 +64,23 @@ func TestWebhooksOverHTTP(t *testing.T) {
 	expect(t, resp, 204)
 	resp, _ = dadmin.do("DELETE", id, nil, dadmin.withCSRF())
 	expect(t, resp, 404)
+
+	// Matrix rooms: the access token goes in and never comes out.
+	resp, mx := dadmin.do("POST", hooks, map[string]any{
+		"kind": "matrix", "name": "Ops room", "url": "https://matrix.example.org", "room": "!ops:example.org",
+		"access_token": "syt_bot_secret", "events": []string{"ticket.created"},
+	}, dadmin.withCSRF())
+	expect(t, resp, 201)
+	if mx["kind"] != "matrix" || mx["room"] != "!ops:example.org" || mx["secret"] != nil || mx["access_token"] != nil {
+		t.Errorf("matrix created %v", mx)
+	}
+	resp, _ = dadmin.do("GET", hooks, nil, nil)
+	expect(t, resp, 200)
+	if strings.Contains(dadmin.lastRaw, "syt_bot_secret") || !strings.Contains(dadmin.lastRaw, "Ops room") {
+		t.Error("access token in the list")
+	}
+	resp, _ = dadmin.do("POST", hooks+"/"+mx["id"].(string)+"/rotate-secret", nil, dadmin.withCSRF())
+	expect(t, resp, 422)
 
 	// Private destinations: system admins only, and not in GET /settings.
 	pd := "/api/v1/settings/private-destinations"

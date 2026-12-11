@@ -101,14 +101,14 @@
 	}
 </script>
 
-<svelte:head><title>Webhooks · {dept.name} · Linnet</title></svelte:head>
+<svelte:head><title>Webhooks and Matrix · {dept.name} · Linnet</title></svelte:head>
 
 <PageHeader
-	title="Webhooks"
-	description="Send {dept.name} ticket events to other systems as signed JSON. Failed deliveries are retried for up to a day."
+	title="Webhooks and Matrix"
+	description="Send {dept.name} ticket events to other systems as signed JSON, or as notices in a Matrix room. Failed deliveries are retried for up to a day."
 >
 	{#snippet actions()}
-		{#if !editorOpen}<Button variant="primary" onclick={() => go('w=new')}>New webhook</Button>{/if}
+		{#if !editorOpen}<Button variant="primary" onclick={() => go('w=new')}>Add</Button>{/if}
 	{/snippet}
 </PageHeader>
 
@@ -142,10 +142,12 @@
 	/>
 	{#if editing}
 		<section class="card padded tools" aria-labelledby="tools-title">
-			<h2 id="tools-title">Test and secret</h2>
+			<h2 id="tools-title">{editing.kind === 'matrix' ? 'Test' : 'Test and secret'}</h2>
 			<div class="row">
-				<Button onclick={() => sendTest(editing)} loading={testing}>Send test event</Button>
-				<Button onclick={() => rotate(editing)}>Rotate secret</Button>
+				<Button onclick={() => sendTest(editing)} loading={testing}>
+					{editing.kind === 'matrix' ? 'Send test message' : 'Send test event'}
+				</Button>
+				{#if editing.kind !== 'matrix'}<Button onclick={() => rotate(editing)}>Rotate secret</Button>{/if}
 			</div>
 			{#if test}
 				<p role="status" class:bad={!test.ok}>
@@ -156,7 +158,9 @@
 					{/if}
 				</p>
 			{/if}
-			<p class="help">Rotating replaces the secret at once; update the receiving end straight after.</p>
+			{#if editing.kind !== 'matrix'}
+				<p class="help">Rotating replaces the secret at once; update the receiving end straight after.</p>
+			{/if}
 		</section>
 		<section class="card deliveries" aria-labelledby="deliveries-title">
 			<h2 id="deliveries-title" class="padded-h">Recent deliveries</h2>
@@ -187,8 +191,11 @@
 			<li class:inactive={!w.active}>
 				<div class="body">
 					<a href="{here}?w={w.id}" class="name">{w.name}</a>
-					<span class="muted">{displayURL(w.url)}</span>
+					<span class="muted">
+						{w.kind === 'matrix' ? `${w.room} on ${displayURL(w.url)}` : displayURL(w.url)}
+					</span>
 					<span>
+						{#if w.kind === 'matrix'}<span class="pill">Matrix</span>{/if}
 						<span class="pill">{w.internal ? 'Internal' : 'Public'}</span>
 						{#if !w.active}<span class="pill">Inactive</span>{/if}
 						{w.events.map((e) => eventLabels[e] ?? e).join(', ')}
@@ -204,7 +211,7 @@
 				</button>
 			</li>
 		{:else}
-			<li class="muted">No webhooks yet.</li>
+			<li class="muted">No webhooks or Matrix rooms yet.</li>
 		{/each}
 	</ul>
 {/if}

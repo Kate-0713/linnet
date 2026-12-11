@@ -30,8 +30,20 @@ func (q *Queries) DeleteWebhook(ctx context.Context, arg DeleteWebhookParams) (i
 	return result.RowsAffected()
 }
 
+const departmentSlug = `-- name: DepartmentSlug :one
+SELECT slug FROM departments WHERE id = ?1
+`
+
+// For links in Matrix messages.
+func (q *Queries) DepartmentSlug(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRowContext(ctx, departmentSlug, id)
+	var slug string
+	err := row.Scan(&slug)
+	return slug, err
+}
+
 const getWebhook = `-- name: GetWebhook :one
-SELECT id, department_id, name, kind, url, secret, events, internal, active, created_at, updated_at FROM webhooks WHERE id = ?1 AND department_id = ?2
+SELECT id, department_id, name, kind, url, secret, events, internal, active, created_at, updated_at, matrix_room FROM webhooks WHERE id = ?1 AND department_id = ?2
 `
 
 type GetWebhookParams struct {
@@ -54,13 +66,14 @@ func (q *Queries) GetWebhook(ctx context.Context, arg GetWebhookParams) (Webhook
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MatrixRoom,
 	)
 	return i, err
 }
 
 const insertWebhook = `-- name: InsertWebhook :exec
-INSERT INTO webhooks (id, department_id, name, kind, url, secret, events, internal, active)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+INSERT INTO webhooks (id, department_id, name, kind, url, matrix_room, secret, events, internal, active)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
 `
 
 type InsertWebhookParams struct {
@@ -69,6 +82,7 @@ type InsertWebhookParams struct {
 	Name         string
 	Kind         string
 	Url          string
+	MatrixRoom   *string
 	Secret       []byte
 	Events       store.StringList
 	Internal     bool
@@ -82,6 +96,7 @@ func (q *Queries) InsertWebhook(ctx context.Context, arg InsertWebhookParams) er
 		arg.Name,
 		arg.Kind,
 		arg.Url,
+		arg.MatrixRoom,
 		arg.Secret,
 		arg.Events,
 		arg.Internal,
@@ -92,7 +107,7 @@ func (q *Queries) InsertWebhook(ctx context.Context, arg InsertWebhookParams) er
 
 const listWebhooks = `-- name: ListWebhooks :many
 
-SELECT id, department_id, name, kind, url, secret, events, internal, active, created_at, updated_at FROM webhooks WHERE department_id = ?1 ORDER BY lower(name)
+SELECT id, department_id, name, kind, url, secret, events, internal, active, created_at, updated_at, matrix_room FROM webhooks WHERE department_id = ?1 ORDER BY lower(name)
 `
 
 // Webhooks are department-scoped: every query a person can reach takes
@@ -118,6 +133,7 @@ func (q *Queries) ListWebhooks(ctx context.Context, departmentID uuid.UUID) ([]W
 			&i.Active,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MatrixRoom,
 		); err != nil {
 			return nil, err
 		}
@@ -191,13 +207,14 @@ func (q *Queries) SetWebhookSecret(ctx context.Context, arg SetWebhookSecretPara
 }
 
 const updateWebhook = `-- name: UpdateWebhook :exec
-UPDATE webhooks SET name = ?1, url = ?2, events = ?3, internal = ?4, active = ?5
-WHERE id = ?6 AND department_id = ?7
+UPDATE webhooks SET name = ?1, url = ?2, matrix_room = ?3, events = ?4, internal = ?5, active = ?6
+WHERE id = ?7 AND department_id = ?8
 `
 
 type UpdateWebhookParams struct {
 	Name         string
 	Url          string
+	MatrixRoom   *string
 	Events       store.StringList
 	Internal     bool
 	Active       bool
@@ -209,6 +226,7 @@ func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) er
 	_, err := q.db.ExecContext(ctx, updateWebhook,
 		arg.Name,
 		arg.Url,
+		arg.MatrixRoom,
 		arg.Events,
 		arg.Internal,
 		arg.Active,
@@ -219,7 +237,7 @@ func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) er
 }
 
 const webhookByID = `-- name: WebhookByID :one
-SELECT id, department_id, name, kind, url, secret, events, internal, active, created_at, updated_at FROM webhooks WHERE id = ?1
+SELECT id, department_id, name, kind, url, secret, events, internal, active, created_at, updated_at, matrix_room FROM webhooks WHERE id = ?1
 `
 
 // For delivery: the sink knows only the target ID.
@@ -238,6 +256,7 @@ func (q *Queries) WebhookByID(ctx context.Context, id uuid.UUID) (Webhook, error
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MatrixRoom,
 	)
 	return i, err
 }

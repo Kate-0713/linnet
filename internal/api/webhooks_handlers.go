@@ -22,17 +22,20 @@ type webhooksHandlers struct {
 
 type webhookJSON struct {
 	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`
 	Name     string   `json:"name"`
 	URL      string   `json:"url"`
+	Room     string   `json:"room,omitempty"`
 	Events   []string `json:"events"`
 	Internal bool     `json:"internal"`
 	Active   bool     `json:"active"`
-	// Secret appears only when a webhook is made or its secret rotated.
+	// Secret appears only when a generic webhook is made or its secret
+	// rotated. A Matrix access token is never returned.
 	Secret string `json:"secret,omitempty"`
 }
 
 func toWebhookJSON(w notify.Webhook) webhookJSON {
-	return webhookJSON{ID: w.ID.String(), Name: w.Name, URL: w.URL, Events: w.Events, Internal: w.Internal, Active: w.Active}
+	return webhookJSON{ID: w.ID.String(), Kind: w.Kind, Room: w.Room, Name: w.Name, URL: w.URL, Events: w.Events, Internal: w.Internal, Active: w.Active}
 }
 
 func (h *webhooksHandlers) writeError(w http.ResponseWriter, err error, op string) {
@@ -63,15 +66,18 @@ func (h *webhooksHandlers) list(w http.ResponseWriter, r *http.Request) {
 }
 
 type webhookRequest struct {
-	Name     *string   `json:"name"`
-	URL      *string   `json:"url"`
-	Events   *[]string `json:"events"`
-	Internal *bool     `json:"internal"`
-	Active   *bool     `json:"active"`
+	Kind        *string   `json:"kind"`
+	Room        *string   `json:"room"`
+	AccessToken *string   `json:"access_token"`
+	Name        *string   `json:"name"`
+	URL         *string   `json:"url"`
+	Events      *[]string `json:"events"`
+	Internal    *bool     `json:"internal"`
+	Active      *bool     `json:"active"`
 }
 
 func (in webhookRequest) input() notify.WebhookInput {
-	return notify.WebhookInput{Name: in.Name, URL: in.URL, Events: in.Events, Internal: in.Internal, Active: in.Active}
+	return notify.WebhookInput{Kind: in.Kind, Room: in.Room, AccessToken: in.AccessToken, Name: in.Name, URL: in.URL, Events: in.Events, Internal: in.Internal, Active: in.Active}
 }
 
 // POST /api/v1/departments/{dept}/webhooks

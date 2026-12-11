@@ -129,8 +129,8 @@ func TestSchemaConventions(t *testing.T) {
 		}
 	})
 
-	if len(tables) != 30 {
-		t.Errorf("%d tables, want 30", len(tables))
+	if len(tables) != 33 {
+		t.Errorf("%d tables, want 33", len(tables))
 	}
 }
 
@@ -214,6 +214,10 @@ func TestDepartmentScopedForeignKeys(t *testing.T) {
 	if err := f.exec(`INSERT INTO ticket_templates (id, department_id, name, title, requester_id) VALUES (?, ?, 'Weekly', 'Check', ?)`, tmpl, f.otherDept, f.user); err != nil {
 		t.Fatal(err)
 	}
+	otherPolicy := newID()
+	if err := f.exec(`INSERT INTO sla_policies (id, department_id, name, position, resolve_mins) VALUES (?, ?, 'Default', 0, 60)`, otherPolicy, f.otherDept); err != nil {
+		t.Fatal(err)
+	}
 	otherTag := newID()
 	if err := f.exec(`INSERT INTO tags (id, department_id, name) VALUES (?, ?, 'vip')`, otherTag, f.otherDept); err != nil {
 		t.Fatal(err)
@@ -238,6 +242,7 @@ func TestDepartmentScopedForeignKeys(t *testing.T) {
 			[]any{f.ticket, f.dept, otherTag}},
 		{"ticket tag claims another department", `INSERT INTO ticket_tags (ticket_id, department_id, tag_id) VALUES (?, ?, ?)`,
 			[]any{f.ticket, f.otherDept, otherTag}},
+		{"ticket uses another department's SLA policy", `UPDATE tickets SET sla_policy_id = ? WHERE id = ?`, []any{otherPolicy, f.ticket}},
 		{"ticket moves department away from its messages", `UPDATE tickets SET department_id = ?, number = 99 WHERE id = ?`, []any{f.otherDept, f.ticket}},
 	} {
 		wantConstraint(t, f.exec(tc.q, tc.args...), store.ForeignKey, tc.name)

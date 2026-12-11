@@ -227,7 +227,7 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 		next = encodeCursor(sort, out[limit-1], ranks[limit-1])
 	}
 	if c.canSeeTags() {
-		if err := s.loadTags(ctx, s.q, c.DepartmentID, out); err != nil {
+		if err := s.loadInternal(ctx, s.q, c.DepartmentID, out); err != nil {
 			return nil, "", err
 		}
 	}

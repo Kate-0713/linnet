@@ -71,6 +71,7 @@ type Service struct {
 	// Every change publishes to the outbox in its own transaction
 	// (ADR 15). Always set: there's no way to turn it off by omission.
 	outbox *outbox.Publisher
+	sla    SLAPicker // nil: no SLA policies
 }
 
 // NewService returns a Service. now may be nil for the real clock.
@@ -279,6 +280,13 @@ func (s *Service) insert(ctx context.Context, tx *sql.Tx, n newTicket) (Ticket, 
 				return Ticket{}, err
 			}
 		}
+	}
+	tagIDs, err := s.tagIDs(ctx, q, n.dept, id)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if err := s.repick(ctx, ev, uuid.NullUUID{}, SLAFacts{Priority: n.priority, Category: n.category, Tags: tagIDs}); err != nil {
+		return Ticket{}, err
 	}
 	t, err := s.get(ctx, q, n.dept, number, uuid.NullUUID{})
 	if err != nil {
@@ -542,11 +550,13 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 			}
 		}
 
+		tagsChanged := false
 		if p.Tags != nil {
 			before, after, changed, err := s.setTags(ctx, q, c.DepartmentID, cur.ID, *p.Tags)
 			if err != nil {
 				return err
 			}
+			tagsChanged = changed
 			if changed {
 				if err := ev.add(ctx, EventTagsChanged, tagsEventState(before), tagsEventState(after)); err != nil {
 					return err
@@ -581,6 +591,17 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 
 		if err := s.write(ctx, q, next); err != nil {
 			return err
+		}
+		// Triage changes re-pick the SLA policy until the ticket is done.
+		if (tagsChanged || next.Priority != cur.Priority || next.CategoryID != cur.CategoryID) && !isDone(Status(next.Status)) {
+			tagIDs, err := s.tagIDs(ctx, q, c.DepartmentID, cur.ID)
+			if err != nil {
+				return err
+			}
+			f := SLAFacts{Priority: priorityFrom(next.Priority), Category: ptrUUID(next.CategoryID), Tags: tagIDs}
+			if err := s.repick(ctx, ev, cur.SlaPolicyID, f); err != nil {
+				return err
+			}
 		}
 		if out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{}); err != nil {
 			return err

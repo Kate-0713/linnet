@@ -522,6 +522,11 @@
 					</dd>
 				{/if}
 
+				{#if t.tags !== undefined}
+					<dt>SLA policy</dt>
+					<dd class:muted={!t.sla_policy}>{t.sla_policy?.name ?? 'None'}</dd>
+				{/if}
+
 				<dt>Due</dt>
 				<dd>
 					{#if canUpdate}

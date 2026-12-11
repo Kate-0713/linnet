@@ -28,15 +28,16 @@ const (
 // Every event type must be listed: publish fails on one that isn't, as
 // addWith does for visibility.
 var outboxType = map[string]string{
-	EventCreated:         OutboxCreated,
-	EventAssigned:        OutboxAssigned,
-	EventMessageAdded:    OutboxMessageAdded,
-	EventStatusChanged:   OutboxUpdated,
-	EventPriorityChanged: OutboxUpdated,
-	EventDueChanged:      OutboxUpdated,
-	EventFieldsChanged:   OutboxUpdated,
-	EventCategoryChanged: OutboxUpdated,
-	EventTagsChanged:     OutboxUpdated,
+	EventCreated:          OutboxCreated,
+	EventAssigned:         OutboxAssigned,
+	EventMessageAdded:     OutboxMessageAdded,
+	EventStatusChanged:    OutboxUpdated,
+	EventPriorityChanged:  OutboxUpdated,
+	EventDueChanged:       OutboxUpdated,
+	EventFieldsChanged:    OutboxUpdated,
+	EventCategoryChanged:  OutboxUpdated,
+	EventTagsChanged:      OutboxUpdated,
+	EventSLAPolicyChanged: OutboxUpdated,
 }
 
 // eventWriter appends events for one ticket within one transaction, and

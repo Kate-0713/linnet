@@ -65,6 +65,7 @@ func NewHandler(d Deps) http.Handler {
 	ph := &providersHandlers{svc: d.SSO, log: d.Log}
 	rech := &recurringHandlers{svc: d.Recurring, log: d.Log}
 	calh := &calendarsHandlers{svc: d.SLA, log: d.Log, now: time.Now}
+	slah := &slaHandlers{svc: d.SLA, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -120,6 +121,13 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("GET /api/v1/departments/{dept}/tags", dept(rbac.TicketReadInternal, dh.tags))
 	mux.Handle("POST /api/v1/departments/{dept}/tags", dept(rbac.DeptAdmin, dh.createTag))
 	mux.Handle("PATCH /api/v1/departments/{dept}/tags/{id}", dept(rbac.DeptAdmin, dh.updateTag))
+	// SLA policies: department admins (conditions can name tags, which
+	// are staff-only, so the list isn't for everyone).
+	mux.Handle("GET /api/v1/departments/{dept}/sla-policies", dept(rbac.DeptAdmin, slah.list))
+	mux.Handle("POST /api/v1/departments/{dept}/sla-policies", dept(rbac.DeptAdmin, slah.create))
+	mux.Handle("PUT /api/v1/departments/{dept}/sla-policies/order", dept(rbac.DeptAdmin, slah.reorder))
+	mux.Handle("PATCH /api/v1/departments/{dept}/sla-policies/{id}", dept(rbac.DeptAdmin, slah.update))
+	mux.Handle("DELETE /api/v1/departments/{dept}/sla-policies/{id}", dept(rbac.DeptAdmin, slah.remove))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.mappings))
 	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings/providers", dept(rbac.DeptAdmin, dh.mappingProviders))

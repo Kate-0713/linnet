@@ -265,6 +265,36 @@ type Session struct {
 	UpdatedAt  time.Time
 }
 
+type SlaPolicy struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Name         string
+	Position     int64
+	Active       bool
+	Priorities   store.StringList
+	ResponseMins *int64
+	ResolveMins  *int64
+	CalendarID   uuid.NullUUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type SlaPolicyCategory struct {
+	PolicyID     uuid.UUID
+	DepartmentID uuid.UUID
+	CategoryID   uuid.UUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type SlaPolicyTag struct {
+	PolicyID     uuid.UUID
+	DepartmentID uuid.UUID
+	TagID        uuid.UUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type Tag struct {
 	ID           uuid.UUID
 	DepartmentID uuid.UUID
@@ -297,6 +327,7 @@ type Ticket struct {
 	ClosedAt           *time.Time
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	SlaPolicyID        uuid.NullUUID
 }
 
 type TicketCounter struct {

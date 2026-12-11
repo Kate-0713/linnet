@@ -34,6 +34,8 @@ export type Ticket = {
 	catch_up: boolean;
 	/** Staff only: absent for callers who may not see tags. */
 	tags?: TicketTag[];
+	/** Staff only; absent when no SLA policy applies. */
+	sla_policy?: { id: string; name: string };
 };
 
 export type Attachment = { id: string; filename: string; content_type: string; size: number };
@@ -172,6 +174,8 @@ export function describeEvent(
 			return `${who} edited the title or description`;
 		case 'tags_changed':
 			return describeTags(who, b.tags, a.tags);
+		case 'sla_policy_changed':
+			return a.name ? `The SLA policy is now ${a.name}` : 'No SLA policy applies now';
 		default:
 			return null;
 	}

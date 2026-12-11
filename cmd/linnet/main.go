@@ -129,6 +129,8 @@ func run(args []string, log *slog.Logger) error {
 	settingsSvc := settings.NewService(db)
 	ticketSvc := tickets.NewService(db, rbacStore, nil)
 	ticketSvc.SetTimezone(settingsSvc.Location)
+	slaSvc := sla.NewService(db, nil)
+	ticketSvc.SetSLA(slaSvc)
 	attDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "attachments"))
 	if err != nil {
 		return err
@@ -172,7 +174,7 @@ func run(args []string, log *slog.Logger) error {
 		Settings:      settingsSvc,
 		Recurring:     recurringSvc,
 		SSO:           ssoSvc,
-		SLA:           sla.NewService(db, nil),
+		SLA:           slaSvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)

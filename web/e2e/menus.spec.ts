@@ -21,6 +21,7 @@ const pages = [
 	'/it/settings/groups',
 	'/it/settings/recurring',
 	'/it/settings/tags',
+	'/it/settings/sla',
 	'/facilities/tickets',
 	'/account/security',
 	'/admin/general',

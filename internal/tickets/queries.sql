@@ -24,7 +24,7 @@ WHERE department_id = @department_id AND number = @number
 -- name: LockTicket :one
 SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
        impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
-       created_at, updated_at, category_id
+       created_at, updated_at, category_id, sla_policy_id
 FROM tickets
 WHERE department_id = @department_id AND number = @number
   AND (CAST(sqlc.narg(only_requester) AS uuid_text) IS NULL OR requester_id = CAST(sqlc.narg(only_requester) AS uuid_text));
@@ -143,3 +143,13 @@ INSERT INTO ticket_tags (ticket_id, department_id, tag_id) VALUES (@ticket_id, @
 
 -- name: RemoveTicketTag :exec
 DELETE FROM ticket_tags WHERE ticket_id = @ticket_id AND department_id = @department_id AND tag_id = @tag_id;
+
+-- name: SetTicketPolicy :exec
+UPDATE tickets SET sla_policy_id = @sla_policy_id WHERE id = @id AND department_id = @department_id;
+
+-- name: TicketPolicies :many
+-- SLA policies are staff-only, like tags.
+SELECT t.id AS ticket_id, p.id, p.name
+FROM tickets t
+JOIN sla_policies p ON p.id = t.sla_policy_id
+WHERE t.department_id = @department_id AND t.id IN (sqlc.slice(ticket_ids));

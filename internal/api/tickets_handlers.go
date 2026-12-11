@@ -69,6 +69,13 @@ type ticketJSON struct {
 	CatchUp    bool       `json:"catch_up"`
 	// Staff only: absent (not empty) for callers who may not see tags.
 	Tags *[]tagRefJSON `json:"tags,omitempty"`
+	// Staff only too: absent for others, and when no policy applies.
+	SLAPolicy *policyRefJSON `json:"sla_policy,omitempty"`
+}
+
+type policyRefJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type tagRefJSON struct {
@@ -109,6 +116,9 @@ func toTicketJSON(t tickets.Ticket) ticketJSON {
 			tags[i] = tagRefJSON{ID: g.ID.String(), Name: g.Name, Colour: g.Colour, Archived: g.Archived}
 		}
 		out.Tags = &tags
+	}
+	if t.SLAPolicy != nil {
+		out.SLAPolicy = &policyRefJSON{ID: t.SLAPolicy.ID.String(), Name: t.SLAPolicy.Name}
 	}
 	return out
 }

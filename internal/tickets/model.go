@@ -156,6 +156,8 @@ type Ticket struct {
 	// Tags are staff-only: nil unless the caller has ticket.read_internal
 	// (then non-nil, possibly empty).
 	Tags []TagRef
+	// SLAPolicy is staff-only too: nil for others, or when none applies.
+	SLAPolicy *SLAPolicyRef
 }
 
 func ticketKey(prefix string, number int64) string {
@@ -199,15 +201,16 @@ type Event struct {
 
 // Event types.
 const (
-	EventCreated         = "created"
-	EventStatusChanged   = "status_changed"
-	EventAssigned        = "assigned"
-	EventPriorityChanged = "priority_changed"
-	EventDueChanged      = "due_changed"
-	EventFieldsChanged   = "fields_changed" // title or description
-	EventCategoryChanged = "category_changed"
-	EventMessageAdded    = "message_added"
-	EventTagsChanged     = "tags_changed"
+	EventCreated          = "created"
+	EventStatusChanged    = "status_changed"
+	EventAssigned         = "assigned"
+	EventPriorityChanged  = "priority_changed"
+	EventDueChanged       = "due_changed"
+	EventFieldsChanged    = "fields_changed" // title or description
+	EventCategoryChanged  = "category_changed"
+	EventMessageAdded     = "message_added"
+	EventTagsChanged      = "tags_changed"
+	EventSLAPolicyChanged = "sla_policy_changed"
 )
 
 // eventVisibility fixes who sees each event type. Requesters see the whole
@@ -219,14 +222,15 @@ const (
 // A type missing here makes eventWriter fail, so a new event type can't
 // be written without someone deciding who sees it.
 var eventVisibility = map[string]Visibility{
-	EventCreated:         Public,
-	EventStatusChanged:   Public,
-	EventFieldsChanged:   Public,
-	EventAssigned:        Public,
-	EventPriorityChanged: Public,
-	EventDueChanged:      Public,
-	EventCategoryChanged: Public,
-	EventTagsChanged:     Internal, // tags are staff-only
+	EventCreated:          Public,
+	EventStatusChanged:    Public,
+	EventFieldsChanged:    Public,
+	EventAssigned:         Public,
+	EventPriorityChanged:  Public,
+	EventDueChanged:       Public,
+	EventCategoryChanged:  Public,
+	EventTagsChanged:      Internal, // tags are staff-only
+	EventSLAPolicyChanged: Internal, // so are SLA policies
 }
 
 // Num and the From functions give the stored encodings, for other

@@ -728,7 +728,7 @@ func (q *Queries) ListViews(ctx context.Context, arg ListViewsParams) ([]ListVie
 const lockTicket = `-- name: LockTicket :one
 SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
        impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
-       created_at, updated_at, category_id
+       created_at, updated_at, category_id, sla_policy_id
 FROM tickets
 WHERE department_id = ?1 AND number = ?2
   AND (CAST(?3 AS uuid_text) IS NULL OR requester_id = CAST(?3 AS uuid_text))
@@ -759,6 +759,7 @@ type LockTicketRow struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	CategoryID         uuid.NullUUID
+	SlaPolicyID        uuid.NullUUID
 }
 
 func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (LockTicketRow, error) {
@@ -783,6 +784,7 @@ func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (LockTic
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CategoryID,
+		&i.SlaPolicyID,
 	)
 	return i, err
 }
@@ -816,6 +818,74 @@ type RemoveTicketTagParams struct {
 func (q *Queries) RemoveTicketTag(ctx context.Context, arg RemoveTicketTagParams) error {
 	_, err := q.db.ExecContext(ctx, removeTicketTag, arg.TicketID, arg.DepartmentID, arg.TagID)
 	return err
+}
+
+const setTicketPolicy = `-- name: SetTicketPolicy :exec
+UPDATE tickets SET sla_policy_id = ?1 WHERE id = ?2 AND department_id = ?3
+`
+
+type SetTicketPolicyParams struct {
+	SlaPolicyID  uuid.NullUUID
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) SetTicketPolicy(ctx context.Context, arg SetTicketPolicyParams) error {
+	_, err := q.db.ExecContext(ctx, setTicketPolicy, arg.SlaPolicyID, arg.ID, arg.DepartmentID)
+	return err
+}
+
+const ticketPolicies = `-- name: TicketPolicies :many
+SELECT t.id AS ticket_id, p.id, p.name
+FROM tickets t
+JOIN sla_policies p ON p.id = t.sla_policy_id
+WHERE t.department_id = ?1 AND t.id IN (/*SLICE:ticket_ids*/?)
+`
+
+type TicketPoliciesParams struct {
+	DepartmentID uuid.UUID
+	TicketIds    []uuid.UUID
+}
+
+type TicketPoliciesRow struct {
+	TicketID uuid.UUID
+	ID       uuid.UUID
+	Name     string
+}
+
+// SLA policies are staff-only, like tags.
+func (q *Queries) TicketPolicies(ctx context.Context, arg TicketPoliciesParams) ([]TicketPoliciesRow, error) {
+	query := ticketPolicies
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.DepartmentID)
+	if len(arg.TicketIds) > 0 {
+		for _, v := range arg.TicketIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ticket_ids*/?", strings.Repeat(",?", len(arg.TicketIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ticket_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TicketPoliciesRow
+	for rows.Next() {
+		var i TicketPoliciesRow
+		if err := rows.Scan(&i.TicketID, &i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const ticketTags = `-- name: TicketTags :many

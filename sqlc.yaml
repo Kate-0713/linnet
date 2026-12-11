@@ -50,6 +50,8 @@ sql:
           - {column: account_tokens.created_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: audit_log.actor_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: departments.business_calendar_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: sla_policies.calendar_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: tickets.sla_policy_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: audit_log.target_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: identities.auth_provider_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: recurring_schedules.last_ticket_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -100,6 +102,7 @@ sql:
           - {column: ticket_details.priority_overridden, go_type: bool}
           - {column: ticket_details.catch_up, go_type: bool}
           - {column: users.active, go_type: bool}
+          - {column: sla_policies.active, go_type: bool}
 
           # JSON.
           - {column: auth_providers.config, go_type: github.com/kate-0713/linnet/internal/store.JSON}
@@ -110,6 +113,7 @@ sql:
           - {column: business_calendars.hours, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: business_calendars.regions, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: business_calendars.dates, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: sla_policies.priorities, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: roles.permissions, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: roles.builtin_baseline, go_type: github.com/kate-0713/linnet/internal/store.StringList}
 

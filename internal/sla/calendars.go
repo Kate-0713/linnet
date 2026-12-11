@@ -389,6 +389,11 @@ func (s *Service) DeleteCalendar(ctx context.Context, actor audit.Actor, id uuid
 		if c.Departments > 0 {
 			return ErrInUse
 		}
+		if n, err := q.CalendarPolicies(ctx, uuid.NullUUID{UUID: id, Valid: true}); err != nil {
+			return fmt.Errorf("count policies: %w", err)
+		} else if n > 0 {
+			return ErrInUse
+		}
 		if _, err := q.DeleteCalendar(ctx, id); err != nil {
 			if store.ConstraintOf(err) == store.ForeignKey {
 				return ErrInUse

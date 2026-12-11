@@ -75,7 +75,7 @@ func (s *Service) withTagsFor(ctx context.Context, q *ticketsdb.Queries, c Calle
 		return t, nil
 	}
 	ts := []Ticket{t}
-	if err := s.loadTags(ctx, q, t.DepartmentID, ts); err != nil {
+	if err := s.loadInternal(ctx, q, t.DepartmentID, ts); err != nil {
 		return Ticket{}, err
 	}
 	return ts[0], nil

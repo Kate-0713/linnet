@@ -13,12 +13,98 @@ import (
 	"github.com/kate-0713/linnet/internal/store"
 )
 
+const addPolicyCategory = `-- name: AddPolicyCategory :exec
+INSERT INTO sla_policy_categories (policy_id, department_id, category_id) VALUES (?1, ?2, ?3)
+`
+
+type AddPolicyCategoryParams struct {
+	PolicyID     uuid.UUID
+	DepartmentID uuid.UUID
+	CategoryID   uuid.UUID
+}
+
+func (q *Queries) AddPolicyCategory(ctx context.Context, arg AddPolicyCategoryParams) error {
+	_, err := q.db.ExecContext(ctx, addPolicyCategory, arg.PolicyID, arg.DepartmentID, arg.CategoryID)
+	return err
+}
+
+const addPolicyTag = `-- name: AddPolicyTag :exec
+INSERT INTO sla_policy_tags (policy_id, department_id, tag_id) VALUES (?1, ?2, ?3)
+`
+
+type AddPolicyTagParams struct {
+	PolicyID     uuid.UUID
+	DepartmentID uuid.UUID
+	TagID        uuid.UUID
+}
+
+func (q *Queries) AddPolicyTag(ctx context.Context, arg AddPolicyTagParams) error {
+	_, err := q.db.ExecContext(ctx, addPolicyTag, arg.PolicyID, arg.DepartmentID, arg.TagID)
+	return err
+}
+
+const calendarPolicies = `-- name: CalendarPolicies :one
+SELECT count(*) FROM sla_policies WHERE calendar_id = ?1
+`
+
+func (q *Queries) CalendarPolicies(ctx context.Context, calendarID uuid.NullUUID) (int64, error) {
+	row := q.db.QueryRowContext(ctx, calendarPolicies, calendarID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const clearPolicyCategories = `-- name: ClearPolicyCategories :exec
+DELETE FROM sla_policy_categories WHERE policy_id = ?1 AND department_id = ?2
+`
+
+type ClearPolicyCategoriesParams struct {
+	PolicyID     uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) ClearPolicyCategories(ctx context.Context, arg ClearPolicyCategoriesParams) error {
+	_, err := q.db.ExecContext(ctx, clearPolicyCategories, arg.PolicyID, arg.DepartmentID)
+	return err
+}
+
+const clearPolicyTags = `-- name: ClearPolicyTags :exec
+DELETE FROM sla_policy_tags WHERE policy_id = ?1 AND department_id = ?2
+`
+
+type ClearPolicyTagsParams struct {
+	PolicyID     uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) ClearPolicyTags(ctx context.Context, arg ClearPolicyTagsParams) error {
+	_, err := q.db.ExecContext(ctx, clearPolicyTags, arg.PolicyID, arg.DepartmentID)
+	return err
+}
+
 const deleteCalendar = `-- name: DeleteCalendar :execrows
 DELETE FROM business_calendars WHERE id = ?1
 `
 
 func (q *Queries) DeleteCalendar(ctx context.Context, id uuid.UUID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteCalendar, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deletePolicy = `-- name: DeletePolicy :execrows
+DELETE FROM sla_policies WHERE id = ?1 AND department_id = ?2
+`
+
+type DeletePolicyParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) DeletePolicy(ctx context.Context, arg DeletePolicyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deletePolicy, arg.ID, arg.DepartmentID)
 	if err != nil {
 		return 0, err
 	}
@@ -72,6 +158,53 @@ func (q *Queries) GetCalendar(ctx context.Context, id uuid.UUID) (GetCalendarRow
 	return i, err
 }
 
+const getPolicy = `-- name: GetPolicy :one
+SELECT p.id, p.department_id, p.name, p.position, p.active, p.priorities, p.response_mins, p.resolve_mins, p.calendar_id, p.created_at, p.updated_at, c.name AS calendar_name
+FROM sla_policies p
+LEFT JOIN business_calendars c ON c.id = p.calendar_id
+WHERE p.id = ?1 AND p.department_id = ?2
+`
+
+type GetPolicyParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type GetPolicyRow struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Name         string
+	Position     int64
+	Active       bool
+	Priorities   store.StringList
+	ResponseMins *int64
+	ResolveMins  *int64
+	CalendarID   uuid.NullUUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	CalendarName *string
+}
+
+func (q *Queries) GetPolicy(ctx context.Context, arg GetPolicyParams) (GetPolicyRow, error) {
+	row := q.db.QueryRowContext(ctx, getPolicy, arg.ID, arg.DepartmentID)
+	var i GetPolicyRow
+	err := row.Scan(
+		&i.ID,
+		&i.DepartmentID,
+		&i.Name,
+		&i.Position,
+		&i.Active,
+		&i.Priorities,
+		&i.ResponseMins,
+		&i.ResolveMins,
+		&i.CalendarID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CalendarName,
+	)
+	return i, err
+}
+
 const insertCalendar = `-- name: InsertCalendar :exec
 INSERT INTO business_calendars (id, name, timezone, hours, regions, dates)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -94,6 +227,38 @@ func (q *Queries) InsertCalendar(ctx context.Context, arg InsertCalendarParams) 
 		arg.Hours,
 		arg.Regions,
 		arg.Dates,
+	)
+	return err
+}
+
+const insertPolicy = `-- name: InsertPolicy :exec
+INSERT INTO sla_policies (id, department_id, name, position, active, priorities, response_mins, resolve_mins, calendar_id)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+`
+
+type InsertPolicyParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Name         string
+	Position     int64
+	Active       bool
+	Priorities   store.StringList
+	ResponseMins *int64
+	ResolveMins  *int64
+	CalendarID   uuid.NullUUID
+}
+
+func (q *Queries) InsertPolicy(ctx context.Context, arg InsertPolicyParams) error {
+	_, err := q.db.ExecContext(ctx, insertPolicy,
+		arg.ID,
+		arg.DepartmentID,
+		arg.Name,
+		arg.Position,
+		arg.Active,
+		arg.Priorities,
+		arg.ResponseMins,
+		arg.ResolveMins,
+		arg.CalendarID,
 	)
 	return err
 }
@@ -152,6 +317,175 @@ func (q *Queries) ListCalendars(ctx context.Context) ([]ListCalendarsRow, error)
 	return items, nil
 }
 
+const listPolicies = `-- name: ListPolicies :many
+
+SELECT p.id, p.department_id, p.name, p.position, p.active, p.priorities, p.response_mins, p.resolve_mins, p.calendar_id, p.created_at, p.updated_at, c.name AS calendar_name
+FROM sla_policies p
+LEFT JOIN business_calendars c ON c.id = p.calendar_id
+WHERE p.department_id = ?1
+ORDER BY p.position, p.id
+`
+
+type ListPoliciesRow struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Name         string
+	Position     int64
+	Active       bool
+	Priorities   store.StringList
+	ResponseMins *int64
+	ResolveMins  *int64
+	CalendarID   uuid.NullUUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	CalendarName *string
+}
+
+// SLA policies are department-scoped: every query takes department_id.
+func (q *Queries) ListPolicies(ctx context.Context, departmentID uuid.UUID) ([]ListPoliciesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPolicies, departmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPoliciesRow
+	for rows.Next() {
+		var i ListPoliciesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DepartmentID,
+			&i.Name,
+			&i.Position,
+			&i.Active,
+			&i.Priorities,
+			&i.ResponseMins,
+			&i.ResolveMins,
+			&i.CalendarID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CalendarName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nextPolicyPosition = `-- name: NextPolicyPosition :one
+SELECT CAST(coalesce(max(position) + 1, 0) AS INTEGER) FROM sla_policies WHERE department_id = ?1
+`
+
+func (q *Queries) NextPolicyPosition(ctx context.Context, departmentID uuid.UUID) (int64, error) {
+	row := q.db.QueryRowContext(ctx, nextPolicyPosition, departmentID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const policyCategories = `-- name: PolicyCategories :many
+SELECT policy_id, category_id FROM sla_policy_categories WHERE department_id = ?1
+`
+
+type PolicyCategoriesRow struct {
+	PolicyID   uuid.UUID
+	CategoryID uuid.UUID
+}
+
+func (q *Queries) PolicyCategories(ctx context.Context, departmentID uuid.UUID) ([]PolicyCategoriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, policyCategories, departmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PolicyCategoriesRow
+	for rows.Next() {
+		var i PolicyCategoriesRow
+		if err := rows.Scan(&i.PolicyID, &i.CategoryID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const policyTags = `-- name: PolicyTags :many
+SELECT policy_id, tag_id FROM sla_policy_tags WHERE department_id = ?1
+`
+
+type PolicyTagsRow struct {
+	PolicyID uuid.UUID
+	TagID    uuid.UUID
+}
+
+func (q *Queries) PolicyTags(ctx context.Context, departmentID uuid.UUID) ([]PolicyTagsRow, error) {
+	rows, err := q.db.QueryContext(ctx, policyTags, departmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PolicyTagsRow
+	for rows.Next() {
+		var i PolicyTagsRow
+		if err := rows.Scan(&i.PolicyID, &i.TagID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const policyTickets = `-- name: PolicyTickets :one
+SELECT count(*) FROM tickets
+WHERE department_id = ?1 AND sla_policy_id = ?2 AND status NOT IN ('resolved', 'closed')
+`
+
+type PolicyTicketsParams struct {
+	DepartmentID uuid.UUID
+	PolicyID     uuid.NullUUID
+}
+
+// Open tickets using a policy.
+func (q *Queries) PolicyTickets(ctx context.Context, arg PolicyTicketsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, policyTickets, arg.DepartmentID, arg.PolicyID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const setPolicyPosition = `-- name: SetPolicyPosition :exec
+UPDATE sla_policies SET position = ?1 WHERE id = ?2 AND department_id = ?3
+`
+
+type SetPolicyPositionParams struct {
+	Position     int64
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) SetPolicyPosition(ctx context.Context, arg SetPolicyPositionParams) error {
+	_, err := q.db.ExecContext(ctx, setPolicyPosition, arg.Position, arg.ID, arg.DepartmentID)
+	return err
+}
+
 const updateCalendar = `-- name: UpdateCalendar :execrows
 UPDATE business_calendars
 SET name = ?1, timezone = ?2, hours = ?3, regions = ?4, dates = ?5
@@ -180,4 +514,36 @@ func (q *Queries) UpdateCalendar(ctx context.Context, arg UpdateCalendarParams) 
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const updatePolicy = `-- name: UpdatePolicy :exec
+UPDATE sla_policies
+SET name = ?1, active = ?2, priorities = ?3, response_mins = ?4,
+    resolve_mins = ?5, calendar_id = ?6
+WHERE id = ?7 AND department_id = ?8
+`
+
+type UpdatePolicyParams struct {
+	Name         string
+	Active       bool
+	Priorities   store.StringList
+	ResponseMins *int64
+	ResolveMins  *int64
+	CalendarID   uuid.NullUUID
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) error {
+	_, err := q.db.ExecContext(ctx, updatePolicy,
+		arg.Name,
+		arg.Active,
+		arg.Priorities,
+		arg.ResponseMins,
+		arg.ResolveMins,
+		arg.CalendarID,
+		arg.ID,
+		arg.DepartmentID,
+	)
+	return err
 }

@@ -21,6 +21,7 @@ export function settingsSections(slug: string) {
 		{ href: `/${slug}/settings/members`, label: 'Members', permission: 'dept.admin' },
 		{ href: `/${slug}/settings/groups`, label: 'Group mappings', permission: 'dept.admin' },
 		{ href: `/${slug}/settings/details`, label: 'Details and categories', permission: 'dept.admin' },
+		{ href: `/${slug}/settings/tags`, label: 'Tags', permission: 'dept.admin' },
 		{ href: `/${slug}/settings/recurring`, label: 'Recurring tickets', permission: 'recurring.manage' }
 	];
 }

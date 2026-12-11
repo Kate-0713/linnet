@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -29,6 +30,8 @@ func (h *recurringHandlers) writeError(w http.ResponseWriter, err error, op stri
 		writeValidation(w, fe)
 	case errors.Is(err, recurring.ErrNotFound):
 		writeProblem(w, http.StatusNotFound, "")
+	case errors.Is(err, recurring.ErrForbidden):
+		writeProblem(w, http.StatusForbidden, "")
 	case errors.Is(err, recurring.ErrInUse):
 		writeProblem(w, http.StatusConflict, "the template is used by a schedule; delete or move the schedule first")
 	default:
@@ -51,8 +54,10 @@ type templateJSON struct {
 	AssigneeID    *uuid.UUID `json:"assignee_id"`
 	RequesterID   uuid.UUID  `json:"requester_id"`
 	DueAfterHours *int64     `json:"due_after_hours"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// Staff only (tags are internal): absent without ticket.read_internal.
+	TagIDs    *[]uuid.UUID `json:"tag_ids,omitempty"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
 }
 
 func toTemplateJSON(t recurring.Template) templateJSON {
@@ -65,8 +70,15 @@ func toTemplateJSON(t recurring.Template) templateJSON {
 		p := string(*t.Priority)
 		out.Priority = &p
 	}
+	if t.TagIDs != nil {
+		ids := t.TagIDs
+		out.TagIDs = &ids
+	}
 	return out
 }
+
+// seesTags reports whether the caller may see and set tags.
+func seesTags(r *http.Request) bool { return caller(r).Perms.Has(rbac.TicketReadInternal) }
 
 // templateRequest is the body for create (POST) and change (PATCH).
 // Nullable fields take null to clear; a null priority means "from the
@@ -82,10 +94,11 @@ type templateRequest struct {
 	CategoryID    optional[uuid.UUID] `json:"category_id"`
 	AssigneeID    optional[uuid.UUID] `json:"assignee_id"`
 	DueAfterHours optional[int64]     `json:"due_after_hours"`
+	TagIDs        *[]uuid.UUID        `json:"tag_ids"` // the full set; staff only
 }
 
 func (in templateRequest) patch() recurring.TemplatePatch {
-	p := recurring.TemplatePatch{Name: in.Name, Title: in.Title, Description: in.DescriptionMD, Requester: in.RequesterID}
+	p := recurring.TemplatePatch{Name: in.Name, Title: in.Title, Description: in.DescriptionMD, Requester: in.RequesterID, Tags: in.TagIDs}
 	if in.Impact != nil {
 		l := tickets.Level(*in.Impact)
 		p.Impact = &l
@@ -115,7 +128,7 @@ func (in templateRequest) patch() recurring.TemplatePatch {
 
 // GET /api/v1/departments/{dept}/templates
 func (h *recurringHandlers) templates(w http.ResponseWriter, r *http.Request) {
-	ts, err := h.svc.Templates(r.Context(), caller(r).DepartmentID)
+	ts, err := h.svc.Templates(r.Context(), caller(r).DepartmentID, seesTags(r))
 	if err != nil {
 		h.writeError(w, err, "list templates")
 		return
@@ -133,7 +146,7 @@ func (h *recurringHandlers) template(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t, err := h.svc.GetTemplate(r.Context(), caller(r).DepartmentID, id)
+	t, err := h.svc.GetTemplate(r.Context(), caller(r).DepartmentID, id, seesTags(r))
 	if err != nil {
 		h.writeError(w, err, "get template")
 		return
@@ -144,13 +157,14 @@ func (h *recurringHandlers) template(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/departments/{dept}/templates
 //
 //	{name, title, description_md?, impact?, urgency?, priority?,
-//	 category_id?, assignee_id?, requester_id? (default: you), due_after_hours?}
+//	 category_id?, assignee_id?, requester_id? (default: you), due_after_hours?,
+//	 tag_ids? (staff only)}
 func (h *recurringHandlers) createTemplate(w http.ResponseWriter, r *http.Request) {
 	var in templateRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
-	t, err := h.svc.CreateTemplate(r.Context(), actorFrom(r), caller(r).DepartmentID, in.patch())
+	t, err := h.svc.CreateTemplate(r.Context(), actorFrom(r), caller(r).DepartmentID, in.patch(), seesTags(r))
 	if err != nil {
 		h.writeError(w, err, "create template")
 		return
@@ -169,7 +183,7 @@ func (h *recurringHandlers) updateTemplate(w http.ResponseWriter, r *http.Reques
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
-	t, err := h.svc.UpdateTemplate(r.Context(), actorFrom(r), caller(r).DepartmentID, id, in.patch())
+	t, err := h.svc.UpdateTemplate(r.Context(), actorFrom(r), caller(r).DepartmentID, id, in.patch(), seesTags(r))
 	if err != nil {
 		h.writeError(w, err, "update template")
 		return

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { api, ApiError } from '#lib/api.ts';
-import type { Category, Level, PersonOption, Priority } from '#lib/tickets.ts';
+import { can } from '#lib/departments.ts';
+import type { Category, Level, PersonOption, Priority, Tag } from '#lib/tickets.ts';
 import type { PageLoad } from './$types';
 
 export type Template = {
@@ -17,6 +18,8 @@ export type Template = {
 	assignee_id: string | null;
 	requester_id: string;
 	due_after_hours: number | null;
+	/** Default tags; staff only (absent without ticket.read_internal). */
+	tag_ids?: string[];
 };
 
 export type Schedule = {
@@ -39,7 +42,7 @@ export const load: PageLoad = async ({ parent, url, depends }) => {
 	depends('linnet:recurring');
 	const { department } = await parent();
 	const base = `/departments/${department.id}`;
-	const [templates, schedules, people, categories, settings] = await Promise.all([
+	const [templates, schedules, people, categories, settings, tags] = await Promise.all([
 		api<{ items: Template[] }>('GET', `${base}/templates`),
 		api<{ items: Schedule[] }>('GET', `${base}/schedules`),
 		api<{ items: PersonOption[] }>('GET', `${base}/people`).catch((e) => {
@@ -47,7 +50,11 @@ export const load: PageLoad = async ({ parent, url, depends }) => {
 			throw e;
 		}),
 		api<{ items: Category[] }>('GET', `${base}/categories`),
-		api<{ timezone: string }>('GET', '/settings')
+		api<{ timezone: string }>('GET', '/settings'),
+		// Tags are staff-only; archived ones too, to show what a template still has.
+		can(department, 'ticket.read_internal')
+			? api<{ items: Tag[] }>('GET', `${base}/tags?archived=true`).then((r) => r.items)
+			: Promise.resolve(null)
 	]);
 	const tab = url.searchParams.get('tab') === 'templates' ? 'templates' : 'schedules';
 	return {
@@ -58,6 +65,7 @@ export const load: PageLoad = async ({ parent, url, depends }) => {
 			.sort((a, b) => Number(b.active) - Number(a.active) || a.template_name.localeCompare(b.template_name)),
 		people: people.items,
 		categories: categories.items,
+		tags,
 		defaultTimezone: settings.timezone,
 		// ?s=<id>|new opens the schedule editor, ?t=<id>|new the template editor.
 		editSchedule: url.searchParams.get('s'),

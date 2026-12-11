@@ -109,3 +109,18 @@ ORDER BY id;
 
 -- name: SetMappingPrecedence :exec
 UPDATE group_mappings SET precedence = @precedence WHERE id = @id AND department_id = @department_id;
+
+-- name: ListTags :many
+SELECT id, name, colour, archived_at FROM tags
+WHERE department_id = @department_id AND (CAST(@include_archived AS BOOLEAN) OR archived_at IS NULL)
+ORDER BY lower(name);
+
+-- name: InsertTag :exec
+INSERT INTO tags (id, department_id, name, colour) VALUES (@id, @department_id, @name, @colour);
+
+-- name: UpdateTag :execrows
+UPDATE tags SET name = @name, colour = @colour, archived_at = sqlc.narg(archived_at)
+WHERE id = @id AND department_id = @department_id;
+
+-- name: GetTag :one
+SELECT id, name, colour, archived_at FROM tags WHERE id = @id AND department_id = @department_id;

@@ -36,6 +36,7 @@ var outboxType = map[string]string{
 	EventDueChanged:      OutboxUpdated,
 	EventFieldsChanged:   OutboxUpdated,
 	EventCategoryChanged: OutboxUpdated,
+	EventTagsChanged:     OutboxUpdated,
 }
 
 // eventWriter appends events for one ticket within one transaction, and
@@ -125,6 +126,14 @@ type ticketSnapshot struct {
 	CreatedAt          time.Time         `json:"created_at"`
 	UpdatedAt          time.Time         `json:"updated_at"`
 	CatchUp            bool              `json:"catch_up"`
+	// Tags are staff-only: present on internal events only.
+	Tags *[]tagSnapshot `json:"tags,omitempty"`
+}
+
+type tagSnapshot struct {
+	ID     uuid.UUID `json:"id"`
+	Name   string    `json:"name"`
+	Colour string    `json:"colour"`
 }
 
 type personSnapshot struct {
@@ -175,7 +184,10 @@ func snapshot(t Ticket) ticketSnapshot {
 // is written, in the same transaction.
 //
 // Field changes in one transaction (title, status, priority…) become one
-// ticket.updated. An outbox event is internal if any event in it is.
+// ticket.updated per visibility: public changes and internal ones (tags)
+// are never merged, so a requester-facing target still hears about a
+// status change made alongside a tag change. An outbox event is internal
+// if any event in it is, and only internal ones carry the ticket's tags.
 func (w *eventWriter) publish(ctx context.Context, t Ticket) error {
 	if len(w.written) == 0 {
 		return nil
@@ -198,25 +210,24 @@ func (w *eventWriter) publish(ctx context.Context, t Ticket) error {
 		data       outboxData
 	}
 	var groups []*group
-	updated := -1 // index of the ticket.updated group, if any
+	updated := map[Visibility]*group{} // the ticket.updated groups
 	snap := snapshot(t)
 	for _, e := range w.written {
 		typ, ok := outboxType[e.typ]
 		if !ok {
 			return fmt.Errorf("event %s: no outbox event type", e.typ) // fail closed
 		}
-		var g *group
-		if typ == OutboxUpdated && updated >= 0 {
-			g = groups[updated]
-		} else {
-			g = &group{typ: typ, visibility: Public, data: outboxData{Ticket: snap, Actor: actor}}
+		vis := Internal
+		if e.visibility == Public {
+			vis = Public
+		}
+		g := updated[vis]
+		if typ != OutboxUpdated || g == nil {
+			g = &group{typ: typ, visibility: vis, data: outboxData{Ticket: snap, Actor: actor}}
 			groups = append(groups, g)
 			if typ == OutboxUpdated {
-				updated = len(groups) - 1
+				updated[vis] = g
 			}
-		}
-		if e.visibility != Public {
-			g.visibility = Internal
 		}
 		if e.typ == EventMessageAdded {
 			if w.message == nil {
@@ -226,6 +237,24 @@ func (w *eventWriter) publish(ctx context.Context, t Ticket) error {
 		}
 		g.data.Changes = append(g.data.Changes, changeSnapshot{Type: e.typ, Before: e.before, After: e.after})
 		g.data.EventIDs = append(g.data.EventIDs, e.id)
+	}
+	var tags *[]tagSnapshot
+	for _, g := range groups {
+		if g.visibility != Internal {
+			continue
+		}
+		if tags == nil {
+			refs, err := w.s.tagsFor(ctx, w.q, w.dept, w.ticketID)
+			if err != nil {
+				return err
+			}
+			ts := make([]tagSnapshot, len(refs))
+			for i, r := range refs {
+				ts[i] = tagSnapshot{ID: r.ID, Name: r.Name, Colour: r.Colour}
+			}
+			tags = &ts
+		}
+		g.data.Ticket.Tags = tags
 	}
 	for _, g := range groups {
 		if _, err := w.s.outbox.Publish(ctx, w.tx, w.dept, g.typ, outbox.Visibility(g.visibility), g.data); err != nil {

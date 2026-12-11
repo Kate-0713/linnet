@@ -116,6 +116,9 @@ type CreateInput struct {
 	// Category is any active category of the department; anyone raising a
 	// ticket may choose one.
 	Category *uuid.UUID
+	// Tags are active tags of the department. Tags are staff-only, so
+	// setting them needs ticket.update and ticket.read_internal.
+	Tags []uuid.UUID
 }
 
 // Create raises a ticket.
@@ -180,6 +183,16 @@ func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket,
 			return Ticket{}, err
 		}
 	}
+	var tags []uuid.UUID
+	if len(in.Tags) > 0 {
+		if !c.Perms.Has(rbac.TicketUpdate) || !c.canSeeTags() {
+			return Ticket{}, ErrForbidden
+		}
+		var err error
+		if tags, err = s.checkTags(ctx, s.q, c.DepartmentID, in.Tags); err != nil {
+			return Ticket{}, err
+		}
+	}
 
 	var out Ticket
 	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
@@ -188,8 +201,12 @@ func (s *Service) Create(ctx context.Context, c Caller, in CreateInput) (Ticket,
 			dept: c.DepartmentID, actor: c.UserID, title: in.Title, description: in.Description,
 			requester: requester, assignee: assignee, status: status,
 			impact: in.Impact, urgency: in.Urgency, priority: priority, overridden: overridden,
-			dueAt: in.DueAt, category: in.Category,
+			dueAt: in.DueAt, category: in.Category, tags: tags,
 		})
+		if err != nil {
+			return err
+		}
+		out, err = s.withTagsFor(ctx, s.q.WithTx(tx), c, out)
 		return err
 	})
 	return out, err
@@ -210,6 +227,9 @@ type newTicket struct {
 	template, schedule uuid.NullUUID
 	catchUp            bool
 	createdDetails     map[string]any // extra fields for the created event
+	// tags to start with; archived or unknown ones are dropped (the
+	// caller has checked who may set them).
+	tags []uuid.UUID
 }
 
 // insert allocates a number, writes the ticket and its opening events.
@@ -241,6 +261,23 @@ func (s *Service) insert(ctx context.Context, tx *sql.Tx, n newTicket) (Ticket, 
 	if n.assignee.Valid {
 		if err := ev.add(ctx, EventAssigned, map[string]any{"assignee_id": nil}, map[string]any{"assignee_id": n.assignee.UUID}); err != nil {
 			return Ticket{}, err
+		}
+	}
+	if len(n.tags) > 0 {
+		// Its own internal event: the created event is public, and must
+		// not even say that tags were dropped.
+		applied, dropped, err := s.initialTags(ctx, q, n.dept, id, n.tags)
+		if err != nil {
+			return Ticket{}, err
+		}
+		if len(applied) > 0 || dropped > 0 {
+			after := tagsEventState(applied)
+			if dropped > 0 {
+				after["dropped"] = dropped
+			}
+			if err := ev.add(ctx, EventTagsChanged, tagsEventState(nil), after); err != nil {
+				return Ticket{}, err
+			}
 		}
 	}
 	t, err := s.get(ctx, q, n.dept, number, uuid.NullUUID{})
@@ -290,7 +327,11 @@ func checkText(f validate.FieldErrors, field, v string, maxLen int, required boo
 
 // Get returns one ticket by its number.
 func (s *Service) Get(ctx context.Context, c Caller, number int64) (Ticket, error) {
-	return s.get(ctx, s.q, c.DepartmentID, number, c.onlyRequester())
+	t, err := s.get(ctx, s.q, c.DepartmentID, number, c.onlyRequester())
+	if err != nil {
+		return Ticket{}, err
+	}
+	return s.withTagsFor(ctx, s.q, c, t)
 }
 
 func (s *Service) get(ctx context.Context, q *ticketsdb.Queries, dept uuid.UUID, number int64, only uuid.NullUUID) (Ticket, error) {
@@ -346,6 +387,11 @@ type Filter struct {
 	CategoryName string
 	NoCategory   bool
 
+	// Tags: each inner list is "any of these tag names"; every list must
+	// match. NoTags: untagged tickets. Staff only.
+	Tags   [][]string
+	NoTags bool
+
 	Due   string     // DueOverdue, DueWeek, DueNone, DueAny or ""
 	DueOn *DateRange // due:<date>
 	// Created and Updated filter by day, in the instance timezone.
@@ -375,11 +421,14 @@ type Patch struct {
 	DueAt         Field[time.Time]
 	Category      Field[uuid.UUID]
 	Assignee      Field[uuid.UUID]
+	// Tags replaces the ticket's tags with exactly these; needs
+	// ticket.update and ticket.read_internal (tags are staff-only).
+	Tags *[]uuid.UUID
 }
 
 func (p Patch) needsUpdate() bool {
 	return p.Title != nil || p.Description != nil || p.Status != nil || p.Impact != nil ||
-		p.Urgency != nil || p.Priority != nil || p.ResetPriority || p.DueAt.Set || p.Category.Set
+		p.Urgency != nil || p.Priority != nil || p.ResetPriority || p.DueAt.Set || p.Category.Set || p.Tags != nil
 }
 
 // Update applies a patch, recording an event for each kind of change.
@@ -388,6 +437,9 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 		return Ticket{}, ErrForbidden
 	}
 	if p.Assignee.Set && !c.Perms.Has(rbac.TicketAssign) {
+		return Ticket{}, ErrForbidden
+	}
+	if p.Tags != nil && !c.canSeeTags() {
 		return Ticket{}, ErrForbidden
 	}
 	f := validate.FieldErrors{}
@@ -490,6 +542,18 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 			}
 		}
 
+		if p.Tags != nil {
+			before, after, changed, err := s.setTags(ctx, q, c.DepartmentID, cur.ID, *p.Tags)
+			if err != nil {
+				return err
+			}
+			if changed {
+				if err := ev.add(ctx, EventTagsChanged, tagsEventState(before), tagsEventState(after)); err != nil {
+					return err
+				}
+			}
+		}
+
 		if p.Assignee.Set {
 			want := nullable(p.Assignee.Value)
 			if want != cur.AssigneeID {
@@ -521,7 +585,11 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 		if out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{}); err != nil {
 			return err
 		}
-		return ev.publish(ctx, out)
+		if err := ev.publish(ctx, out); err != nil {
+			return err
+		}
+		out, err = s.withTagsFor(ctx, q, c, out)
+		return err
 	})
 	return out, err
 }
@@ -722,7 +790,11 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 		if out, err = s.get(ctx, q, c.DepartmentID, number, uuid.NullUUID{}); err != nil {
 			return err
 		}
-		return ev.publish(ctx, out)
+		if err := ev.publish(ctx, out); err != nil {
+			return err
+		}
+		out, err = s.withTagsFor(ctx, q, c, out)
+		return err
 	})
 	return msg, out, err
 }

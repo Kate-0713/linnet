@@ -33,6 +33,9 @@ type ScheduledInput struct {
 	Priority     *Priority // nil: from the impact × urgency matrix
 	DueAt        *time.Time
 	CatchUp      bool
+	// Tags are the template's default tags. Ones archived since are
+	// dropped, and counted in the (internal) tags_changed event.
+	Tags []uuid.UUID
 	// Details are added to the created event (scheduled_for, missed_runs).
 	Details map[string]any
 }
@@ -100,5 +103,6 @@ func (s *Service) CreateScheduled(ctx context.Context, tx *sql.Tx, in ScheduledI
 		schedule:       uuid.NullUUID{UUID: in.ScheduleID, Valid: true},
 		catchUp:        in.CatchUp,
 		createdDetails: details,
+		tags:           in.Tags,
 	})
 }

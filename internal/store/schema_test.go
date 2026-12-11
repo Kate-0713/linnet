@@ -129,8 +129,8 @@ func TestSchemaConventions(t *testing.T) {
 		}
 	})
 
-	if len(tables) != 26 {
-		t.Errorf("%d tables, want 26", len(tables))
+	if len(tables) != 29 {
+		t.Errorf("%d tables, want 29", len(tables))
 	}
 }
 
@@ -214,6 +214,10 @@ func TestDepartmentScopedForeignKeys(t *testing.T) {
 	if err := f.exec(`INSERT INTO ticket_templates (id, department_id, name, title, requester_id) VALUES (?, ?, 'Weekly', 'Check', ?)`, tmpl, f.otherDept, f.user); err != nil {
 		t.Fatal(err)
 	}
+	otherTag := newID()
+	if err := f.exec(`INSERT INTO tags (id, department_id, name) VALUES (?, ?, 'vip')`, otherTag, f.otherDept); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -230,6 +234,10 @@ func TestDepartmentScopedForeignKeys(t *testing.T) {
 			[]any{newID(), f.otherDept, f.otherDeptTicket, msg, f.user}},
 		{"ticket uses another department's category", `UPDATE tickets SET category_id = ? WHERE id = ?`, []any{cat, f.ticket}},
 		{"ticket uses another department's template", `UPDATE tickets SET template_id = ? WHERE id = ?`, []any{tmpl, f.ticket}},
+		{"ticket tagged with another department's tag", `INSERT INTO ticket_tags (ticket_id, department_id, tag_id) VALUES (?, ?, ?)`,
+			[]any{f.ticket, f.dept, otherTag}},
+		{"ticket tag claims another department", `INSERT INTO ticket_tags (ticket_id, department_id, tag_id) VALUES (?, ?, ?)`,
+			[]any{f.ticket, f.otherDept, otherTag}},
 		{"ticket moves department away from its messages", `UPDATE tickets SET department_id = ?, number = 99 WHERE id = ?`, []any{f.otherDept, f.ticket}},
 	} {
 		wantConstraint(t, f.exec(tc.q, tc.args...), store.ForeignKey, tc.name)

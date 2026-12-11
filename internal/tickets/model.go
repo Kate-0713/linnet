@@ -153,6 +153,9 @@ type Ticket struct {
 	ScheduleID *uuid.UUID
 	// CatchUp marks a ticket raised late, standing in for missed runs.
 	CatchUp bool
+	// Tags are staff-only: nil unless the caller has ticket.read_internal
+	// (then non-nil, possibly empty).
+	Tags []TagRef
 }
 
 func ticketKey(prefix string, number int64) string {
@@ -204,6 +207,7 @@ const (
 	EventFieldsChanged   = "fields_changed" // title or description
 	EventCategoryChanged = "category_changed"
 	EventMessageAdded    = "message_added"
+	EventTagsChanged     = "tags_changed"
 )
 
 // eventVisibility fixes who sees each event type. Requesters see the whole
@@ -222,6 +226,7 @@ var eventVisibility = map[string]Visibility{
 	EventPriorityChanged: Public,
 	EventDueChanged:      Public,
 	EventCategoryChanged: Public,
+	EventTagsChanged:     Internal, // tags are staff-only
 }
 
 // Num and the From functions give the stored encodings, for other

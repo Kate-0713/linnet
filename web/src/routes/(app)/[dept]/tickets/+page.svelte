@@ -9,6 +9,7 @@
 	import { due, relative } from '#lib/time.ts';
 	import StatusPill from '#lib/tickets/StatusPill.svelte';
 	import PriorityLabel from '#lib/tickets/PriorityLabel.svelte';
+	import TagChip from '#lib/tickets/TagChip.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import Alert from '#lib/ui/Alert.svelte';
@@ -170,7 +171,9 @@
 				id="ticket-search"
 				type="search"
 				bind:value={search}
-				placeholder="Search, or filter: status: priority: assignee: due: category:"
+				placeholder={can(dept, 'ticket.read_internal')
+					? 'Search, or filter: status: priority: assignee: due: category: tag:'
+					: 'Search, or filter: status: priority: assignee: due: category:'}
 				autocomplete="off"
 				spellcheck="false"
 			/>
@@ -209,6 +212,11 @@
 									{#if t.schedule_id || t.template_id}<span class="tag">↻ Recurring</span>{/if}
 									{#if t.catch_up}<span class="tag warn">Catch-up</span>{/if}
 									<div class="sub">{t.requester.display_name}{t.category ? ` · ${t.category.name}` : ''}</div>
+									{#if t.tags?.length}
+										<div class="row-tags">
+											{#each t.tags as g (g.id)}<TagChip tag={g} />{/each}
+										</div>
+									{/if}
 								</td>
 								<td><PriorityLabel priority={t.priority} /></td>
 								<td><StatusPill status={t.status} /></td>
@@ -447,5 +455,11 @@
 		display: flex;
 		justify-content: flex-end;
 		gap: 8px;
+	}
+	.row-tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+		margin-top: 4px;
 	}
 </style>

@@ -253,6 +253,16 @@ type Session struct {
 	UpdatedAt  time.Time
 }
 
+type Tag struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Name         string
+	Colour       string
+	ArchivedAt   *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type Ticket struct {
 	ID                 uuid.UUID
 	DepartmentID       uuid.UUID
@@ -326,6 +336,14 @@ type TicketEvent struct {
 	CreatedAt    time.Time
 }
 
+type TicketTag struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	TagID        uuid.UUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type TicketTemplate struct {
 	ID            uuid.UUID
 	DepartmentID  uuid.UUID
@@ -341,6 +359,14 @@ type TicketTemplate struct {
 	DueAfterHours *int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+}
+
+type TicketTemplateTag struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	TagID        uuid.UUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 type TicketsFt struct {

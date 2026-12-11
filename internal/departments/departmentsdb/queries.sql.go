@@ -198,6 +198,34 @@ func (q *Queries) GetRoleScope(ctx context.Context, id uuid.UUID) (GetRoleScopeR
 	return i, err
 }
 
+const getTag = `-- name: GetTag :one
+SELECT id, name, colour, archived_at FROM tags WHERE id = ?1 AND department_id = ?2
+`
+
+type GetTagParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type GetTagRow struct {
+	ID         uuid.UUID
+	Name       string
+	Colour     string
+	ArchivedAt *time.Time
+}
+
+func (q *Queries) GetTag(ctx context.Context, arg GetTagParams) (GetTagRow, error) {
+	row := q.db.QueryRowContext(ctx, getTag, arg.ID, arg.DepartmentID)
+	var i GetTagRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Colour,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
 const insertCategory = `-- name: InsertCategory :exec
 INSERT INTO categories (id, department_id, name) VALUES (?1, ?2, ?3)
 `
@@ -273,6 +301,27 @@ type InsertMembershipParams struct {
 
 func (q *Queries) InsertMembership(ctx context.Context, arg InsertMembershipParams) error {
 	_, err := q.db.ExecContext(ctx, insertMembership, arg.UserID, arg.DepartmentID, arg.RoleID)
+	return err
+}
+
+const insertTag = `-- name: InsertTag :exec
+INSERT INTO tags (id, department_id, name, colour) VALUES (?1, ?2, ?3, ?4)
+`
+
+type InsertTagParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Name         string
+	Colour       string
+}
+
+func (q *Queries) InsertTag(ctx context.Context, arg InsertTagParams) error {
+	_, err := q.db.ExecContext(ctx, insertTag,
+		arg.ID,
+		arg.DepartmentID,
+		arg.Name,
+		arg.Colour,
+	)
 	return err
 }
 
@@ -509,6 +558,52 @@ func (q *Queries) ListMembers(ctx context.Context, departmentID uuid.UUID) ([]Li
 	return items, nil
 }
 
+const listTags = `-- name: ListTags :many
+SELECT id, name, colour, archived_at FROM tags
+WHERE department_id = ?1 AND (CAST(?2 AS BOOLEAN) OR archived_at IS NULL)
+ORDER BY lower(name)
+`
+
+type ListTagsParams struct {
+	DepartmentID    uuid.UUID
+	IncludeArchived bool
+}
+
+type ListTagsRow struct {
+	ID         uuid.UUID
+	Name       string
+	Colour     string
+	ArchivedAt *time.Time
+}
+
+func (q *Queries) ListTags(ctx context.Context, arg ListTagsParams) ([]ListTagsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTags, arg.DepartmentID, arg.IncludeArchived)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTagsRow
+	for rows.Next() {
+		var i ListTagsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Colour,
+			&i.ArchivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockDepartment = `-- name: LockDepartment :one
 SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at,
        CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
@@ -692,6 +787,33 @@ type UpdateMembershipParams struct {
 // A manual change takes the membership over from group sync.
 func (q *Queries) UpdateMembership(ctx context.Context, arg UpdateMembershipParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateMembership, arg.RoleID, arg.UserID, arg.DepartmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateTag = `-- name: UpdateTag :execrows
+UPDATE tags SET name = ?1, colour = ?2, archived_at = ?3
+WHERE id = ?4 AND department_id = ?5
+`
+
+type UpdateTagParams struct {
+	Name         string
+	Colour       string
+	ArchivedAt   *time.Time
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) UpdateTag(ctx context.Context, arg UpdateTagParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateTag,
+		arg.Name,
+		arg.Colour,
+		arg.ArchivedAt,
+		arg.ID,
+		arg.DepartmentID,
+	)
 	if err != nil {
 		return 0, err
 	}

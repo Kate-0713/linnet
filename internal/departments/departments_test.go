@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -263,6 +264,52 @@ func TestCategoriesService(t *testing.T) {
 	}
 	if cs, _ := e.svc.Categories(ctx, it.ID, true); len(cs) != 1 {
 		t.Errorf("archived category missing with include: %v", cs)
+	}
+}
+
+func TestTagsService(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	it, fac := e.dept("IT", "it", "IT"), e.dept("Facilities", "facilities", "FAC")
+
+	vip, err := e.svc.CreateTag(ctx, e.actor, it.ID, " VIP ", "")
+	if err != nil || vip.Name != "VIP" || vip.Colour != "grey" {
+		t.Fatalf("create = %+v, %v", vip, err)
+	}
+	for _, tc := range []struct{ name, colour, field string }{
+		{"vip", "red", "name"},        // case-insensitive duplicate
+		{"", "red", "name"},           // blank
+		{"a,b", "red", "name"},        // breaks tag:a,b
+		{`say "hi"`, "red", "name"},   // breaks quoting
+		{"fine", "#ff0000", "colour"}, // palette keys only
+		{strings.Repeat("x", departments.MaxTagNameLen+1), "red", "name"},
+	} {
+		_, err := e.svc.CreateTag(ctx, e.actor, it.ID, tc.name, tc.colour)
+		fieldErr(t, err, tc.field)
+	}
+	if _, err := e.svc.CreateTag(ctx, e.actor, fac.ID, "VIP", "purple"); err != nil {
+		t.Errorf("same name in another department: %v", err)
+	}
+	if _, err := e.svc.UpdateTag(ctx, e.actor, fac.ID, vip.ID, departments.TagPatch{Name: ptr("x")}); !errors.Is(err, departments.ErrNotFound) {
+		t.Errorf("edit via another department: %v", err)
+	}
+
+	got, err := e.svc.UpdateTag(ctx, e.actor, it.ID, vip.ID, departments.TagPatch{Name: ptr("Priority customer"), Colour: ptr("purple"), Archived: ptr(true)})
+	if err != nil || got.Name != "Priority customer" || got.Colour != "purple" || !got.Archived {
+		t.Fatalf("update = %+v, %v", got, err)
+	}
+	_, err = e.svc.UpdateTag(ctx, e.actor, it.ID, vip.ID, departments.TagPatch{Colour: ptr("mauve")})
+	fieldErr(t, err, "colour")
+	if ts, _ := e.svc.Tags(ctx, it.ID, false); len(ts) != 0 {
+		t.Errorf("archived tag listed: %v", ts)
+	}
+	if ts, _ := e.svc.Tags(ctx, it.ID, true); len(ts) != 1 {
+		t.Errorf("archived tag missing with include: %v", ts)
+	}
+	var n int
+	if err := e.pool.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action IN ('department.tag_created', 'department.tag_updated')`).Scan(&n); err != nil || n != 3 {
+		t.Errorf("audit entries = %d, %v", n, err)
 	}
 }
 

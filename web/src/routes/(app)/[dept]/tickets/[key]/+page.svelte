@@ -25,6 +25,7 @@
 	import { dateTime, fromLocalInput, relative, toLocalInput } from '#lib/time.ts';
 	import StatusPill from '#lib/tickets/StatusPill.svelte';
 	import PriorityLabel from '#lib/tickets/PriorityLabel.svelte';
+	import TagChip from '#lib/tickets/TagChip.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Alert from '#lib/ui/Alert.svelte';
 	import Prose from '#lib/ui/Prose.svelte';
@@ -43,6 +44,15 @@
 		can(dept, 'ticket.reply') || (t.requester.id === me && can(dept, 'ticket.reply_own'))
 	);
 	const closed = $derived(t.status === 'closed');
+	// Tags are staff-only: t.tags is absent for anyone who may not see them.
+	const canTag = $derived(canUpdate && t.tags !== undefined && !closed);
+	const tagIds = $derived(new Set((t.tags ?? []).map((g) => g.id)));
+	function toggleTag(id: string, on: boolean) {
+		const next = new Set(tagIds);
+		if (on) next.add(id);
+		else next.delete(id);
+		patch({ tag_ids: [...next] });
+	}
 
 	// One timeline: the description, messages, and history lines.
 	type Item =
@@ -479,6 +489,39 @@
 					{:else}{t.category?.name ?? 'None'}{/if}
 				</dd>
 
+				{#if t.tags !== undefined}
+					<dt>Tags</dt>
+					<dd class="tags">
+						{#each t.tags as g (g.id)}<TagChip tag={g} />{/each}
+						{#if canTag && data.tags.some((g) => !g.archived)}
+							<DropdownMenu.Root>
+								<DropdownMenu.Trigger class="tag-trigger" disabled={saving}>
+									{t.tags.length ? 'Edit' : 'Add tags'}
+								</DropdownMenu.Trigger>
+								<DropdownMenu.Portal>
+									<DropdownMenu.Content class="menu" align="end" sideOffset={6}>
+										{#each data.tags.filter((g) => !g.archived) as g (g.id)}
+											<DropdownMenu.CheckboxItem
+												class="menu-item"
+												closeOnSelect={false}
+												checked={tagIds.has(g.id)}
+												onCheckedChange={(on) => toggleTag(g.id, on)}
+											>
+												{#snippet children({ checked })}
+													<span class="check" aria-hidden="true">{checked ? '✓' : ''}</span>
+													<TagChip tag={g} />
+												{/snippet}
+											</DropdownMenu.CheckboxItem>
+										{/each}
+									</DropdownMenu.Content>
+								</DropdownMenu.Portal>
+							</DropdownMenu.Root>
+						{:else if !t.tags.length}
+							<span class="muted">None</span>
+						{/if}
+					</dd>
+				{/if}
+
 				<dt>Due</dt>
 				<dd>
 					{#if canUpdate}
@@ -802,5 +845,30 @@
 		border-radius: 4px;
 		background: var(--warn-soft);
 		color: var(--warn);
+	}
+	dd.tags {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px;
+	}
+	:global(.tag-trigger) {
+		font: inherit;
+		font-size: 12px;
+		padding: 1px 8px;
+		border: 1px dashed var(--border-strong);
+		border-radius: 999px;
+		background: transparent;
+		color: var(--muted);
+		cursor: pointer;
+	}
+	:global(.tag-trigger:hover) {
+		color: var(--text);
+		border-color: var(--muted);
+	}
+	.check {
+		width: 1em;
+		text-align: center;
+		color: var(--accent);
 	}
 </style>

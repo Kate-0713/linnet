@@ -341,6 +341,72 @@ func (h *departmentsHandlers) updateCategory(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, categoryJSON{ID: x.ID.String(), Name: x.Name, Archived: x.Archived})
 }
 
+type tagJSON struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Colour   string `json:"colour"`
+	Archived bool   `json:"archived"`
+}
+
+func toTagJSON(x departments.Tag) tagJSON {
+	return tagJSON{ID: x.ID.String(), Name: x.Name, Colour: x.Colour, Archived: x.Archived}
+}
+
+// GET /api/v1/departments/{dept}/tags[?archived=true]   (staff only: tags
+// are internal, like notes; archived ones too, for showing old tickets)
+func (h *departmentsHandlers) tags(w http.ResponseWriter, r *http.Request) {
+	c := caller(r)
+	ts, err := h.svc.Tags(r.Context(), c.DepartmentID, r.URL.Query().Get("archived") == "true")
+	if err != nil {
+		h.writeError(w, err, "list tags")
+		return
+	}
+	out := make([]tagJSON, len(ts))
+	for i, x := range ts {
+		out[i] = toTagJSON(x)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// POST /api/v1/departments/{dept}/tags  {name, colour?}
+func (h *departmentsHandlers) createTag(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name   string `json:"name"`
+		Colour string `json:"colour"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	x, err := h.svc.CreateTag(r.Context(), actorFrom(r), caller(r).DepartmentID, in.Name, in.Colour)
+	if err != nil {
+		h.writeError(w, err, "create tag")
+		return
+	}
+	writeJSON(w, http.StatusCreated, toTagJSON(x))
+}
+
+// PATCH /api/v1/departments/{dept}/tags/{id}  {name?, colour?, archived?}
+func (h *departmentsHandlers) updateTag(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Name     *string `json:"name"`
+		Colour   *string `json:"colour"`
+		Archived *bool   `json:"archived"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	x, err := h.svc.UpdateTag(r.Context(), actorFrom(r), caller(r).DepartmentID, id, departments.TagPatch{Name: in.Name, Colour: in.Colour, Archived: in.Archived})
+	if err != nil {
+		h.writeError(w, err, "update tag")
+		return
+	}
+	writeJSON(w, http.StatusOK, toTagJSON(x))
+}
+
 type mappingJSON struct {
 	ID           string `json:"id"`
 	ProviderID   string `json:"provider_id"`

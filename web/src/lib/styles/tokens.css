@@ -143,3 +143,51 @@
 	--radius: 8px;
 	--radius-lg: 12px;
 }
+
+/* Tag colours (palette keys stored with each tag). Chips use them for a
+   dot and a tint, never for text, so contrast stays with --text. */
+:root,
+[data-theme='standard-light'] {
+	--tag-grey: #7b8190;
+	--tag-red: #c62828;
+	--tag-orange: #d9730d;
+	--tag-yellow: #c9a20a;
+	--tag-green: #2e8540;
+	--tag-teal: #138a8a;
+	--tag-blue: #2f5fd0;
+	--tag-purple: #7c4dcc;
+	--tag-pink: #c2407e;
+}
+[data-theme='standard-dark'] {
+	--tag-grey: #8d929c;
+	--tag-red: #ff8a80;
+	--tag-orange: #ffb26b;
+	--tag-yellow: #f0d36a;
+	--tag-green: #8fd8ae;
+	--tag-teal: #6fd3cf;
+	--tag-blue: #7aa2ff;
+	--tag-purple: #c3a3ff;
+	--tag-pink: #ff9ccf;
+}
+[data-theme='rosepine-dawn'] {
+	--tag-grey: #9893a5;
+	--tag-red: #b4637a;
+	--tag-orange: #d7823e;
+	--tag-yellow: #ea9d34;
+	--tag-green: #5e9b6a;
+	--tag-teal: #56949f;
+	--tag-blue: #286983;
+	--tag-purple: #907aa9;
+	--tag-pink: #d7827e;
+}
+[data-theme='rosepine'] {
+	--tag-grey: #6e6a86;
+	--tag-red: #eb6f92;
+	--tag-orange: #f0a070;
+	--tag-yellow: #f6c177;
+	--tag-green: #95c9a5;
+	--tag-teal: #9ccfd8;
+	--tag-blue: #7fb4d8;
+	--tag-purple: #c4a7e7;
+	--tag-pink: #ebbcba;
+}

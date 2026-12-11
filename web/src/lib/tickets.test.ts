@@ -7,6 +7,7 @@ import {
 	formatSize,
 	manualStatuses,
 	matrixPriority,
+	tagQuery,
 	ticketNumber,
 	type TicketEvent
 } from './tickets.ts';
@@ -113,4 +114,28 @@ describe('matrixPriority', () => {
 		['medium', 'low', 'low'],
 		['low', 'low', 'planning']
 	] as const)('%s × %s → %s', (i, u, p) => expect(matrixPriority(i, u)).toBe(p));
+});
+
+describe('tags', () => {
+	const kate = { id: 'k', username: 'kate', display_name: 'Kate' };
+	const ev = (before: string[], after: string[]): TicketEvent => ({
+		id: '1',
+		type: 'tags_changed',
+		actor: kate,
+		visibility: 'internal',
+		before: { tags: before.map((name, i) => ({ id: `b${i}`, name })) },
+		after: { tags: after.map((name, i) => ({ id: `a${i}`, name })) },
+		created_at: '2026-12-11T00:00:00Z'
+	});
+	it.each([
+		[[], ['VIP'], 'Kate added the tag VIP'],
+		[['VIP'], ['VIP', 'vpn', 'urgent'], 'Kate added the tags vpn and urgent'],
+		[['VIP', 'vpn'], [], 'Kate removed the tags VIP and vpn'],
+		[['VIP'], ['vpn'], 'Kate added the tag vpn and removed VIP']
+	])('%j → %j', (before, after, want) => expect(describeEvent(ev(before, after))).toBe(want));
+
+	it('quotes names that need it', () => {
+		expect(tagQuery('vpn')).toBe('tag:vpn');
+		expect(tagQuery('on hold')).toBe('tag:"on hold"');
+	});
 });

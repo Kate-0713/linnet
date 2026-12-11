@@ -68,6 +68,7 @@ sql:
           # Nullable timestamps.
           - {column: account_tokens.used_at, go_type: {type: time.Time, pointer: true}}
           - {column: categories.archived_at, go_type: {type: time.Time, pointer: true}}
+          - {column: tags.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: departments.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: identities.locked_until, go_type: {type: time.Time, pointer: true}}
           - {column: identities.last_login_at, go_type: {type: time.Time, pointer: true}}

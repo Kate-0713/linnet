@@ -14,6 +14,21 @@ import (
 	"github.com/kate-0713/linnet/internal/store"
 )
 
+const addTicketTag = `-- name: AddTicketTag :exec
+INSERT INTO ticket_tags (ticket_id, department_id, tag_id) VALUES (?1, ?2, ?3)
+`
+
+type AddTicketTagParams struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	TagID        uuid.UUID
+}
+
+func (q *Queries) AddTicketTag(ctx context.Context, arg AddTicketTagParams) error {
+	_, err := q.db.ExecContext(ctx, addTicketTag, arg.TicketID, arg.DepartmentID, arg.TagID)
+	return err
+}
+
 const closeResolved = `-- name: CloseResolved :many
 UPDATE tickets
 SET status = 'closed', closed_at = CAST(?1 AS time_text)
@@ -188,6 +203,56 @@ func (q *Queries) GetPerson(ctx context.Context, id uuid.UUID) (GetPersonRow, er
 	var i GetPersonRow
 	err := row.Scan(&i.ID, &i.Username, &i.DisplayName)
 	return i, err
+}
+
+const getTagsByID = `-- name: GetTagsByID :many
+SELECT id, name, archived_at FROM tags
+WHERE department_id = ?1 AND id IN (/*SLICE:ids*/?)
+`
+
+type GetTagsByIDParams struct {
+	DepartmentID uuid.UUID
+	Ids          []uuid.UUID
+}
+
+type GetTagsByIDRow struct {
+	ID         uuid.UUID
+	Name       string
+	ArchivedAt *time.Time
+}
+
+func (q *Queries) GetTagsByID(ctx context.Context, arg GetTagsByIDParams) ([]GetTagsByIDRow, error) {
+	query := getTagsByID
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.DepartmentID)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetTagsByIDRow
+	for rows.Next() {
+		var i GetTagsByIDRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.ArchivedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getTicket = `-- name: GetTicket :one
@@ -736,6 +801,84 @@ func (q *Queries) NextTicketNumber(ctx context.Context, departmentID uuid.UUID) 
 	var last_number int64
 	err := row.Scan(&last_number)
 	return last_number, err
+}
+
+const removeTicketTag = `-- name: RemoveTicketTag :exec
+DELETE FROM ticket_tags WHERE ticket_id = ?1 AND department_id = ?2 AND tag_id = ?3
+`
+
+type RemoveTicketTagParams struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	TagID        uuid.UUID
+}
+
+func (q *Queries) RemoveTicketTag(ctx context.Context, arg RemoveTicketTagParams) error {
+	_, err := q.db.ExecContext(ctx, removeTicketTag, arg.TicketID, arg.DepartmentID, arg.TagID)
+	return err
+}
+
+const ticketTags = `-- name: TicketTags :many
+SELECT tt.ticket_id, g.id, g.name, g.colour, g.archived_at
+FROM ticket_tags tt
+JOIN tags g ON g.id = tt.tag_id
+WHERE tt.department_id = ?1 AND tt.ticket_id IN (/*SLICE:ticket_ids*/?)
+ORDER BY lower(g.name)
+`
+
+type TicketTagsParams struct {
+	DepartmentID uuid.UUID
+	TicketIds    []uuid.UUID
+}
+
+type TicketTagsRow struct {
+	TicketID   uuid.UUID
+	ID         uuid.UUID
+	Name       string
+	Colour     string
+	ArchivedAt *time.Time
+}
+
+// Tags are staff-only: call only for callers with ticket.read_internal
+// (or to build internal outbox events).
+func (q *Queries) TicketTags(ctx context.Context, arg TicketTagsParams) ([]TicketTagsRow, error) {
+	query := ticketTags
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.DepartmentID)
+	if len(arg.TicketIds) > 0 {
+		for _, v := range arg.TicketIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ticket_ids*/?", strings.Repeat(",?", len(arg.TicketIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ticket_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TicketTagsRow
+	for rows.Next() {
+		var i TicketTagsRow
+		if err := rows.Scan(
+			&i.TicketID,
+			&i.ID,
+			&i.Name,
+			&i.Colour,
+			&i.ArchivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateTicket = `-- name: UpdateTicket :exec

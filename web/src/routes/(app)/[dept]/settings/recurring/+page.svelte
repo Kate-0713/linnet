@@ -233,6 +233,7 @@
 			template={editingTemplate ?? null}
 			people={data.people}
 			categories={data.categories}
+			tags={data.tags}
 			onsaved={templateSaved}
 			ondelete={deleteTemplate}
 			oncancel={() => go('tab=templates')}

@@ -462,6 +462,13 @@ func (s *Service) runOne(ctx context.Context, tx *sql.Tx, row recurringdb.LockDu
 			d := now.Add(time.Duration(*row.DueAfterHours) * time.Hour)
 			in.DueAt = &d
 		}
+		tags, err := q.TemplateTags(ctx, recurringdb.TemplateTagsParams{DepartmentID: row.DepartmentID, TemplateIds: []uuid.UUID{row.TemplateID}})
+		if err != nil {
+			return fmt.Errorf("load template tags: %w", err)
+		}
+		for _, tg := range tags {
+			in.Tags = append(in.Tags, tg.TagID)
+		}
 		t, err := s.tickets.CreateScheduled(ctx, tx, in)
 		if err != nil {
 			return err

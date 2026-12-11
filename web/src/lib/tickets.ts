@@ -32,6 +32,8 @@ export type Ticket = {
 	template_id: string | null;
 	schedule_id: string | null;
 	catch_up: boolean;
+	/** Staff only: absent for callers who may not see tags. */
+	tags?: TicketTag[];
 };
 
 export type Attachment = { id: string; filename: string; content_type: string; size: number };
@@ -58,6 +60,26 @@ export type TicketEvent = {
 
 export type View = { id: string; name: string; query: string; shared: boolean; editable: boolean };
 export type Category = { id: string; name: string; archived: boolean };
+
+export const tagColours = [
+	'grey',
+	'red',
+	'orange',
+	'yellow',
+	'green',
+	'teal',
+	'blue',
+	'purple',
+	'pink'
+] as const;
+export type TagColour = (typeof tagColours)[number];
+export type Tag = { id: string; name: string; colour: TagColour; archived: boolean };
+export type TicketTag = Tag;
+
+/** A tag filter for the query language: tag:vpn, or tag:"on hold". */
+export function tagQuery(name: string): string {
+	return /[\s:]/.test(name) ? `tag:"${name}"` : `tag:${name}`;
+}
 export type PersonOption = Person & { technician: boolean };
 
 export const statusLabels: Record<Status, string> = {
@@ -148,7 +170,31 @@ export function describeEvent(
 			return a.category_id ? `${who} changed the category` : `${who} removed the category`;
 		case 'fields_changed':
 			return `${who} edited the title or description`;
+		case 'tags_changed':
+			return describeTags(who, b.tags, a.tags);
 		default:
 			return null;
 	}
+}
+
+function tagNamesOf(v: unknown): string[] {
+	if (!Array.isArray(v)) return [];
+	return v.map((t) => String((t as { name?: unknown })?.name ?? '')).filter(Boolean);
+}
+
+function list(names: string[]): string {
+	if (names.length <= 1) return names.join('');
+	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+function describeTags(who: string, before: unknown, after: unknown): string {
+	const was = tagNamesOf(before);
+	const now = tagNamesOf(after);
+	const added = now.filter((n) => !was.includes(n));
+	const removed = was.filter((n) => !now.includes(n));
+	const tags = (ns: string[]) => `${ns.length === 1 ? 'tag' : 'tags'} ${list(ns)}`;
+	if (added.length && removed.length) return `${who} added the ${tags(added)} and removed ${list(removed)}`;
+	if (added.length) return `${who} added the ${tags(added)}`;
+	if (removed.length) return `${who} removed the ${tags(removed)}`;
+	return `${who} changed the tags`;
 }

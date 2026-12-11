@@ -67,6 +67,15 @@ type ticketJSON struct {
 	TemplateID *uuid.UUID `json:"template_id"`
 	ScheduleID *uuid.UUID `json:"schedule_id"`
 	CatchUp    bool       `json:"catch_up"`
+	// Staff only: absent (not empty) for callers who may not see tags.
+	Tags *[]tagRefJSON `json:"tags,omitempty"`
+}
+
+type tagRefJSON struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Colour   string `json:"colour"`
+	Archived bool   `json:"archived"`
 }
 
 func utc(t *time.Time) *time.Time {
@@ -93,6 +102,13 @@ func toTicketJSON(t tickets.Ticket) ticketJSON {
 	}
 	if t.Category != nil {
 		out.Category = &catRefJSON{ID: t.Category.ID.String(), Name: t.Category.Name}
+	}
+	if t.Tags != nil {
+		tags := make([]tagRefJSON, len(t.Tags))
+		for i, g := range t.Tags {
+			tags[i] = tagRefJSON{ID: g.ID.String(), Name: g.Name, Colour: g.Colour, Archived: g.Archived}
+		}
+		out.Tags = &tags
 	}
 	return out
 }
@@ -151,22 +167,23 @@ func (h *ticketsHandlers) writeError(w http.ResponseWriter, err error, op string
 // POST /api/v1/departments/{dept}/tickets
 func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Title       string     `json:"title"`
-		Description string     `json:"description_md"`
-		RequesterID *uuid.UUID `json:"requester_id"`
-		AssigneeID  *uuid.UUID `json:"assignee_id"`
-		Impact      string     `json:"impact"`
-		Urgency     string     `json:"urgency"`
-		Priority    *string    `json:"priority"`
-		DueAt       *time.Time `json:"due_at"`
-		CategoryID  *uuid.UUID `json:"category_id"`
+		Title       string      `json:"title"`
+		Description string      `json:"description_md"`
+		RequesterID *uuid.UUID  `json:"requester_id"`
+		AssigneeID  *uuid.UUID  `json:"assignee_id"`
+		Impact      string      `json:"impact"`
+		Urgency     string      `json:"urgency"`
+		Priority    *string     `json:"priority"`
+		DueAt       *time.Time  `json:"due_at"`
+		CategoryID  *uuid.UUID  `json:"category_id"`
+		TagIDs      []uuid.UUID `json:"tag_ids"` // staff only
 	}
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
 	ci := tickets.CreateInput{
 		Title: in.Title, Description: in.Description, Requester: in.RequesterID, Assignee: in.AssigneeID, Category: in.CategoryID,
-		Impact: tickets.Level(in.Impact), Urgency: tickets.Level(in.Urgency), DueAt: in.DueAt,
+		Impact: tickets.Level(in.Impact), Urgency: tickets.Level(in.Urgency), DueAt: in.DueAt, Tags: in.TagIDs,
 	}
 	if in.Priority != nil {
 		p := tickets.Priority(*in.Priority)
@@ -381,6 +398,7 @@ func (h *ticketsHandlers) get(w http.ResponseWriter, r *http.Request) {
 //
 // Send only the fields to change. due_at, assignee_id and category_id
 // accept null to clear; priority accepts null to return to the impact × urgency matrix.
+// tag_ids replaces the ticket's tags (staff only; [] clears them).
 func (h *ticketsHandlers) update(w http.ResponseWriter, r *http.Request) {
 	n, ok := pathNumber(w, r)
 	if !ok {
@@ -396,11 +414,12 @@ func (h *ticketsHandlers) update(w http.ResponseWriter, r *http.Request) {
 		DueAt       optional[time.Time] `json:"due_at"`
 		AssigneeID  optional[uuid.UUID] `json:"assignee_id"`
 		CategoryID  optional[uuid.UUID] `json:"category_id"`
+		TagIDs      *[]uuid.UUID        `json:"tag_ids"` // the full set
 	}
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
-	p := tickets.Patch{Title: in.Title, Description: in.Description}
+	p := tickets.Patch{Title: in.Title, Description: in.Description, Tags: in.TagIDs}
 	if in.Status != nil {
 		s := tickets.Status(*in.Status)
 		p.Status = &s

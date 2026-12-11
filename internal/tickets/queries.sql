@@ -124,3 +124,22 @@ WHERE a.department_id = @department_id AND a.ticket_id = @ticket_id AND a.id = @
 
 -- name: ExistingAttachmentIDs :many
 SELECT id FROM attachments WHERE id IN (sqlc.slice(ids));
+
+-- name: TicketTags :many
+-- Tags are staff-only: call only for callers with ticket.read_internal
+-- (or to build internal outbox events).
+SELECT tt.ticket_id, g.id, g.name, g.colour, g.archived_at
+FROM ticket_tags tt
+JOIN tags g ON g.id = tt.tag_id
+WHERE tt.department_id = @department_id AND tt.ticket_id IN (sqlc.slice(ticket_ids))
+ORDER BY lower(g.name);
+
+-- name: GetTagsByID :many
+SELECT id, name, archived_at FROM tags
+WHERE department_id = @department_id AND id IN (sqlc.slice(ids));
+
+-- name: AddTicketTag :exec
+INSERT INTO ticket_tags (ticket_id, department_id, tag_id) VALUES (@ticket_id, @department_id, @tag_id);
+
+-- name: RemoveTicketTag :exec
+DELETE FROM ticket_tags WHERE ticket_id = @ticket_id AND department_id = @department_id AND tag_id = @tag_id;

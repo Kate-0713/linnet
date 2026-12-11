@@ -116,7 +116,7 @@ func (w *world) template(name string, p recurring.TemplatePatch) recurring.Templ
 	if p.Title == nil {
 		p.Title = ptr("Check backups")
 	}
-	tpl, err := w.svc.CreateTemplate(context.Background(), w.actor, w.it, p)
+	tpl, err := w.svc.CreateTemplate(context.Background(), w.actor, w.it, p, true)
 	if err != nil {
 		w.t.Fatalf("CreateTemplate: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestTemplateValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := w.svc.CreateTemplate(ctx, w.actor, w.it, tt.p)
+			_, err := w.svc.CreateTemplate(ctx, w.actor, w.it, tt.p, true)
 			fieldErr(t, err, tt.field)
 		})
 	}
@@ -237,22 +237,22 @@ func TestTemplateValidation(t *testing.T) {
 	// Clearing nullable fields.
 	upd, err := w.svc.UpdateTemplate(ctx, w.actor, w.it, full.ID, recurring.TemplatePatch{
 		Priority: tickets.Field[tickets.Priority]{Set: true}, Assignee: tickets.Field[uuid.UUID]{Set: true},
-	})
+	}, true)
 	if err != nil || upd.Priority != nil || upd.AssigneeID != nil || upd.Title != "Patch servers" {
 		t.Errorf("update = %+v, %v", upd, err)
 	}
 
 	t.Run("departments are isolated", func(t *testing.T) {
-		if _, err := w.svc.GetTemplate(ctx, w.fac, full.ID); !errors.Is(err, recurring.ErrNotFound) {
+		if _, err := w.svc.GetTemplate(ctx, w.fac, full.ID, true); !errors.Is(err, recurring.ErrNotFound) {
 			t.Errorf("get from other department: %v", err)
 		}
-		if _, err := w.svc.UpdateTemplate(ctx, w.actor, w.fac, full.ID, recurring.TemplatePatch{Title: ptr("x")}); !errors.Is(err, recurring.ErrNotFound) {
+		if _, err := w.svc.UpdateTemplate(ctx, w.actor, w.fac, full.ID, recurring.TemplatePatch{Title: ptr("x")}, true); !errors.Is(err, recurring.ErrNotFound) {
 			t.Errorf("update from other department: %v", err)
 		}
 		if err := w.svc.DeleteTemplate(ctx, w.actor, w.fac, full.ID); !errors.Is(err, recurring.ErrNotFound) {
 			t.Errorf("delete from other department: %v", err)
 		}
-		if ts, _ := w.svc.Templates(ctx, w.fac); len(ts) != 0 {
+		if ts, _ := w.svc.Templates(ctx, w.fac, true); len(ts) != 0 {
 			t.Errorf("Facilities lists %d templates", len(ts))
 		}
 		_, err := w.svc.CreateSchedule(ctx, w.actor, w.fac, recurring.SchedulePatch{

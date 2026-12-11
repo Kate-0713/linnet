@@ -89,7 +89,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/links/redeem", uh.redeemLink)
 
 	// Departments. Creating, archiving and renaming are for system admins;
-	// department admins run members, categories, mappings and settings.
+	// department admins run members, categories, tags, mappings and settings.
 	mux.HandleFunc("GET /api/v1/departments", dh.list)
 	mux.Handle("POST /api/v1/departments", admin(dh.create))
 	mux.Handle("GET /api/v1/departments/{dept}", authz.DepartmentAny(http.HandlerFunc(dh.get)))
@@ -104,6 +104,11 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("GET /api/v1/departments/{dept}/categories", authz.DepartmentAny(http.HandlerFunc(dh.categories)))
 	mux.Handle("POST /api/v1/departments/{dept}/categories", dept(rbac.DeptAdmin, dh.createCategory))
 	mux.Handle("PATCH /api/v1/departments/{dept}/categories/{id}", dept(rbac.DeptAdmin, dh.updateCategory))
+	// Tags are staff-only (internal), so even listing them needs
+	// ticket.read_internal.
+	mux.Handle("GET /api/v1/departments/{dept}/tags", dept(rbac.TicketReadInternal, dh.tags))
+	mux.Handle("POST /api/v1/departments/{dept}/tags", dept(rbac.DeptAdmin, dh.createTag))
+	mux.Handle("PATCH /api/v1/departments/{dept}/tags/{id}", dept(rbac.DeptAdmin, dh.updateTag))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.mappings))
 	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings/providers", dept(rbac.DeptAdmin, dh.mappingProviders))

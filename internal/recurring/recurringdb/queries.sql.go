@@ -13,6 +13,65 @@ import (
 	"github.com/google/uuid"
 )
 
+const activeTagIDs = `-- name: ActiveTagIDs :many
+SELECT id FROM tags
+WHERE department_id = ?1 AND archived_at IS NULL AND id IN (/*SLICE:ids*/?)
+`
+
+type ActiveTagIDsParams struct {
+	DepartmentID uuid.UUID
+	Ids          []uuid.UUID
+}
+
+func (q *Queries) ActiveTagIDs(ctx context.Context, arg ActiveTagIDsParams) ([]uuid.UUID, error) {
+	query := activeTagIDs
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.DepartmentID)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const addTemplateTag = `-- name: AddTemplateTag :exec
+INSERT INTO ticket_template_tags (template_id, department_id, tag_id) VALUES (?1, ?2, ?3)
+`
+
+type AddTemplateTagParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	TagID        uuid.UUID
+}
+
+func (q *Queries) AddTemplateTag(ctx context.Context, arg AddTemplateTagParams) error {
+	_, err := q.db.ExecContext(ctx, addTemplateTag, arg.TemplateID, arg.DepartmentID, arg.TagID)
+	return err
+}
+
 const advanceSchedule = `-- name: AdvanceSchedule :exec
 UPDATE recurring_schedules
 SET next_run_at = ?1, active = ?2, last_run_at = ?3,
@@ -38,6 +97,20 @@ func (q *Queries) AdvanceSchedule(ctx context.Context, arg AdvanceScheduleParams
 		arg.LastTicketID,
 		arg.ID,
 	)
+	return err
+}
+
+const clearTemplateTags = `-- name: ClearTemplateTags :exec
+DELETE FROM ticket_template_tags WHERE template_id = ?1 AND department_id = ?2
+`
+
+type ClearTemplateTagsParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) ClearTemplateTags(ctx context.Context, arg ClearTemplateTagsParams) error {
+	_, err := q.db.ExecContext(ctx, clearTemplateTags, arg.TemplateID, arg.DepartmentID)
 	return err
 }
 
@@ -477,6 +550,60 @@ func (q *Queries) TemplateHasSchedules(ctx context.Context, templateID uuid.UUID
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const templateTags = `-- name: TemplateTags :many
+SELECT tt.template_id, tt.tag_id
+FROM ticket_template_tags tt
+JOIN tags g ON g.id = tt.tag_id
+WHERE tt.department_id = ?1 AND tt.template_id IN (/*SLICE:template_ids*/?)
+ORDER BY lower(g.name)
+`
+
+type TemplateTagsParams struct {
+	DepartmentID uuid.UUID
+	TemplateIds  []uuid.UUID
+}
+
+type TemplateTagsRow struct {
+	TemplateID uuid.UUID
+	TagID      uuid.UUID
+}
+
+// Tags are staff-only: return them only to callers with
+// ticket.read_internal (and to the scheduler).
+func (q *Queries) TemplateTags(ctx context.Context, arg TemplateTagsParams) ([]TemplateTagsRow, error) {
+	query := templateTags
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.DepartmentID)
+	if len(arg.TemplateIds) > 0 {
+		for _, v := range arg.TemplateIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:template_ids*/?", strings.Repeat(",?", len(arg.TemplateIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:template_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TemplateTagsRow
+	for rows.Next() {
+		var i TemplateTagsRow
+		if err := rows.Scan(&i.TemplateID, &i.TagID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateSchedule = `-- name: UpdateSchedule :exec

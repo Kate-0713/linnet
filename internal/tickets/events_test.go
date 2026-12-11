@@ -36,6 +36,9 @@ type outboxEvent struct {
 					ID uuid.UUID `json:"id"`
 				} `json:"assignee"`
 				Description *string `json:"description"` // must be absent
+				Tags        *[]struct {
+					Name string `json:"name"`
+				} `json:"tags"` // internal events only
 			} `json:"ticket"`
 			Actor *struct {
 				ID       uuid.UUID `json:"id"`
@@ -216,6 +219,46 @@ func TestOutboxEvents(t *testing.T) {
 		}
 	})
 
+	t.Run("tag changes are internal and kept apart from public changes", func(t *testing.T) {
+		tag := w.tag(w.it, "network", false)
+		mark := w.lastOutboxID()
+		if _, err := w.svc.Update(ctx, tech, tk.Number, tickets.Patch{Status: ptr(tickets.StatusWaitingThirdParty), Tags: &[]uuid.UUID{tag}}); err != nil {
+			t.Fatal(err)
+		}
+		got := w.outbox(mark)
+		if want := []string{"ticket.updated", "ticket.updated"}; !slices.Equal(outboxTypes(got), want) {
+			t.Fatalf("outbox = %v", outboxTypes(got))
+		}
+		var pub, internal *outboxEvent
+		for i := range got {
+			if got[i].Visibility == "public" {
+				pub = &got[i]
+			} else {
+				internal = &got[i]
+			}
+		}
+		if pub == nil || internal == nil {
+			t.Fatalf("want one public and one internal: %+v", got)
+		}
+		if !slices.Equal(changeTypes(*pub), []string{tickets.EventStatusChanged}) || pub.Payload.Data.Ticket.Tags != nil {
+			t.Errorf("public event: changes %v, tags %v", changeTypes(*pub), pub.Payload.Data.Ticket.Tags)
+		}
+		if !slices.Equal(changeTypes(*internal), []string{tickets.EventTagsChanged}) {
+			t.Errorf("internal changes = %v", changeTypes(*internal))
+		}
+		if tg := internal.Payload.Data.Ticket.Tags; tg == nil || len(*tg) != 1 || (*tg)[0].Name != "network" {
+			t.Errorf("internal event tags = %+v", tg)
+		}
+		// And an internal note carries the tags too.
+		mark = w.lastOutboxID()
+		if _, _, err := w.svc.AddMessage(ctx, tech, tk.Number, tickets.MessageInput{Body: "x", Visibility: tickets.Internal}); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.outbox(mark); len(got) != 1 || got[0].Payload.Data.Ticket.Tags == nil {
+			t.Errorf("internal note outbox = %+v", got)
+		}
+	})
+
 	t.Run("auto-close has no actor", func(t *testing.T) {
 		if _, err := w.svc.Update(ctx, tech, tk.Number, tickets.Patch{Status: ptr(tickets.StatusResolved)}); err != nil {
 			t.Fatal(err)
@@ -281,6 +324,11 @@ func TestEveryTicketEventReachesTheOutbox(t *testing.T) {
 		},
 		func() error {
 			_, _, err := w.svc.AddMessage(ctx, tech, a.Number, tickets.MessageInput{Body: "note", Visibility: tickets.Internal})
+			return err
+		},
+		func() error {
+			tag := w.tag(w.it, "vip", false)
+			_, err := w.svc.Update(ctx, tech, a.Number, tickets.Patch{Tags: &[]uuid.UUID{tag}, Title: ptr("a!")})
 			return err
 		},
 		func() error {

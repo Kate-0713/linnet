@@ -29,7 +29,12 @@ var (
 	ErrNotFound = errors.New("recurring: not found")
 	// ErrInUse means a template still has schedules.
 	ErrInUse = errors.New("recurring: template is used by a schedule")
+	// ErrForbidden means the caller may not see or set a template's tags.
+	ErrForbidden = errors.New("recurring: not allowed")
 )
+
+// MaxTemplateTags bounds a template's default tags.
+const MaxTemplateTags = tickets.MaxTagsPerTicket
 
 // DB is what the service needs from the pool.
 type DB interface {
@@ -81,8 +86,11 @@ type Template struct {
 	AssigneeID    *uuid.UUID
 	RequesterID   uuid.UUID
 	DueAfterHours *int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// TagIDs are the default tags. Staff-only: nil unless the caller may
+	// see tags (then non-nil, possibly empty).
+	TagIDs    []uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // TemplatePatch changes a template; nil fields are left alone. On
@@ -98,6 +106,8 @@ type TemplatePatch struct {
 	Category      tickets.Field[uuid.UUID]
 	Assignee      tickets.Field[uuid.UUID]
 	DueAfterHours tickets.Field[int64]
+	// Tags replaces the default tags; needs ticket.read_internal.
+	Tags *[]uuid.UUID
 }
 
 func (p TemplatePatch) apply(t *Template) {
@@ -213,8 +223,9 @@ func (s *Service) holds(ctx context.Context, user, dept uuid.UUID, p rbac.Permis
 	return set.Has(p), nil
 }
 
-// Templates lists a department's templates.
-func (s *Service) Templates(ctx context.Context, dept uuid.UUID) ([]Template, error) {
+// Templates lists a department's templates. seeTags says whether the
+// caller may see tags (ticket.read_internal); otherwise TagIDs stay nil.
+func (s *Service) Templates(ctx context.Context, dept uuid.UUID, seeTags bool) ([]Template, error) {
 	rows, err := s.q.ListTemplates(ctx, dept)
 	if err != nil {
 		return nil, fmt.Errorf("list templates: %w", err)
@@ -223,11 +234,16 @@ func (s *Service) Templates(ctx context.Context, dept uuid.UUID) ([]Template, er
 	for i, r := range rows {
 		out[i] = toTemplate(r)
 	}
+	if seeTags {
+		if err := s.loadTemplateTags(ctx, s.q, dept, out); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
-// GetTemplate returns one template.
-func (s *Service) GetTemplate(ctx context.Context, dept, id uuid.UUID) (Template, error) {
+// GetTemplate returns one template; seeTags as for Templates.
+func (s *Service) GetTemplate(ctx context.Context, dept, id uuid.UUID, seeTags bool) (Template, error) {
 	r, err := s.q.GetTemplate(ctx, recurringdb.GetTemplateParams{ID: id, DepartmentID: dept})
 	if errors.Is(err, sql.ErrNoRows) {
 		return Template{}, ErrNotFound
@@ -235,11 +251,85 @@ func (s *Service) GetTemplate(ctx context.Context, dept, id uuid.UUID) (Template
 	if err != nil {
 		return Template{}, fmt.Errorf("get template: %w", err)
 	}
-	return toTemplate(r), nil
+	out := []Template{toTemplate(r)}
+	if seeTags {
+		if err := s.loadTemplateTags(ctx, s.q, dept, out); err != nil {
+			return Template{}, err
+		}
+	}
+	return out[0], nil
 }
 
-// CreateTemplate adds a template.
-func (s *Service) CreateTemplate(ctx context.Context, actor audit.Actor, dept uuid.UUID, p TemplatePatch) (Template, error) {
+func (s *Service) loadTemplateTags(ctx context.Context, q *recurringdb.Queries, dept uuid.UUID, ts []Template) error {
+	if len(ts) == 0 {
+		return nil // an empty slice would render as NULL
+	}
+	ids := make([]uuid.UUID, len(ts))
+	byID := map[uuid.UUID]*Template{}
+	for i := range ts {
+		ids[i] = ts[i].ID
+		ts[i].TagIDs = []uuid.UUID{}
+		byID[ts[i].ID] = &ts[i]
+	}
+	rows, err := q.TemplateTags(ctx, recurringdb.TemplateTagsParams{DepartmentID: dept, TemplateIds: ids})
+	if err != nil {
+		return fmt.Errorf("load template tags: %w", err)
+	}
+	for _, r := range rows {
+		if t := byID[r.TemplateID]; t != nil {
+			t.TagIDs = append(t.TagIDs, r.TagID)
+		}
+	}
+	return nil
+}
+
+// checkTags validates a new set of default tags: every one an active tag
+// of the department. It returns the set without duplicates.
+func checkTags(ctx context.Context, q *recurringdb.Queries, dept uuid.UUID, want []uuid.UUID) ([]uuid.UUID, error) {
+	seen := map[uuid.UUID]bool{}
+	var ids []uuid.UUID
+	for _, id := range want {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > MaxTemplateTags {
+		return nil, validate.FieldErrors{"tag_ids": fmt.Sprintf("at most %d tags", MaxTemplateTags)}
+	}
+	if len(ids) == 0 {
+		return ids, nil
+	}
+	active, err := q.ActiveTagIDs(ctx, recurringdb.ActiveTagIDsParams{DepartmentID: dept, Ids: ids})
+	if err != nil {
+		return nil, fmt.Errorf("check tags: %w", err)
+	}
+	if len(active) != len(ids) {
+		// Unknown, archived or another department's: the same answer.
+		return nil, validate.FieldErrors{"tag_ids": "must be active tags of this department"}
+	}
+	return ids, nil
+}
+
+// saveTags replaces a template's default tags.
+func saveTags(ctx context.Context, q *recurringdb.Queries, dept, template uuid.UUID, ids []uuid.UUID) error {
+	if err := q.ClearTemplateTags(ctx, recurringdb.ClearTemplateTagsParams{TemplateID: template, DepartmentID: dept}); err != nil {
+		return fmt.Errorf("clear template tags: %w", err)
+	}
+	for _, id := range ids {
+		if err := q.AddTemplateTag(ctx, recurringdb.AddTemplateTagParams{TemplateID: template, DepartmentID: dept, TagID: id}); err != nil {
+			return fmt.Errorf("add template tag: %w", err)
+		}
+	}
+	return nil
+}
+
+// CreateTemplate adds a template. seeTags says whether the caller may see
+// and set tags (ticket.read_internal).
+func (s *Service) CreateTemplate(ctx context.Context, actor audit.Actor, dept uuid.UUID, p TemplatePatch, seeTags bool) (Template, error) {
+	if p.Tags != nil && !seeTags {
+		return Template{}, ErrForbidden
+	}
 	t := Template{ID: uuid.Must(uuid.NewV7()), Impact: tickets.LevelMedium, Urgency: tickets.LevelMedium, RequesterID: actor.UserID}
 	p.apply(&t)
 	if err := s.checkTemplate(ctx, s.q, dept, &t); err != nil {
@@ -250,6 +340,15 @@ func (s *Service) CreateTemplate(ctx context.Context, actor audit.Actor, dept uu
 		if err := q.InsertTemplate(ctx, templateParams(dept, t)); err != nil {
 			return nameClash(err)
 		}
+		if p.Tags != nil {
+			ids, err := checkTags(ctx, q, dept, *p.Tags)
+			if err != nil {
+				return err
+			}
+			if err := saveTags(ctx, q, dept, t.ID, ids); err != nil {
+				return err
+			}
+		}
 		return audit.Record(ctx, tx, audit.Entry{
 			Actor: actor, Action: "recurring.template_created", TargetType: "ticket_template", TargetID: t.ID,
 			Details: map[string]any{"department_id": dept, "name": t.Name},
@@ -258,12 +357,15 @@ func (s *Service) CreateTemplate(ctx context.Context, actor audit.Actor, dept uu
 	if err != nil {
 		return Template{}, err
 	}
-	return s.GetTemplate(ctx, dept, t.ID)
+	return s.GetTemplate(ctx, dept, t.ID, seeTags)
 }
 
 // UpdateTemplate changes a template. Schedules pick the change up on
-// their next run.
-func (s *Service) UpdateTemplate(ctx context.Context, actor audit.Actor, dept, id uuid.UUID, p TemplatePatch) (Template, error) {
+// their next run. seeTags as for CreateTemplate.
+func (s *Service) UpdateTemplate(ctx context.Context, actor audit.Actor, dept, id uuid.UUID, p TemplatePatch, seeTags bool) (Template, error) {
+	if p.Tags != nil && !seeTags {
+		return Template{}, ErrForbidden
+	}
 	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
 		cur, err := q.GetTemplate(ctx, recurringdb.GetTemplateParams{ID: id, DepartmentID: dept})
@@ -286,6 +388,15 @@ func (s *Service) UpdateTemplate(ctx context.Context, actor audit.Actor, dept, i
 		}); err != nil {
 			return nameClash(err)
 		}
+		if p.Tags != nil {
+			ids, err := checkTags(ctx, q, dept, *p.Tags)
+			if err != nil {
+				return err
+			}
+			if err := saveTags(ctx, q, dept, id, ids); err != nil {
+				return err
+			}
+		}
 		return audit.Record(ctx, tx, audit.Entry{
 			Actor: actor, Action: "recurring.template_updated", TargetType: "ticket_template", TargetID: id,
 			Details: map[string]any{"department_id": dept, "name": t.Name},
@@ -294,7 +405,7 @@ func (s *Service) UpdateTemplate(ctx context.Context, actor audit.Actor, dept, i
 	if err != nil {
 		return Template{}, err
 	}
-	return s.GetTemplate(ctx, dept, id)
+	return s.GetTemplate(ctx, dept, id, seeTags)
 }
 
 // DeleteTemplate removes a template that no schedule uses. Tickets raised

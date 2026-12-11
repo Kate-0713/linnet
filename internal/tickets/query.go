@@ -21,6 +21,8 @@ import (
 //	assignee:me | none | <username>
 //	requester:me | <username>
 //	category:<name> | none          quote names with spaces: category:"Office 365"
+//	tag:<name>,<name> | none        any of these tags; repeat tag: to need several
+//	                                (tag:vpn tag:urgent); staff only
 //	due:overdue | week | none | any  overdue = past due and not done; week = due in the next 7 days
 //	created:<date>  updated:<date>  due:<date>
 //	                                <date> is 2026-12-01, today, yesterday or tomorrow, optionally
@@ -93,6 +95,7 @@ func queryErr(format string, args ...any) error {
 var queryKeys = map[string]bool{
 	"status": true, "is": true, "priority": true, "assignee": true, "requester": true,
 	"category": true, "due": true, "sort": true, "created": true, "updated": true,
+	"tag": true,
 }
 
 type token struct {
@@ -205,6 +208,21 @@ func (f *Filter) apply(key, val string, me uuid.UUID) error {
 		} else {
 			f.NoCategory, f.CategoryName = false, val
 		}
+	case "tag":
+		if strings.EqualFold(val, "none") {
+			f.NoTags = true
+			break
+		}
+		var names []string // case kept: matched with casefold() in SQL
+		for _, n := range strings.Split(val, ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				names = append(names, n)
+			}
+		}
+		if len(names) == 0 {
+			return queryErr("tag: needs a value")
+		}
+		f.Tags = append(f.Tags, names)
 	case "due":
 		switch d := strings.ToLower(val); d {
 		case DueOverdue, DueWeek, DueNone, DueAny:

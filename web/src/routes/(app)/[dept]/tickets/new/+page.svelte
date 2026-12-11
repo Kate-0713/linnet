@@ -11,6 +11,7 @@
 	import Select from '#lib/ui/Select.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Alert from '#lib/ui/Alert.svelte';
+	import TagChip from '#lib/tickets/TagChip.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -28,6 +29,7 @@
 	let requester = $state('');
 	let assignee = $state('');
 	let dueAt = $state('');
+	let tagIDs = $state<string[]>([]);
 
 	let error = $state('');
 	let fields = $state<Record<string, string>>({});
@@ -48,6 +50,7 @@
 			if (priority) body.priority = priority;
 			const due = fromLocalInput(dueAt);
 			if (due) body.due_at = due;
+			if (tagIDs.length) body.tag_ids = tagIDs;
 			const t = await api<Ticket>('POST', `/departments/${dept.id}/tickets`, body);
 			await goto(`/${dept.slug}/tickets/${t.key}`, { replace: true });
 		} catch (e) {
@@ -143,6 +146,25 @@
 						<TextField label="Due" type="datetime-local" bind:value={dueAt} error={fields.due_at} />
 					{/if}
 				</div>
+				{#if data.tags.length}
+					<fieldset class="tags" aria-describedby="tags-help">
+						<legend>Tags</legend>
+						<div class="tag-list">
+							{#each data.tags as g (g.id)}
+								<label class="tag-option">
+									<input type="checkbox" value={g.id} bind:group={tagIDs} />
+									<TagChip tag={g} />
+								</label>
+							{/each}
+						</div>
+						{#if fields.tag_ids}<span class="field-error">{fields.tag_ids}</span>{:else}<p
+								class="hint"
+								id="tags-help"
+							>
+								Staff only: the requester won't see them.
+							</p>{/if}
+					</fieldset>
+				{/if}
 			</fieldset>
 		{/if}
 		<div class="actions">
@@ -228,5 +250,27 @@
 	}
 	.cancel {
 		color: var(--muted);
+	}
+	fieldset.tags {
+		border: 0;
+		padding: 14px 0 0;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	fieldset.tags legend {
+		font-weight: 500;
+		margin-bottom: 8px;
+	}
+	.tag-list {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px 14px;
+	}
+	.tag-option {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		cursor: pointer;
 	}
 </style>

@@ -40,6 +40,11 @@ func TestParseQuery(t *testing.T) {
 		// hatch for text that looks like a filter.
 		{`"category:Office 365"`, Filter{Text: `"category:Office 365"`}},
 		{"category:none", Filter{NoCategory: true}},
+		{"tag:vpn", Filter{Tags: [][]string{{"vpn"}}}},
+		{"tag:VPN,Urgent", Filter{Tags: [][]string{{"VPN", "Urgent"}}}}, // case kept; matched case-insensitively
+		{`tag:vpn tag:"on hold"`, Filter{Tags: [][]string{{"vpn"}, {"on hold"}}}},
+		{"tag:none", Filter{NoTags: true}},
+		{"tag:a,,b", Filter{Tags: [][]string{{"a", "b"}}}},
 		{"due:overdue", Filter{Due: DueOverdue}},
 		{"sort:priority", Filter{Sort: SortPriority}},
 		{"error:404 at 10:30", Filter{Text: "error:404 at 10:30"}},
@@ -76,6 +81,8 @@ func TestParseQueryErrors(t *testing.T) {
 		"sort:random",
 		`"unclosed`,
 		`category:"Office 365`,
+		"tag:",
+		"tag:,",
 		strings.Repeat("a", MaxQueryLen+1),
 	}
 	for _, q := range bad {

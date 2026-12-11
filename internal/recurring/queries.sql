@@ -86,3 +86,22 @@ WHERE id = @id;
 
 -- name: DeactivateSchedule :exec
 UPDATE recurring_schedules SET active = 0, next_run_at = NULL WHERE id = @id;
+
+-- name: TemplateTags :many
+-- Tags are staff-only: return them only to callers with
+-- ticket.read_internal (and to the scheduler).
+SELECT tt.template_id, tt.tag_id
+FROM ticket_template_tags tt
+JOIN tags g ON g.id = tt.tag_id
+WHERE tt.department_id = @department_id AND tt.template_id IN (sqlc.slice(template_ids))
+ORDER BY lower(g.name);
+
+-- name: ActiveTagIDs :many
+SELECT id FROM tags
+WHERE department_id = @department_id AND archived_at IS NULL AND id IN (sqlc.slice(ids));
+
+-- name: ClearTemplateTags :exec
+DELETE FROM ticket_template_tags WHERE template_id = @template_id AND department_id = @department_id;
+
+-- name: AddTemplateTag :exec
+INSERT INTO ticket_template_tags (template_id, department_id, tag_id) VALUES (@template_id, @department_id, @tag_id);

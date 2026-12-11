@@ -99,6 +99,22 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 			" AND lower(name) = lower(" + b.arg(f.CategoryName) + "))")
 	}
 
+	if len(f.Tags) > 0 || f.NoTags {
+		// Staff-only: a requester filtering their own tickets by tag would
+		// learn which tags they carry.
+		if !c.canSeeTags() {
+			return nil, "", validate.FieldErrors{"q": "tag: is only available to staff"}
+		}
+		dept := b.arg(c.DepartmentID)
+		for _, names := range f.Tags {
+			b.where("t.id IN (SELECT tt.ticket_id FROM ticket_tags tt JOIN tags g ON g.id = tt.tag_id" +
+				" WHERE tt.department_id = " + dept + " AND casefold(g.name) IN (" + casefoldArgs(b, names) + "))")
+		}
+		if f.NoTags {
+			b.where("t.id NOT IN (SELECT ticket_id FROM ticket_tags WHERE department_id = " + dept + ")")
+		}
+	}
+
 	now := s.now()
 	loc, err := s.location(ctx)
 	if err != nil {
@@ -209,6 +225,11 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 	if len(out) > limit {
 		out = out[:limit]
 		next = encodeCursor(sort, out[limit-1], ranks[limit-1])
+	}
+	if c.canSeeTags() {
+		if err := s.loadTags(ctx, s.q, c.DepartmentID, out); err != nil {
+			return nil, "", err
+		}
 	}
 	return out, next, nil
 }
@@ -437,4 +458,14 @@ func (s *Service) location(ctx context.Context) (*time.Location, error) {
 		return nil, fmt.Errorf("instance timezone: %w", err)
 	}
 	return loc, nil
+}
+
+// casefoldArgs is a parameter list with each value case-folded in SQL,
+// as tag names are compared (Unicode-aware, unlike lower()).
+func casefoldArgs(b *sqlBuilder, vs []string) string {
+	ps := make([]string, len(vs))
+	for i, v := range vs {
+		ps[i] = "casefold(" + b.arg(v) + ")"
+	}
+	return strings.Join(ps, ", ")
 }

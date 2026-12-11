@@ -10,8 +10,10 @@
 		type Category,
 		type Level,
 		type PersonOption,
-		type Priority
+		type Priority,
+		type Tag
 	} from '#lib/tickets.ts';
+	import TagChip from '#lib/tickets/TagChip.svelte';
 	import Alert from '#lib/ui/Alert.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
@@ -22,6 +24,7 @@
 		template,
 		people,
 		categories,
+		tags,
 		onsaved,
 		ondelete,
 		oncancel
@@ -30,6 +33,8 @@
 		template: Template | null;
 		people: PersonOption[];
 		categories: Category[];
+		/** null when the viewer may not see tags (they're staff-only). */
+		tags: Tag[] | null;
 		onsaved: (t: Template) => Promise<void>;
 		ondelete: (t: Template) => void;
 		oncancel: () => void;
@@ -55,6 +60,11 @@
 	let assigneeID = $state('');
 	let requesterID = $state('');
 	let dueHours = $state('');
+	let tagIDs = $state<string[]>([]);
+	// Active tags, plus archived ones the template still has (to remove).
+	const tagChoices = $derived(
+		(tags ?? []).filter((g) => !g.archived || (template?.tag_ids ?? []).includes(g.id))
+	);
 	let shown: string | null = null;
 	$effect(() => {
 		const key = template?.id ?? 'new';
@@ -70,6 +80,7 @@
 		assigneeID = template?.assignee_id ?? '';
 		requesterID = template?.requester_id ?? me?.id ?? '';
 		dueHours = template?.due_after_hours ? String(template.due_after_hours) : '';
+		tagIDs = [...(template?.tag_ids ?? [])];
 		errors = {};
 		error = '';
 	});
@@ -87,7 +98,7 @@
 		saving = true;
 		errors = {};
 		error = '';
-		const body = {
+		const body: Record<string, unknown> = {
 			name: name.trim(),
 			title: title.trim(),
 			description_md: description,
@@ -99,6 +110,7 @@
 			requester_id: requesterID,
 			due_after_hours: hours ? Number(hours) : null
 		};
+		if (tags) body.tag_ids = tagIDs;
 		try {
 			const t = template
 				? await api<Template>('PATCH', `/departments/${deptId}/templates/${template.id}`, body)
@@ -204,6 +216,25 @@
 				</span>{/if}
 		</label>
 	</div>
+	{#if tags && tagChoices.length}
+		<fieldset class="tags" aria-describedby="tags-help">
+			<legend>Default tags</legend>
+			<div class="tag-list">
+				{#each tagChoices as g (g.id)}
+					<label class="tag-option">
+						<input type="checkbox" value={g.id} bind:group={tagIDs} />
+						<TagChip tag={g} />
+					</label>
+				{/each}
+			</div>
+			{#if errors.tag_ids}<span class="field-error">{errors.tag_ids}</span>{:else}<span
+					class="help"
+					id="tags-help"
+				>
+					Staff only. Tags archived later are left off new tickets.
+				</span>{/if}
+		</fieldset>
+	{/if}
 	<div class="form-actions">
 		<span class="grow"></span>
 		{#if template}<Button variant="danger" onclick={() => ondelete(template)}>Delete</Button>{/if}
@@ -231,5 +262,29 @@
 	}
 	.grow {
 		flex: 1;
+	}
+	.tags {
+		margin: 0;
+		padding: 0;
+		border: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	legend {
+		font-weight: 500;
+		padding: 0;
+		margin-bottom: 6px;
+	}
+	.tag-list {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px 14px;
+	}
+	.tag-option {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		cursor: pointer;
 	}
 </style>

@@ -24,8 +24,10 @@ import (
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/departments"
+	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
+	"github.com/kate-0713/linnet/internal/secretbox"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
@@ -100,11 +102,16 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	}
 	svc.SetDirectory(ssoSvc)
 	slaSvc := sla.NewService(pool, now)
+	box, err := secretbox.New([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifySvc := notify.NewService(pool, box, st.PrivateDestinations, now)
 	ts.SetSLA(slaSvc)
 	rec := recurring.NewService(pool, ts, store, now, log)
 	rec.SetDefaultTimezone(st.Location)
 	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
-		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, SecureCookies: tls, Log: log})
+		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, SecureCookies: tls, Log: log})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()

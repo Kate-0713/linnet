@@ -35,9 +35,11 @@ import (
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/departments"
+	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
+	"github.com/kate-0713/linnet/internal/secretbox"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
@@ -148,9 +150,14 @@ func run(args []string, log *slog.Logger) error {
 	recurringSvc := recurring.NewService(db, ticketSvc, rbacStore, nil, log)
 	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
 	go runSchedules(ctx, recurringSvc, log)
-	// Delivers outbox events to sinks (ADR 15). None are registered yet:
-	// webhooks, Matrix and email arrive as sinks in v2.
+	// Delivers outbox events to sinks (ADR 15): webhooks (ADR 17).
+	box, err := secretbox.New(cfg.SecretKey)
+	if err != nil {
+		return err
+	}
+	notifySvc := notify.NewService(db, box, settingsSvc.PrivateDestinations, nil)
 	dispatcher := outbox.NewDispatcher(db, outbox.Config{}, log)
+	dispatcher.Register(notifySvc.Sink())
 	outboxDone := make(chan struct{})
 	go func() {
 		defer close(outboxDone)
@@ -176,6 +183,7 @@ func run(args []string, log *slog.Logger) error {
 		Recurring:     recurringSvc,
 		SSO:           ssoSvc,
 		SLA:           slaSvc,
+		Notify:        notifySvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)

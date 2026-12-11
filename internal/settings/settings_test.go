@@ -58,3 +58,40 @@ func TestTimezone(t *testing.T) {
 		t.Errorf("fallback = %v, %v", loc, err)
 	}
 }
+
+func TestPrivateDestinations(t *testing.T) {
+	t.Parallel()
+	pool := storetest.New(t)
+	ctx := context.Background()
+	svc := settings.NewService(pool)
+	actor := audit.Actor{Username: "admin"}
+
+	if ps, err := svc.PrivateDestinations(ctx); err != nil || len(ps) != 0 {
+		t.Fatalf("default = %v, %v", ps, err)
+	}
+	for _, bad := range [][]string{
+		{"not-an-ip"}, {"10.0.0.0/7"}, {"0.0.0.0/0"}, {"fd00::/8"}, {"192.168.1.0/33"}, {"example.com"},
+	} {
+		_, err := svc.SetPrivateDestinations(ctx, actor, bad)
+		var fe validate.FieldErrors
+		if !errors.As(err, &fe) {
+			t.Errorf("SetPrivateDestinations(%v) err = %v", bad, err)
+		}
+	}
+	got, err := svc.SetPrivateDestinations(ctx, actor, []string{" 192.168.1.7/24 ", "10.0.0.5", "fd00:1::/64", "10.0.0.5/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"192.168.1.0/24", "10.0.0.5/32", "fd00:1::/64"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i].String() != want[i] {
+			t.Errorf("[%d] = %s, want %s", i, got[i], want[i])
+		}
+	}
+	if again, _ := svc.PrivateDestinations(ctx); len(again) != 3 {
+		t.Errorf("reloaded %v", again)
+	}
+}

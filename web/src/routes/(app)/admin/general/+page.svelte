@@ -20,6 +20,36 @@
 	let notice = $state('');
 	let saving = $state(false);
 
+	// Private networks webhooks may reach (ADR 17), one per line.
+	let destinations = $state('');
+	let savedDestinations = $state('');
+	$effect(() => {
+		destinations = savedDestinations = data.privateDestinations.join('\n');
+	});
+	let destError = $state('');
+	let destNotice = $state('');
+	let savingDest = $state(false);
+	async function saveDestinations(e: SubmitEvent) {
+		e.preventDefault();
+		savingDest = true;
+		destError = destNotice = '';
+		const list = destinations
+			.split(/[\s,]+/)
+			.map((x) => x.trim())
+			.filter(Boolean);
+		try {
+			const r = await api<{ private_destinations: string[] }>('PUT', '/settings/private-destinations', {
+				private_destinations: list
+			});
+			destinations = savedDestinations = r.private_destinations.join('\n');
+			destNotice = 'Saved.';
+		} catch (e) {
+			destError = e instanceof ApiError ? (Object.values(e.fields)[0] ?? e.detail ?? e.message) : String(e);
+		} finally {
+			savingDest = false;
+		}
+	}
+
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
 		saving = true;
@@ -58,7 +88,38 @@
 	</div>
 </form>
 
+<form class="card padded general" onsubmit={saveDestinations} aria-labelledby="pd-title">
+	<h2 id="pd-title">Webhooks on your network</h2>
+	{#if destError}<Alert>{destError}</Alert>{/if}
+	{#if destNotice}<Alert tone="success">{destNotice}</Alert>{/if}
+	<label class="field-label">
+		Allowed private addresses
+		<textarea rows="4" bind:value={destinations} placeholder="192.168.10.0/24"></textarea>
+		<span class="help">
+			Webhooks can't reach private, loopback or link-local addresses unless they're listed here, one address
+			or range per line (no wider than /8, or /16 for IPv6). Keep it to the hosts that receive webhooks.
+		</span>
+	</label>
+	<div class="form-actions">
+		<Button
+			type="submit"
+			variant="primary"
+			loading={savingDest}
+			disabled={destinations === savedDestinations}
+		>
+			Save addresses
+		</Button>
+	</div>
+</form>
+
 <style>
+	.general + .general {
+		margin-top: 16px;
+	}
+	textarea {
+		font-family: var(--mono);
+		font-size: 13px;
+	}
 	.general {
 		max-width: 560px;
 	}

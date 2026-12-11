@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/kate-0713/linnet/internal/settings"
@@ -59,4 +60,45 @@ func (h *settingsHandlers) update(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, settingsJSON{Timezone: st.Timezone, UpdatedAt: st.UpdatedAt.UTC()})
 	}
+}
+
+func prefixStrings(ps []netip.Prefix) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = p.String()
+	}
+	return out
+}
+
+// GET /api/v1/settings/private-destinations   (system admins)
+func (h *settingsHandlers) privateDestinations(w http.ResponseWriter, r *http.Request) {
+	ps, err := h.svc.PrivateDestinations(r.Context())
+	if err != nil {
+		h.log.Error("private destinations", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"private_destinations": prefixStrings(ps)})
+}
+
+// PUT /api/v1/settings/private-destinations  {private_destinations: ["192.168.1.0/24"]}
+func (h *settingsHandlers) setPrivateDestinations(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		PrivateDestinations []string `json:"private_destinations"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	ps, err := h.svc.SetPrivateDestinations(r.Context(), actorFrom(r), in.PrivateDestinations)
+	var fe validate.FieldErrors
+	switch {
+	case errors.As(err, &fe):
+		writeValidation(w, fe)
+		return
+	case err != nil:
+		h.log.Error("set private destinations", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"private_destinations": prefixStrings(ps)})
 }

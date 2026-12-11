@@ -8,6 +8,8 @@ package settingsdb
 import (
 	"context"
 	"time"
+
+	"github.com/kate-0713/linnet/internal/store"
 )
 
 const getSettings = `-- name: GetSettings :one
@@ -24,6 +26,26 @@ func (q *Queries) GetSettings(ctx context.Context) (GetSettingsRow, error) {
 	var i GetSettingsRow
 	err := row.Scan(&i.Timezone, &i.UpdatedAt)
 	return i, err
+}
+
+const privateDestinations = `-- name: PrivateDestinations :one
+SELECT private_destinations FROM instance_settings WHERE id = 1
+`
+
+func (q *Queries) PrivateDestinations(ctx context.Context) (store.StringList, error) {
+	row := q.db.QueryRowContext(ctx, privateDestinations)
+	var private_destinations store.StringList
+	err := row.Scan(&private_destinations)
+	return private_destinations, err
+}
+
+const setPrivateDestinations = `-- name: SetPrivateDestinations :exec
+UPDATE instance_settings SET private_destinations = ?1 WHERE id = 1
+`
+
+func (q *Queries) SetPrivateDestinations(ctx context.Context, privateDestinations store.StringList) error {
+	_, err := q.db.ExecContext(ctx, setPrivateDestinations, privateDestinations)
+	return err
 }
 
 const setTimezone = `-- name: SetTimezone :exec

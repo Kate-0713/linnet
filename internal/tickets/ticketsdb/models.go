@@ -121,10 +121,11 @@ type Identity struct {
 }
 
 type InstanceSetting struct {
-	ID        int64
-	Timezone  string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID                  int64
+	Timezone            string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	PrivateDestinations store.StringList
 }
 
 type Membership struct {
@@ -458,4 +459,18 @@ type UserGlobalRole struct {
 	RoleScope string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+type Webhook struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	Name         string
+	Kind         string
+	Url          string
+	Secret       []byte
+	Events       store.StringList
+	Internal     bool
+	Active       bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }

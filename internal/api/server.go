@@ -16,6 +16,7 @@ import (
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/departments"
+	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
@@ -41,6 +42,7 @@ type Deps struct {
 	Recurring   *recurring.Service
 	SSO         *sso.Service
 	SLA         *sla.Service
+	Notify      *notify.Service
 	// Web serves the UI at every non-API path. Nil: API only.
 	Web http.Handler
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
@@ -66,6 +68,7 @@ func NewHandler(d Deps) http.Handler {
 	rech := &recurringHandlers{svc: d.Recurring, log: d.Log}
 	calh := &calendarsHandlers{svc: d.SLA, log: d.Log, now: time.Now}
 	slah := &slaHandlers{svc: d.SLA, log: d.Log}
+	whh := &webhooksHandlers{svc: d.Notify, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -128,6 +131,14 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("PUT /api/v1/departments/{dept}/sla-policies/order", dept(rbac.DeptAdmin, slah.reorder))
 	mux.Handle("PATCH /api/v1/departments/{dept}/sla-policies/{id}", dept(rbac.DeptAdmin, slah.update))
 	mux.Handle("DELETE /api/v1/departments/{dept}/sla-policies/{id}", dept(rbac.DeptAdmin, slah.remove))
+	// Webhooks: department admins (ADR 17).
+	mux.Handle("GET /api/v1/departments/{dept}/webhooks", dept(rbac.DeptAdmin, whh.list))
+	mux.Handle("POST /api/v1/departments/{dept}/webhooks", dept(rbac.DeptAdmin, whh.create))
+	mux.Handle("PATCH /api/v1/departments/{dept}/webhooks/{id}", dept(rbac.DeptAdmin, whh.update))
+	mux.Handle("DELETE /api/v1/departments/{dept}/webhooks/{id}", dept(rbac.DeptAdmin, whh.remove))
+	mux.Handle("POST /api/v1/departments/{dept}/webhooks/{id}/rotate-secret", dept(rbac.DeptAdmin, whh.rotate))
+	mux.Handle("POST /api/v1/departments/{dept}/webhooks/{id}/test", dept(rbac.DeptAdmin, whh.test))
+	mux.Handle("GET /api/v1/departments/{dept}/webhooks/{id}/deliveries", dept(rbac.DeptAdmin, whh.deliveries))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.mappings))
 	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings/providers", dept(rbac.DeptAdmin, dh.mappingProviders))
@@ -137,6 +148,9 @@ func NewHandler(d Deps) http.Handler {
 	sh := &settingsHandlers{svc: d.Settings, log: d.Log}
 	mux.HandleFunc("GET /api/v1/settings", sh.get)
 	mux.Handle("PATCH /api/v1/settings", admin(sh.update))
+	// Not in GET /settings: it describes the internal network.
+	mux.Handle("GET /api/v1/settings/private-destinations", admin(sh.privateDestinations))
+	mux.Handle("PUT /api/v1/settings/private-destinations", admin(sh.setPrivateDestinations))
 
 	// Identity providers.
 	mux.Handle("GET /api/v1/auth-providers", admin(ph.list))

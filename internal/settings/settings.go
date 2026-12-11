@@ -8,11 +8,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/settings/settingsdb"
+	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -98,4 +101,71 @@ func (s *Service) SetTimezone(ctx context.Context, actor audit.Actor, name strin
 		return Settings{}, err
 	}
 	return s.Get(ctx)
+}
+
+// MaxPrivateDestinations bounds the allowlist.
+const MaxPrivateDestinations = 50
+
+// PrivateDestinations are the private networks outgoing webhooks may
+// reach (ADR 17). Everything special-purpose is refused unless listed.
+func (s *Service) PrivateDestinations(ctx context.Context) ([]netip.Prefix, error) {
+	raw, err := s.q.PrivateDestinations(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load private destinations: %w", err)
+	}
+	out := make([]netip.Prefix, 0, len(raw))
+	for _, x := range raw {
+		p, err := ParseDestination(x)
+		if err != nil {
+			continue // validated on write
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// ParseDestination reads a CIDR, or a single address (as a /32 or /128).
+func ParseDestination(s string) (netip.Prefix, error) {
+	s = strings.TrimSpace(s)
+	if p, err := netip.ParsePrefix(s); err == nil {
+		return p.Masked(), nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%q is not an address or CIDR range", s)
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+// SetPrivateDestinations replaces the allowlist (system admins).
+func (s *Service) SetPrivateDestinations(ctx context.Context, actor audit.Actor, in []string) ([]netip.Prefix, error) {
+	if len(in) > MaxPrivateDestinations {
+		return nil, validate.FieldErrors{"private_destinations": fmt.Sprintf("at most %d", MaxPrivateDestinations)}
+	}
+	list := store.StringList{}
+	var out []netip.Prefix
+	for _, x := range in {
+		p, err := ParseDestination(x)
+		if err != nil {
+			return nil, validate.FieldErrors{"private_destinations": err.Error()}
+		}
+		if p.Bits() < 8 && p.Addr().Is4() || p.Bits() < 16 && p.Addr().Is6() {
+			return nil, validate.FieldErrors{"private_destinations": fmt.Sprintf("%s is too wide", p)}
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+			list = append(list, p.String())
+		}
+	}
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
+		if err := s.q.WithTx(tx).SetPrivateDestinations(ctx, list); err != nil {
+			return fmt.Errorf("save private destinations: %w", err)
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor: actor, Action: "settings.private_destinations_changed", TargetType: "instance",
+			Details: map[string]any{"private_destinations": list},
+		})
+	})
+	return out, err
 }

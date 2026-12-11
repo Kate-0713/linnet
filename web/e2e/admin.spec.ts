@@ -14,7 +14,7 @@ test('the instance timezone saves', async ({ page }) => {
 	const errors = watchErrors(page);
 	await page.goto('/admin/general');
 	await page.locator('main select').first().selectOption('Europe/London');
-	const save = page.getByRole('button', { name: 'Save' });
+	const save = page.getByRole('button', { name: 'Save', exact: true });
 	if (await save.isEnabled()) await save.click(); // disabled when unchanged
 	await expect(save).toBeDisabled();
 	await page.reload();

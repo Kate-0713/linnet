@@ -4,6 +4,10 @@
 import { api } from '#lib/api.ts';
 import type { PageLoad } from './$types';
 
-export const load: PageLoad = async () => ({
-	settings: await api<{ timezone: string; updated_at: string }>('GET', '/settings')
-});
+export const load: PageLoad = async () => {
+	const [settings, pd] = await Promise.all([
+		api<{ timezone: string; updated_at: string }>('GET', '/settings'),
+		api<{ private_destinations: string[] }>('GET', '/settings/private-destinations')
+	]);
+	return { settings, privateDestinations: pd.private_destinations };
+};

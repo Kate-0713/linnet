@@ -39,6 +39,7 @@ import (
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
+	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
 	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/tickets"
@@ -171,6 +172,7 @@ func run(args []string, log *slog.Logger) error {
 		Settings:      settingsSvc,
 		Recurring:     recurringSvc,
 		SSO:           ssoSvc,
+		SLA:           sla.NewService(db, nil),
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)

@@ -30,6 +30,8 @@ type departmentJSON struct {
 	AutoCloseDays int       `json:"auto_close_days"`
 	Archived      bool      `json:"archived"`
 	CreatedAt     time.Time `json:"created_at"`
+	// The business calendar its SLA clocks count; null: round the clock.
+	BusinessCalendarID *uuid.UUID `json:"business_calendar_id"`
 	// MyPermissions, on single-department responses, tells the UI what the
 	// caller may do there.
 	MyPermissions []string `json:"my_permissions,omitempty"`
@@ -39,6 +41,7 @@ func toDepartmentJSON(d departments.Department) departmentJSON {
 	return departmentJSON{
 		ID: d.ID.String(), Name: d.Name, Slug: d.Slug, TicketPrefix: d.TicketPrefix,
 		AutoCloseDays: d.AutoCloseDays, Archived: d.Archived, CreatedAt: d.CreatedAt.UTC(),
+		BusinessCalendarID: d.BusinessCalendarID,
 	}
 }
 
@@ -169,14 +172,22 @@ func (h *departmentsHandlers) update(w http.ResponseWriter, r *http.Request) {
 		Slug          *string `json:"slug"`
 		TicketPrefix  *string `json:"ticket_prefix"`
 		AutoCloseDays *int    `json:"auto_close_days"`
+		// null: round the clock
+		BusinessCalendarID optional[uuid.UUID] `json:"business_calendar_id"`
 	}
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
 	c := caller(r)
-	d, err := h.svc.Update(r.Context(), actorFrom(r), c.Perms.Has(rbac.SystemAdmin), c.DepartmentID, departments.Patch{
-		Name: in.Name, Slug: in.Slug, TicketPrefix: in.TicketPrefix, AutoCloseDays: in.AutoCloseDays,
-	})
+	p := departments.Patch{Name: in.Name, Slug: in.Slug, TicketPrefix: in.TicketPrefix, AutoCloseDays: in.AutoCloseDays}
+	if in.BusinessCalendarID.Set {
+		v := uuid.NullUUID{}
+		if id := in.BusinessCalendarID.ptr(); id != nil {
+			v = uuid.NullUUID{UUID: *id, Valid: true}
+		}
+		p.BusinessCalendar = &v
+	}
+	d, err := h.svc.Update(r.Context(), actorFrom(r), c.Perms.Has(rbac.SystemAdmin), c.DepartmentID, p)
 	if err != nil {
 		h.writeError(w, err, "update department")
 		return

@@ -25,6 +25,7 @@ const pages = [
 	'/account/security',
 	'/admin/general',
 	'/admin/departments',
+	'/admin/calendars',
 	'/admin/users',
 	'/admin/roles',
 	'/admin/providers'

@@ -49,6 +49,7 @@ sql:
           # Nullable IDs.
           - {column: account_tokens.created_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: audit_log.actor_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: departments.business_calendar_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: audit_log.target_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: identities.auth_provider_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: recurring_schedules.last_ticket_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -106,6 +107,9 @@ sql:
           - {column: ticket_events.before, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: ticket_events.after, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: outbox_events.payload, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: business_calendars.hours, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: business_calendars.regions, go_type: github.com/kate-0713/linnet/internal/store.StringList}
+          - {column: business_calendars.dates, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: roles.permissions, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: roles.builtin_baseline, go_type: github.com/kate-0713/linnet/internal/store.StringList}
 
@@ -197,5 +201,14 @@ sql:
       go:
         package: outboxdb
         out: internal/outbox/outboxdb
+        emit_pointers_for_null_types: true
+        overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/sla/queries.sql
+    gen:
+      go:
+        package: sladb
+        out: internal/sla/sladb
         emit_pointers_for_null_types: true
         overrides: *overrides

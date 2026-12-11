@@ -73,6 +73,9 @@ type Department struct {
 	Archived      bool
 	HasTickets    bool
 	CreatedAt     time.Time
+	// BusinessCalendarID is the hours its SLA clocks count; nil: round
+	// the clock.
+	BusinessCalendarID *uuid.UUID
 }
 
 // Input is a new department.
@@ -159,6 +162,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (Department, error) {
 	return Department{
 		ID: r.ID, Name: r.Name, Slug: r.Slug, TicketPrefix: r.TicketPrefix, AutoCloseDays: int(r.AutoCloseDays),
 		Archived: r.ArchivedAt != nil, HasTickets: r.HasTickets, CreatedAt: r.CreatedAt,
+		BusinessCalendarID: ptrID(r.BusinessCalendarID),
 	}, nil
 }
 
@@ -173,6 +177,7 @@ func (s *Service) ListAll(ctx context.Context, includeArchived bool) ([]Departme
 		out[i] = Department{
 			ID: r.ID, Name: r.Name, Slug: r.Slug, TicketPrefix: r.TicketPrefix,
 			AutoCloseDays: int(r.AutoCloseDays), Archived: r.ArchivedAt != nil, CreatedAt: r.CreatedAt,
+			BusinessCalendarID: ptrID(r.BusinessCalendarID),
 		}
 	}
 	return out, nil
@@ -185,6 +190,9 @@ type Patch struct {
 	Slug          *string
 	TicketPrefix  *string
 	AutoCloseDays *int
+	// BusinessCalendar, when non-nil, sets the calendar (Valid false:
+	// none, round the clock).
+	BusinessCalendar *uuid.NullUUID
 }
 
 // Update applies p. isSystemAdmin says whether the actor may change the
@@ -212,6 +220,7 @@ func (s *Service) Update(ctx context.Context, actor audit.Actor, isSystemAdmin b
 		}
 		next := departmentsdb.UpdateDepartmentParams{
 			ID: id, Name: cur.Name, Slug: cur.Slug, TicketPrefix: cur.TicketPrefix, AutoCloseDays: cur.AutoCloseDays,
+			BusinessCalendarID: cur.BusinessCalendarID,
 		}
 		before, after := map[string]any{}, map[string]any{}
 		set := func(key string, old, new any) { before[key], after[key] = old, new }
@@ -234,10 +243,17 @@ func (s *Service) Update(ctx context.Context, actor audit.Actor, isSystemAdmin b
 			set("auto_close_days", cur.AutoCloseDays, *p.AutoCloseDays)
 			next.AutoCloseDays = int64(*p.AutoCloseDays)
 		}
+		if p.BusinessCalendar != nil && *p.BusinessCalendar != cur.BusinessCalendarID {
+			set("business_calendar_id", nullID(cur.BusinessCalendarID), nullID(*p.BusinessCalendar))
+			next.BusinessCalendarID = *p.BusinessCalendar
+		}
 		if len(after) == 0 {
 			return nil
 		}
 		if err := q.UpdateDepartment(ctx, next); err != nil {
+			if store.ConstraintOf(err) == store.ForeignKey {
+				return validate.FieldErrors{"business_calendar_id": "unknown calendar"}
+			}
 			return uniqueField(err, deptUnique)
 		}
 		return audit.Record(ctx, tx, audit.Entry{
@@ -277,4 +293,18 @@ func (s *Service) SetArchived(ctx context.Context, actor audit.Actor, id uuid.UU
 		}
 		return audit.Record(ctx, tx, audit.Entry{Actor: actor, Action: action, TargetType: "department", TargetID: id})
 	})
+}
+
+func ptrID(n uuid.NullUUID) *uuid.UUID {
+	if !n.Valid {
+		return nil
+	}
+	return &n.UUID
+}
+
+func nullID(n uuid.NullUUID) any {
+	if !n.Valid {
+		return nil
+	}
+	return n.UUID
 }

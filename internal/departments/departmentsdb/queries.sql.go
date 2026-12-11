@@ -97,21 +97,22 @@ func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCa
 }
 
 const getDepartment = `-- name: GetDepartment :one
-SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.created_at,
+SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.created_at, d.business_calendar_id,
        CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
 FROM departments d
 WHERE d.id = ?1
 `
 
 type GetDepartmentRow struct {
-	ID            uuid.UUID
-	Name          string
-	Slug          string
-	TicketPrefix  string
-	AutoCloseDays int64
-	ArchivedAt    *time.Time
-	CreatedAt     time.Time
-	HasTickets    bool
+	ID                 uuid.UUID
+	Name               string
+	Slug               string
+	TicketPrefix       string
+	AutoCloseDays      int64
+	ArchivedAt         *time.Time
+	CreatedAt          time.Time
+	BusinessCalendarID uuid.NullUUID
+	HasTickets         bool
 }
 
 func (q *Queries) GetDepartment(ctx context.Context, id uuid.UUID) (GetDepartmentRow, error) {
@@ -125,6 +126,7 @@ func (q *Queries) GetDepartment(ctx context.Context, id uuid.UUID) (GetDepartmen
 		&i.AutoCloseDays,
 		&i.ArchivedAt,
 		&i.CreatedAt,
+		&i.BusinessCalendarID,
 		&i.HasTickets,
 	)
 	return i, err
@@ -326,20 +328,21 @@ func (q *Queries) InsertTag(ctx context.Context, arg InsertTagParams) error {
 }
 
 const listAllDepartments = `-- name: ListAllDepartments :many
-SELECT id, name, slug, ticket_prefix, auto_close_days, archived_at, created_at
+SELECT id, name, slug, ticket_prefix, auto_close_days, archived_at, created_at, business_calendar_id
 FROM departments
 WHERE CAST(?1 AS BOOLEAN) OR archived_at IS NULL
 ORDER BY name
 `
 
 type ListAllDepartmentsRow struct {
-	ID            uuid.UUID
-	Name          string
-	Slug          string
-	TicketPrefix  string
-	AutoCloseDays int64
-	ArchivedAt    *time.Time
-	CreatedAt     time.Time
+	ID                 uuid.UUID
+	Name               string
+	Slug               string
+	TicketPrefix       string
+	AutoCloseDays      int64
+	ArchivedAt         *time.Time
+	CreatedAt          time.Time
+	BusinessCalendarID uuid.NullUUID
 }
 
 func (q *Queries) ListAllDepartments(ctx context.Context, includeArchived bool) ([]ListAllDepartmentsRow, error) {
@@ -359,6 +362,7 @@ func (q *Queries) ListAllDepartments(ctx context.Context, includeArchived bool) 
 			&i.AutoCloseDays,
 			&i.ArchivedAt,
 			&i.CreatedAt,
+			&i.BusinessCalendarID,
 		); err != nil {
 			return nil, err
 		}
@@ -605,20 +609,21 @@ func (q *Queries) ListTags(ctx context.Context, arg ListTagsParams) ([]ListTagsR
 }
 
 const lockDepartment = `-- name: LockDepartment :one
-SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at,
+SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.business_calendar_id,
        CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
 FROM departments d
 WHERE d.id = ?1
 `
 
 type LockDepartmentRow struct {
-	ID            uuid.UUID
-	Name          string
-	Slug          string
-	TicketPrefix  string
-	AutoCloseDays int64
-	ArchivedAt    *time.Time
-	HasTickets    bool
+	ID                 uuid.UUID
+	Name               string
+	Slug               string
+	TicketPrefix       string
+	AutoCloseDays      int64
+	ArchivedAt         *time.Time
+	BusinessCalendarID uuid.NullUUID
+	HasTickets         bool
 }
 
 func (q *Queries) LockDepartment(ctx context.Context, id uuid.UUID) (LockDepartmentRow, error) {
@@ -631,6 +636,7 @@ func (q *Queries) LockDepartment(ctx context.Context, id uuid.UUID) (LockDepartm
 		&i.TicketPrefix,
 		&i.AutoCloseDays,
 		&i.ArchivedAt,
+		&i.BusinessCalendarID,
 		&i.HasTickets,
 	)
 	return i, err
@@ -726,16 +732,18 @@ func (q *Queries) UpdateCategory(ctx context.Context, arg UpdateCategoryParams) 
 
 const updateDepartment = `-- name: UpdateDepartment :exec
 UPDATE departments
-SET name = ?1, slug = ?2, ticket_prefix = ?3, auto_close_days = ?4
-WHERE id = ?5
+SET name = ?1, slug = ?2, ticket_prefix = ?3, auto_close_days = ?4,
+    business_calendar_id = ?5
+WHERE id = ?6
 `
 
 type UpdateDepartmentParams struct {
-	Name          string
-	Slug          string
-	TicketPrefix  string
-	AutoCloseDays int64
-	ID            uuid.UUID
+	Name               string
+	Slug               string
+	TicketPrefix       string
+	AutoCloseDays      int64
+	BusinessCalendarID uuid.NullUUID
+	ID                 uuid.UUID
 }
 
 func (q *Queries) UpdateDepartment(ctx context.Context, arg UpdateDepartmentParams) error {
@@ -744,6 +752,7 @@ func (q *Queries) UpdateDepartment(ctx context.Context, arg UpdateDepartmentPara
 		arg.Slug,
 		arg.TicketPrefix,
 		arg.AutoCloseDays,
+		arg.BusinessCalendarID,
 		arg.ID,
 	)
 	return err

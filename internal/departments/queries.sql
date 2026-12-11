@@ -2,26 +2,27 @@
 INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (@id, @name, @slug, @ticket_prefix);
 
 -- name: GetDepartment :one
-SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.created_at,
+SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.created_at, d.business_calendar_id,
        CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
 FROM departments d
 WHERE d.id = @id;
 
 -- name: LockDepartment :one
-SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at,
+SELECT d.id, d.name, d.slug, d.ticket_prefix, d.auto_close_days, d.archived_at, d.business_calendar_id,
        CAST(EXISTS (SELECT 1 FROM ticket_counters c WHERE c.department_id = d.id) AS BOOLEAN) AS has_tickets
 FROM departments d
 WHERE d.id = @id;
 
 -- name: ListAllDepartments :many
-SELECT id, name, slug, ticket_prefix, auto_close_days, archived_at, created_at
+SELECT id, name, slug, ticket_prefix, auto_close_days, archived_at, created_at, business_calendar_id
 FROM departments
 WHERE CAST(@include_archived AS BOOLEAN) OR archived_at IS NULL
 ORDER BY name;
 
 -- name: UpdateDepartment :exec
 UPDATE departments
-SET name = @name, slug = @slug, ticket_prefix = @ticket_prefix, auto_close_days = @auto_close_days
+SET name = @name, slug = @slug, ticket_prefix = @ticket_prefix, auto_close_days = @auto_close_days,
+    business_calendar_id = @business_calendar_id
 WHERE id = @id;
 
 -- name: SetDepartmentArchived :exec

@@ -8,6 +8,8 @@ export type DepartmentBrief = { id: string; name: string; slug: string; ticket_p
 export type Department = DepartmentBrief & {
 	auto_close_days: number;
 	archived: boolean;
+	/** The hours SLA clocks count; null: round the clock. */
+	business_calendar_id: string | null;
 	my_permissions: string[];
 };
 

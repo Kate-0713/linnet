@@ -19,6 +19,7 @@ import (
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
+	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
 	"github.com/kate-0713/linnet/internal/tickets"
 )
@@ -39,6 +40,7 @@ type Deps struct {
 	Settings    *settings.Service
 	Recurring   *recurring.Service
 	SSO         *sso.Service
+	SLA         *sla.Service
 	// Web serves the UI at every non-API path. Nil: API only.
 	Web http.Handler
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
@@ -62,6 +64,7 @@ func NewHandler(d Deps) http.Handler {
 	dh := &departmentsHandlers{svc: d.Departments, rbac: d.RBAC, log: d.Log}
 	ph := &providersHandlers{svc: d.SSO, log: d.Log}
 	rech := &recurringHandlers{svc: d.Recurring, log: d.Log}
+	calh := &calendarsHandlers{svc: d.SLA, log: d.Log, now: time.Now}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -87,6 +90,14 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/mfa/recovery-codes", ah.regenerateRecoveryCodes)
 	mux.HandleFunc("POST /api/v1/auth/links/inspect", uh.inspectLink)
 	mux.HandleFunc("POST /api/v1/auth/links/redeem", uh.redeemLink)
+
+	// Business calendars: instance-wide, run by system admins; anyone
+	// signed in may list them (department admins pick one).
+	mux.HandleFunc("GET /api/v1/calendars", calh.list)
+	mux.HandleFunc("GET /api/v1/calendars/regions", calh.regions)
+	mux.Handle("POST /api/v1/calendars", admin(calh.create))
+	mux.Handle("PATCH /api/v1/calendars/{id}", admin(calh.update))
+	mux.Handle("DELETE /api/v1/calendars/{id}", admin(calh.remove))
 
 	// Departments. Creating, archiving and renaming are for system admins;
 	// department admins run members, categories, tags, mappings and settings.

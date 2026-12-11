@@ -19,6 +19,7 @@
 			{ href: '/admin/roles', label: 'Roles' },
 			{ href: '/admin/providers', label: 'Sign-in providers' },
 			{ href: '/admin/departments', label: 'Departments' },
+			{ href: '/admin/calendars', label: 'Business hours' },
 			{ href: '/admin/general', label: 'General' }
 		]}
 	/>

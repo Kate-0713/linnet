@@ -18,7 +18,9 @@
 	let slug = $state('');
 	let prefix = $state('');
 	let autoClose = $state('');
+	let calendarID = $state('');
 	function fill(d: Department) {
+		calendarID = d.business_calendar_id ?? '';
 		name = d.name;
 		slug = d.slug;
 		prefix = d.ticket_prefix;
@@ -36,7 +38,8 @@
 		name !== dept.name ||
 			slug !== dept.slug ||
 			prefix !== dept.ticket_prefix ||
-			autoClose.trim() !== String(dept.auto_close_days)
+			autoClose.trim() !== String(dept.auto_close_days) ||
+			calendarID !== (dept.business_calendar_id ?? '')
 	);
 	let errors = $state<Record<string, string>>({});
 	let error = $state('');
@@ -58,6 +61,7 @@
 		if (slug.trim() !== dept.slug) body.slug = slug.trim();
 		if (prefix.trim().toUpperCase() !== dept.ticket_prefix) body.ticket_prefix = prefix.trim().toUpperCase();
 		if (days !== dept.auto_close_days) body.auto_close_days = days;
+		if (calendarID !== (dept.business_calendar_id ?? '')) body.business_calendar_id = calendarID || null;
 		try {
 			const d = await api<Department>('PATCH', `/departments/${dept.id}`, body);
 			fill(d);
@@ -157,6 +161,18 @@
 			{#if errors.auto_close_days}<span class="field-error">{errors.auto_close_days}</span>{/if}
 			<span class="help" id="auto-close-help">
 				1 to 365. Until then, a reply from the requester reopens a resolved ticket.
+			</span>
+		</label>
+		<label class="field-label">
+			Business hours
+			<select bind:value={calendarID} aria-invalid={errors.business_calendar_id ? 'true' : undefined}>
+				<option value="">Round the clock (24/7)</option>
+				{#each data.calendars as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+			</select>
+			{#if errors.business_calendar_id}<span class="field-error">{errors.business_calendar_id}</span>{/if}
+			<span class="help">
+				The hours SLA clocks count for this department. System admins set calendars up under Administration →
+				Business hours.
 			</span>
 		</label>
 		<div class="form-actions">

@@ -62,6 +62,17 @@ type AuthProvider struct {
 	UpdatedAt      time.Time
 }
 
+type BusinessCalendar struct {
+	ID        uuid.UUID
+	Name      string
+	Timezone  string
+	Hours     store.JSON
+	Regions   store.StringList
+	Dates     store.JSON
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 type Category struct {
 	ID           uuid.UUID
 	DepartmentID uuid.UUID
@@ -72,14 +83,15 @@ type Category struct {
 }
 
 type Department struct {
-	ID            uuid.UUID
-	Name          string
-	Slug          string
-	TicketPrefix  string
-	AutoCloseDays int64
-	ArchivedAt    *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID                 uuid.UUID
+	Name               string
+	Slug               string
+	TicketPrefix       string
+	AutoCloseDays      int64
+	ArchivedAt         *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	BusinessCalendarID uuid.NullUUID
 }
 
 type GroupMapping struct {

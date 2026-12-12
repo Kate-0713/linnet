@@ -97,8 +97,12 @@ func toLinkJSON(l accounts.Link) linkJSON {
 // actorFrom builds the audit actor from the session. Routes using it sit
 // behind Authz, so a session is present.
 func actorFrom(r *http.Request) audit.Actor {
-	sess, _ := SessionFrom(r.Context())
-	return audit.Actor{UserID: sess.UserID, Username: sess.Username, IP: clientMeta(r).IP}
+	p, _ := PrincipalFrom(r.Context())
+	a := audit.Actor{UserID: p.UserID, Username: p.Username, IP: clientMeta(r).IP}
+	if p.Token != nil {
+		a.TokenID = p.Token.TokenID
+	}
+	return a
 }
 
 func (h *usersHandlers) writeError(w http.ResponseWriter, err error, op string) {

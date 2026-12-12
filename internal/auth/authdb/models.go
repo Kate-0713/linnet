@@ -23,6 +23,20 @@ type AccountToken struct {
 	UpdatedAt time.Time
 }
 
+type ApiToken struct {
+	ID         uuid.UUID
+	UserID     uuid.UUID
+	Name       string
+	Prefix     string
+	Hash       []byte
+	Scopes     store.StringList
+	ExpiresAt  *time.Time
+	LastUsedAt *time.Time
+	LastUsedIp string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
 type Attachment struct {
 	ID           uuid.UUID
 	DepartmentID uuid.UUID

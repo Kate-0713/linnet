@@ -102,7 +102,7 @@ func (h *calendarsHandlers) writeError(w http.ResponseWriter, err error, op stri
 
 // GET /api/v1/calendars   (anyone signed in: department admins pick one)
 func (h *calendarsHandlers) list(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireSession(w, r); !ok {
+	if _, ok := requirePrincipal(w, r); !ok {
 		return
 	}
 	cs, err := h.svc.Calendars(r.Context())
@@ -120,7 +120,7 @@ func (h *calendarsHandlers) list(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/calendars/regions: the built-in holiday sets, with this
 // year's and next year's dates.
 func (h *calendarsHandlers) regions(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireSession(w, r); !ok {
+	if _, ok := requirePrincipal(w, r); !ok {
 		return
 	}
 	names := map[calendar.Region]string{

@@ -34,6 +34,7 @@ import (
 	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/tickets"
+	"github.com/kate-0713/linnet/internal/tokens"
 )
 
 const testPassword = "correct horse battery staple"
@@ -111,7 +112,7 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	rec := recurring.NewService(pool, ts, store, now, log)
 	rec.SetDefaultTimezone(st.Location)
 	h := NewHandler(Deps{DB: pool, Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
-		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, SecureCookies: tls, Log: log})
+		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, Tokens: tokens.NewService(pool, now), SecureCookies: tls, Log: log})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()

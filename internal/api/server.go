@@ -23,6 +23,7 @@ import (
 	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
 	"github.com/kate-0713/linnet/internal/tickets"
+	"github.com/kate-0713/linnet/internal/tokens"
 )
 
 // Pinger reports whether a dependency (the database) is reachable.
@@ -43,6 +44,7 @@ type Deps struct {
 	SSO         *sso.Service
 	SLA         *sla.Service
 	Notify      *notify.Service
+	Tokens      *tokens.Service
 	// Web serves the UI at every non-API path. Nil: API only.
 	Web http.Handler
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
@@ -60,7 +62,7 @@ func NewHandler(d Deps) http.Handler {
 	ah := &authHandlers{auth: d.Auth, rbac: d.RBAC, sessions: sessions, log: d.Log}
 	oh := &oidcHandlers{auth: d.Auth, sso: d.SSO, sessions: sessions, log: d.Log}
 	uh := &usersHandlers{acc: d.Accounts, rbac: d.RBAC, log: d.Log}
-	authz := &Authz{Resolver: d.RBAC, User: UserFromSession, Log: d.Log}
+	authz := &Authz{Resolver: d.RBAC, User: UserFromPrincipal, Log: d.Log}
 	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
 	th := &ticketsHandlers{svc: d.Tickets, rbac: d.RBAC, log: d.Log}
 	dh := &departmentsHandlers{svc: d.Departments, rbac: d.RBAC, sla: d.SLA, log: d.Log}
@@ -70,6 +72,7 @@ func NewHandler(d Deps) http.Handler {
 	slah := &slaHandlers{svc: d.SLA, log: d.Log}
 	whh := &webhooksHandlers{svc: d.Notify, log: d.Log}
 	emh := &emailHandlers{svc: d.Notify, log: d.Log}
+	tkh := &tokensHandlers{svc: d.Tokens, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -95,6 +98,14 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/mfa/recovery-codes", ah.regenerateRecoveryCodes)
 	mux.HandleFunc("POST /api/v1/auth/links/inspect", uh.inspectLink)
 	mux.HandleFunc("POST /api/v1/auth/links/redeem", uh.redeemLink)
+
+	// API tokens: your own, from a signed-in session only (a token can't
+	// make tokens). System admins can see and revoke anyone's.
+	mux.HandleFunc("GET /api/v1/tokens", tkh.list)
+	mux.HandleFunc("POST /api/v1/tokens", tkh.create)
+	mux.HandleFunc("DELETE /api/v1/tokens/{id}", tkh.revoke)
+	mux.Handle("GET /api/v1/users/{id}/tokens", admin(tkh.listUser))
+	mux.Handle("DELETE /api/v1/users/{id}/tokens/{token}", admin(tkh.revokeUser))
 
 	// Business calendars: instance-wide, run by system admins; anyone
 	// signed in may list them (department admins pick one).
@@ -234,7 +245,8 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeProblem(w, http.StatusNotFound, "")
 	})
-	api := securityHeaders(cop.Handler(sessions.Middleware(mux)))
+	tokenAuth := &TokenAuth{Tokens: d.Tokens, Log: d.Log}
+	api := securityHeaders(cop.Handler(tokenAuth.Middleware(sessions.Middleware(mux))))
 	if d.Web == nil {
 		return api
 	}

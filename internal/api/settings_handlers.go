@@ -26,7 +26,7 @@ type settingsJSON struct {
 
 // GET /api/v1/settings   (any signed-in user: the UI needs the timezone)
 func (h *settingsHandlers) get(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireSession(w, r); !ok {
+	if _, ok := requirePrincipal(w, r); !ok {
 		return
 	}
 	st, err := h.svc.Get(r.Context())

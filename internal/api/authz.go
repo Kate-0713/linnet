@@ -94,6 +94,8 @@ func (a *Authz) department(perm rbac.Permission, next http.Handler) http.Handler
 			return
 		}
 		perms, err := a.Resolver.PermissionsFor(r.Context(), userID, deptID)
+		p, _ := PrincipalFrom(r.Context())
+		limited := p.limit(perms)
 		switch {
 		case errors.Is(err, rbac.ErrNotFound):
 			writeProblem(w, http.StatusNotFound, "")
@@ -105,11 +107,15 @@ func (a *Authz) department(perm rbac.Permission, next http.Handler) http.Handler
 		case perms.Empty():
 			writeProblem(w, http.StatusNotFound, "")
 			return
-		case perm != "" && !perms.Has(perm):
+		case limited.Empty() || (perm != "" && !limited.Has(perm)):
+			if perm == "" || perms.Has(perm) {
+				writeProblem(w, http.StatusForbidden, "the API token's scopes don't allow this")
+				return
+			}
 			writeProblem(w, http.StatusForbidden, "")
 			return
 		}
-		ctx := context.WithValue(r.Context(), scopeKey{}, Scope{UserID: userID, DepartmentID: deptID, Perms: perms})
+		ctx := context.WithValue(r.Context(), scopeKey{}, Scope{UserID: userID, DepartmentID: deptID, Perms: limited})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -129,6 +135,7 @@ func (a *Authz) Global(perm rbac.Permission, next http.Handler) http.Handler {
 			return
 		}
 		perms, err := a.Resolver.GlobalPermissionsFor(r.Context(), userID)
+		p, _ := PrincipalFrom(r.Context())
 		switch {
 		case errors.Is(err, rbac.ErrNotFound):
 			writeProblem(w, http.StatusUnauthorized, "")
@@ -139,6 +146,9 @@ func (a *Authz) Global(perm rbac.Permission, next http.Handler) http.Handler {
 			return
 		case !perms.Has(perm):
 			writeProblem(w, http.StatusForbidden, "")
+			return
+		case !p.limit(perms).Has(perm):
+			writeProblem(w, http.StatusForbidden, "the API token's scopes don't allow this")
 			return
 		}
 		next.ServeHTTP(w, r)

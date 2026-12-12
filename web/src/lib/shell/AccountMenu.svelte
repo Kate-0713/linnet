@@ -65,6 +65,9 @@
 			<DropdownMenu.Item class="menu-item" onSelect={() => goto('/account/security')}>
 				Security
 			</DropdownMenu.Item>
+			<DropdownMenu.Item class="menu-item" onSelect={() => goto('/account/tokens')}>
+				API tokens
+			</DropdownMenu.Item>
 			<DropdownMenu.Item class="menu-item" onSelect={signOut}>Sign out</DropdownMenu.Item>
 		</DropdownMenu.Content>
 	</DropdownMenu.Portal>

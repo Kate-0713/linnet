@@ -85,12 +85,12 @@ func pathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, b
 // The departments the caller can open. ?archived=true (system admins only)
 // lists every department, archived ones included.
 func (h *departmentsHandlers) list(w http.ResponseWriter, r *http.Request) {
-	sess, ok := requireSession(w, r)
+	sess, ok := requirePrincipal(w, r)
 	if !ok {
 		return
 	}
 	if r.URL.Query().Get("archived") == "true" {
-		perms, err := h.rbac.GlobalPermissionsFor(r.Context(), sess.UserID)
+		perms, err := globalPerms(r, h.rbac)
 		if err != nil || !perms.Has(rbac.SystemAdmin) {
 			writeProblem(w, http.StatusForbidden, "only system admins can list archived departments")
 			return

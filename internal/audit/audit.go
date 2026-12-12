@@ -23,6 +23,9 @@ type Actor struct {
 	UserID   uuid.UUID
 	Username string
 	IP       string
+	// TokenID is set when the actor used an API token; it's recorded in
+	// the entry's details as via_token.
+	TokenID uuid.UUID
 }
 
 // Entry is one audit record.
@@ -37,6 +40,14 @@ type Entry struct {
 // Record writes e using db, which should be the transaction doing the work.
 func Record(ctx context.Context, db auditdb.DBTX, e Entry) error {
 	details := []byte("{}")
+	if e.Actor.TokenID != uuid.Nil {
+		d := make(map[string]any, len(e.Details)+1)
+		for k, v := range e.Details {
+			d[k] = v
+		}
+		d["via_token"] = e.Actor.TokenID
+		e.Details = d
+	}
 	if len(e.Details) > 0 {
 		b, err := json.Marshal(e.Details)
 		if err != nil {

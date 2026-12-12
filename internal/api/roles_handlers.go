@@ -70,7 +70,7 @@ func (h *rolesHandlers) writeError(w http.ResponseWriter, err error, op string) 
 
 // GET /api/v1/roles   (any signed-in user: department admins pick roles)
 func (h *rolesHandlers) list(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireSession(w, r); !ok {
+	if _, ok := requirePrincipal(w, r); !ok {
 		return
 	}
 	rs, err := h.rbac.ListRoles(r.Context())

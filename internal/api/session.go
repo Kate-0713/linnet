@@ -61,6 +61,10 @@ func safeMethod(m string) bool {
 // through; handlers that need one reject them.
 func (s *Sessions) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := PrincipalFrom(r.Context()); ok && p.Token != nil {
+			next.ServeHTTP(w, r) // an API token request: the cookie doesn't count
+			return
+		}
 		c, err := r.Cookie(s.cookieName())
 		if err != nil || c.Value == "" {
 			next.ServeHTTP(w, r)
@@ -88,7 +92,8 @@ func (s *Sessions) Middleware(next http.Handler) http.Handler {
 			writeProblem(w, http.StatusForbidden, "MFA enrolment required: set up an authenticator app first")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess)))
+		r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess))
+		next.ServeHTTP(w, withPrincipal(r, Principal{UserID: sess.UserID, Username: sess.Username}))
 	})
 }
 

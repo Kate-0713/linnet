@@ -1,6 +1,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Kate O'Grady -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
+	import TokenList from '#lib/admin/TokenList.svelte';
+	import type { ApiToken } from '#lib/tokens.ts';
 	import { Dialog, DropdownMenu } from 'bits-ui';
 	import { goto, invalidate } from '$app/navigation';
 	import { api, ApiError } from '#lib/api.ts';
@@ -158,6 +160,35 @@
 			}
 		});
 
+	// API tokens: see and revoke anyone's.
+	let tokensFor = $state<AdminUser | null>(null);
+	let tokensOpen = $state(false);
+	let userTokens = $state<ApiToken[]>([]);
+	let tokensError = $state('');
+	async function loadTokens(u: AdminUser) {
+		tokensError = '';
+		try {
+			userTokens = (await api<{ items: ApiToken[] }>('GET', `/users/${u.id}/tokens`)).items;
+		} catch (e) {
+			tokensError = e instanceof ApiError ? e.detail || e.message : String(e);
+		}
+	}
+	async function showTokens(u: AdminUser) {
+		tokensFor = u;
+		userTokens = [];
+		tokensOpen = true;
+		await loadTokens(u);
+	}
+	async function revokeToken(t: ApiToken) {
+		if (!tokensFor) return;
+		try {
+			await api('DELETE', `/users/${tokensFor.id}/tokens/${t.id}`);
+		} catch (e) {
+			tokensError = e instanceof ApiError ? e.detail || e.message : String(e);
+		}
+		await loadTokens(tokensFor);
+	}
+
 	// Global roles.
 	let rolesFor = $state<AdminUser | null>(null);
 	let rolesOpen = $state(false);
@@ -292,6 +323,9 @@
 									<DropdownMenu.Item class="menu-item" onSelect={() => editRoles(u)}>
 										Global roles…
 									</DropdownMenu.Item>
+									<DropdownMenu.Item class="menu-item" onSelect={() => showTokens(u)}>
+										API tokens…
+									</DropdownMenu.Item>
 									{#if u.id !== me}
 										<DropdownMenu.Separator class="menu-separator" />
 										{#if u.status === 'deactivated'}
@@ -385,6 +419,23 @@
 					<Button type="submit" variant="primary" loading={savingRoles}>Save</Button>
 				</div>
 			</form>
+		</Dialog.Content>
+	</Dialog.Portal>
+</Dialog.Root>
+
+<Dialog.Root bind:open={tokensOpen}>
+	<Dialog.Portal>
+		<Dialog.Overlay class="overlay" />
+		<Dialog.Content class="dialog wide">
+			<Dialog.Title class="dialog-title">API tokens of {tokensFor?.display_name}</Dialog.Title>
+			<Dialog.Description class="dialog-desc">
+				Revoking stops a token at once. Deactivating the user stops all of them.
+			</Dialog.Description>
+			{#if tokensError}<Alert>{tokensError}</Alert>{/if}
+			<TokenList tokens={userTokens} onrevoke={revokeToken} />
+			<div class="dialog-actions">
+				<Dialog.Close type="button" class="btn-plain">Close</Dialog.Close>
+			</div>
 		</Dialog.Content>
 	</Dialog.Portal>
 </Dialog.Root>

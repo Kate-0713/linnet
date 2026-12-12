@@ -78,7 +78,11 @@ export default async function globalSetup(config: FullConfig) {
 			[tech, 'technician'],
 			[requester, 'requester']
 		] as const) {
-			const { link } = await call('POST', '/users', { username: who.username, display_name: who.name });
+			const { link } = await call('POST', '/users', {
+				username: who.username,
+				display_name: who.name,
+				email: `${who.username}@example.test`
+			});
 			const token = new URL(link.url).hash.replace(/^#token=/, '');
 			await caller(await request.newContext({ baseURL }))('POST', '/auth/links/redeem', {
 				token,

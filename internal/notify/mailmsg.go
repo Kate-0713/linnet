@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 Kate O'Grady
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package notify
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
+	"net/mail"
+	"net/textproto"
+	"strings"
+	"time"
+)
+
+// outgoing is one email.
+type outgoing struct {
+	From, To  mail.Address
+	Subject   string
+	MessageID string // without brackets
+	Thread    string // the ticket's thread ID, without brackets; "" for none
+	Date      time.Time
+	Text      string
+	HTML      string
+}
+
+// bytes renders the message: multipart/alternative, quoted-printable,
+// with every header value cleaned and encoded.
+func (m outgoing) bytes() ([]byte, error) {
+	var b bytes.Buffer
+	h := func(k, v string) { fmt.Fprintf(&b, "%s: %s\r\n", k, v) }
+	from := mail.Address{Name: cleanHeader(m.From.Name), Address: m.From.Address}
+	to := mail.Address{Name: cleanHeader(m.To.Name), Address: m.To.Address}
+	h("From", from.String())
+	h("To", to.String())
+	h("Subject", mime.QEncoding.Encode("utf-8", cleanHeader(m.Subject)))
+	h("Date", m.Date.Format(time.RFC1123Z))
+	h("Message-ID", "<"+cleanHeader(m.MessageID)+">")
+	if m.Thread != "" {
+		t := "<" + cleanHeader(m.Thread) + ">"
+		h("In-Reply-To", t)
+		h("References", t)
+	}
+	// Automatic mail (RFC 3834): auto-responders and Exchange shouldn't
+	// answer it, which also stops loops with email-to-ticket later.
+	h("Auto-Submitted", "auto-generated")
+	h("X-Auto-Response-Suppress", "All")
+	h("MIME-Version", "1.0")
+	mw := multipart.NewWriter(&b)
+	h("Content-Type", mime.FormatMediaType("multipart/alternative", map[string]string{"boundary": mw.Boundary()}))
+	b.WriteString("\r\n")
+	for _, part := range []struct{ typ, body string }{
+		{"text/plain; charset=utf-8", m.Text},
+		{"text/html; charset=utf-8", m.HTML},
+	} {
+		pw, err := mw.CreatePart(textproto.MIMEHeader{
+			"Content-Type":              {part.typ},
+			"Content-Transfer-Encoding": {"quoted-printable"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		qp := quotedprintable.NewWriter(pw)
+		if _, err := qp.Write([]byte(strings.ReplaceAll(part.body, "\r\n", "\n"))); err != nil {
+			return nil, err
+		}
+		if err := qp.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// domainOf is the part after @, for message IDs.
+func domainOf(addr string) string {
+	if i := strings.LastIndexByte(addr, '@'); i >= 0 {
+		return addr[i+1:]
+	}
+	return "linnet.invalid"
+}
+
+// emailView is what the templates show.
+type emailView struct {
+	Kind       string // reply, resolved, closed, test
+	Dept       string
+	Key, Title string
+	Actor      string
+	Body       template.HTML // a sanitised reply, for HTML
+	BodyText   string
+	Files      int
+	Link       string
+	CloseDays  int64
+}
+
+var htmlMail = template.Must(template.New("mail").Parse(`<!DOCTYPE html>
+<html><body style="font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.5; color: #222; max-width: 640px">
+{{- if eq .Kind "reply"}}
+<p><strong>{{.Actor}}</strong> replied to your ticket <strong>{{.Key}}</strong>: {{.Title}}</p>
+<div style="border-left: 3px solid #ccc; padding-left: 12px; margin: 16px 0">{{.Body}}</div>
+{{- if .Files}}<p>{{.Files}} attachment{{if ne .Files 1}}s{{end}}: open the ticket to see {{if eq .Files 1}}it{{else}}them{{end}}.</p>{{end}}
+{{- else if eq .Kind "resolved"}}
+<p>Your ticket <strong>{{.Key}}</strong>: {{.Title}} has been resolved{{if .Actor}} by {{.Actor}}{{end}}.</p>
+<p>If it isn't fixed, reply on the ticket to reopen it. Otherwise it closes by itself after {{.CloseDays}} day{{if ne .CloseDays 1}}s{{end}}.</p>
+{{- else if eq .Kind "closed"}}
+<p>Your ticket <strong>{{.Key}}</strong>: {{.Title}} is now closed.</p>
+{{- else}}
+<p>This is a test email from Linnet. If you can read it, email to requesters works.</p>
+{{- end}}
+{{- if .Link}}<p><a href="{{.Link}}">Open {{.Key}} in Linnet</a></p>{{end}}
+<p style="color: #777; font-size: 13px">{{.Dept}}. This message was sent automatically; to reply, use the link above.</p>
+</body></html>
+`))
+
+func textMail(v emailView) string {
+	var b strings.Builder
+	switch v.Kind {
+	case "reply":
+		fmt.Fprintf(&b, "%s replied to your ticket %s: %s\n\n%s\n", v.Actor, v.Key, v.Title, v.BodyText)
+		if v.Files == 1 {
+			b.WriteString("\n1 attachment: open the ticket to see it.\n")
+		} else if v.Files > 1 {
+			fmt.Fprintf(&b, "\n%d attachments: open the ticket to see them.\n", v.Files)
+		}
+	case "resolved":
+		fmt.Fprintf(&b, "Your ticket %s: %s has been resolved", v.Key, v.Title)
+		if v.Actor != "" {
+			fmt.Fprintf(&b, " by %s", v.Actor)
+		}
+		days := "days"
+		if v.CloseDays == 1 {
+			days = "day"
+		}
+		fmt.Fprintf(&b, ".\n\nIf it isn't fixed, reply on the ticket to reopen it. Otherwise it closes by itself after %d %s.\n", v.CloseDays, days)
+	case "closed":
+		fmt.Fprintf(&b, "Your ticket %s: %s is now closed.\n", v.Key, v.Title)
+	default:
+		b.WriteString("This is a test email from Linnet. If you can read it, email to requesters works.\n")
+	}
+	if v.Link != "" {
+		fmt.Fprintf(&b, "\nOpen %s in Linnet: %s\n", v.Key, v.Link)
+	}
+	fmt.Fprintf(&b, "\n-- \n%s. This message was sent automatically; to reply, use the link above.\n", v.Dept)
+	return b.String()
+}
+
+func subjectFor(v emailView) string {
+	switch v.Kind {
+	case "resolved":
+		return fmt.Sprintf("[%s] Resolved: %s", v.Key, v.Title)
+	case "closed":
+		return fmt.Sprintf("[%s] Closed: %s", v.Key, v.Title)
+	case "reply":
+		return fmt.Sprintf("[%s] %s", v.Key, v.Title)
+	default:
+		return "Linnet test email"
+	}
+}

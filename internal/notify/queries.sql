@@ -46,3 +46,38 @@ LIMIT 50;
 -- name: DepartmentSlug :one
 -- For links in Matrix messages.
 SELECT slug FROM departments WHERE id = @id;
+
+-- name: EmailSettings :one
+SELECT smtp_host, smtp_port, smtp_security, smtp_username, smtp_password,
+       email_from_name, email_from_address
+FROM instance_settings WHERE id = 1;
+
+-- name: SetEmailSettings :exec
+UPDATE instance_settings
+SET smtp_host = @smtp_host, smtp_port = @smtp_port, smtp_security = @smtp_security,
+    smtp_username = @smtp_username, email_from_name = @email_from_name,
+    email_from_address = @email_from_address
+WHERE id = 1;
+
+-- name: SetSMTPPassword :exec
+UPDATE instance_settings SET smtp_password = @smtp_password WHERE id = 1;
+
+-- name: DepartmentEmail :one
+SELECT email_enabled, email_from_name, email_from_address, slug, name, auto_close_days
+FROM departments WHERE id = @id AND archived_at IS NULL;
+
+-- name: SetDepartmentEmail :exec
+UPDATE departments
+SET email_enabled = @email_enabled, email_from_name = @email_from_name,
+    email_from_address = @email_from_address
+WHERE id = @id;
+
+-- name: EmailRecipient :one
+-- A requester who may still get mail about a department's tickets: an
+-- active account with an address and a membership in the department.
+SELECT u.email, u.display_name FROM users u
+WHERE u.id = @user_id AND u.active AND u.email IS NOT NULL
+  AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.department_id = @department_id);
+
+-- name: UserEmail :one
+SELECT email FROM users WHERE id = @id AND active;

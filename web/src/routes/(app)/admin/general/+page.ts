@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { api } from '#lib/api.ts';
+import type { EmailSettings } from '#lib/email.ts';
 import type { PageLoad } from './$types';
 
 export const load: PageLoad = async () => {
-	const [settings, pd] = await Promise.all([
+	const [settings, pd, email] = await Promise.all([
 		api<{ timezone: string; updated_at: string }>('GET', '/settings'),
-		api<{ private_destinations: string[] }>('GET', '/settings/private-destinations')
+		api<{ private_destinations: string[] }>('GET', '/settings/private-destinations'),
+		api<EmailSettings>('GET', '/settings/email')
 	]);
-	return { settings, privateDestinations: pd.private_destinations };
+	return { settings, privateDestinations: pd.private_destinations, email };
 };

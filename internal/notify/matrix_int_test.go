@@ -209,3 +209,5 @@ func TestMatrixErrors(t *testing.T) {
 		t.Errorf("blocked test: %v", err)
 	}
 }
+
+func isPermanent(err error) bool { return outbox.IsPermanent(err) }

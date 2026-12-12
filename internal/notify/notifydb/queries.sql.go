@@ -30,6 +30,34 @@ func (q *Queries) DeleteWebhook(ctx context.Context, arg DeleteWebhookParams) (i
 	return result.RowsAffected()
 }
 
+const departmentEmail = `-- name: DepartmentEmail :one
+SELECT email_enabled, email_from_name, email_from_address, slug, name, auto_close_days
+FROM departments WHERE id = ?1 AND archived_at IS NULL
+`
+
+type DepartmentEmailRow struct {
+	EmailEnabled     bool
+	EmailFromName    string
+	EmailFromAddress string
+	Slug             string
+	Name             string
+	AutoCloseDays    int64
+}
+
+func (q *Queries) DepartmentEmail(ctx context.Context, id uuid.UUID) (DepartmentEmailRow, error) {
+	row := q.db.QueryRowContext(ctx, departmentEmail, id)
+	var i DepartmentEmailRow
+	err := row.Scan(
+		&i.EmailEnabled,
+		&i.EmailFromName,
+		&i.EmailFromAddress,
+		&i.Slug,
+		&i.Name,
+		&i.AutoCloseDays,
+	)
+	return i, err
+}
+
 const departmentSlug = `-- name: DepartmentSlug :one
 SELECT slug FROM departments WHERE id = ?1
 `
@@ -40,6 +68,62 @@ func (q *Queries) DepartmentSlug(ctx context.Context, id uuid.UUID) (string, err
 	var slug string
 	err := row.Scan(&slug)
 	return slug, err
+}
+
+const emailRecipient = `-- name: EmailRecipient :one
+SELECT u.email, u.display_name FROM users u
+WHERE u.id = ?1 AND u.active AND u.email IS NOT NULL
+  AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.department_id = ?2)
+`
+
+type EmailRecipientParams struct {
+	UserID       uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type EmailRecipientRow struct {
+	Email       *string
+	DisplayName string
+}
+
+// A requester who may still get mail about a department's tickets: an
+// active account with an address and a membership in the department.
+func (q *Queries) EmailRecipient(ctx context.Context, arg EmailRecipientParams) (EmailRecipientRow, error) {
+	row := q.db.QueryRowContext(ctx, emailRecipient, arg.UserID, arg.DepartmentID)
+	var i EmailRecipientRow
+	err := row.Scan(&i.Email, &i.DisplayName)
+	return i, err
+}
+
+const emailSettings = `-- name: EmailSettings :one
+SELECT smtp_host, smtp_port, smtp_security, smtp_username, smtp_password,
+       email_from_name, email_from_address
+FROM instance_settings WHERE id = 1
+`
+
+type EmailSettingsRow struct {
+	SmtpHost         string
+	SmtpPort         int64
+	SmtpSecurity     string
+	SmtpUsername     string
+	SmtpPassword     []byte
+	EmailFromName    string
+	EmailFromAddress string
+}
+
+func (q *Queries) EmailSettings(ctx context.Context) (EmailSettingsRow, error) {
+	row := q.db.QueryRowContext(ctx, emailSettings)
+	var i EmailSettingsRow
+	err := row.Scan(
+		&i.SmtpHost,
+		&i.SmtpPort,
+		&i.SmtpSecurity,
+		&i.SmtpUsername,
+		&i.SmtpPassword,
+		&i.EmailFromName,
+		&i.EmailFromAddress,
+	)
+	return i, err
 }
 
 const getWebhook = `-- name: GetWebhook :one
@@ -191,6 +275,68 @@ func (q *Queries) RouteWebhooks(ctx context.Context, arg RouteWebhooksParams) ([
 	return items, nil
 }
 
+const setDepartmentEmail = `-- name: SetDepartmentEmail :exec
+UPDATE departments
+SET email_enabled = ?1, email_from_name = ?2,
+    email_from_address = ?3
+WHERE id = ?4
+`
+
+type SetDepartmentEmailParams struct {
+	EmailEnabled     bool
+	EmailFromName    string
+	EmailFromAddress string
+	ID               uuid.UUID
+}
+
+func (q *Queries) SetDepartmentEmail(ctx context.Context, arg SetDepartmentEmailParams) error {
+	_, err := q.db.ExecContext(ctx, setDepartmentEmail,
+		arg.EmailEnabled,
+		arg.EmailFromName,
+		arg.EmailFromAddress,
+		arg.ID,
+	)
+	return err
+}
+
+const setEmailSettings = `-- name: SetEmailSettings :exec
+UPDATE instance_settings
+SET smtp_host = ?1, smtp_port = ?2, smtp_security = ?3,
+    smtp_username = ?4, email_from_name = ?5,
+    email_from_address = ?6
+WHERE id = 1
+`
+
+type SetEmailSettingsParams struct {
+	SmtpHost         string
+	SmtpPort         int64
+	SmtpSecurity     string
+	SmtpUsername     string
+	EmailFromName    string
+	EmailFromAddress string
+}
+
+func (q *Queries) SetEmailSettings(ctx context.Context, arg SetEmailSettingsParams) error {
+	_, err := q.db.ExecContext(ctx, setEmailSettings,
+		arg.SmtpHost,
+		arg.SmtpPort,
+		arg.SmtpSecurity,
+		arg.SmtpUsername,
+		arg.EmailFromName,
+		arg.EmailFromAddress,
+	)
+	return err
+}
+
+const setSMTPPassword = `-- name: SetSMTPPassword :exec
+UPDATE instance_settings SET smtp_password = ?1 WHERE id = 1
+`
+
+func (q *Queries) SetSMTPPassword(ctx context.Context, smtpPassword []byte) error {
+	_, err := q.db.ExecContext(ctx, setSMTPPassword, smtpPassword)
+	return err
+}
+
 const setWebhookSecret = `-- name: SetWebhookSecret :exec
 UPDATE webhooks SET secret = ?1 WHERE id = ?2 AND department_id = ?3
 `
@@ -234,6 +380,17 @@ func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) er
 		arg.DepartmentID,
 	)
 	return err
+}
+
+const userEmail = `-- name: UserEmail :one
+SELECT email FROM users WHERE id = ?1 AND active
+`
+
+func (q *Queries) UserEmail(ctx context.Context, id uuid.UUID) (*string, error) {
+	row := q.db.QueryRowContext(ctx, userEmail, id)
+	var email *string
+	err := row.Scan(&email)
+	return email, err
 }
 
 const webhookByID = `-- name: WebhookByID :one

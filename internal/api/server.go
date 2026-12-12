@@ -69,6 +69,7 @@ func NewHandler(d Deps) http.Handler {
 	calh := &calendarsHandlers{svc: d.SLA, log: d.Log, now: time.Now}
 	slah := &slaHandlers{svc: d.SLA, log: d.Log}
 	whh := &webhooksHandlers{svc: d.Notify, log: d.Log}
+	emh := &emailHandlers{svc: d.Notify, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -139,6 +140,10 @@ func NewHandler(d Deps) http.Handler {
 	mux.Handle("POST /api/v1/departments/{dept}/webhooks/{id}/rotate-secret", dept(rbac.DeptAdmin, whh.rotate))
 	mux.Handle("POST /api/v1/departments/{dept}/webhooks/{id}/test", dept(rbac.DeptAdmin, whh.test))
 	mux.Handle("GET /api/v1/departments/{dept}/webhooks/{id}/deliveries", dept(rbac.DeptAdmin, whh.deliveries))
+	// Requester email: on/off and From per department (ADR 19).
+	mux.Handle("GET /api/v1/departments/{dept}/email", dept(rbac.DeptAdmin, emh.getDept))
+	mux.Handle("PATCH /api/v1/departments/{dept}/email", dept(rbac.DeptAdmin, emh.updateDept))
+	mux.Handle("POST /api/v1/departments/{dept}/email/test", dept(rbac.DeptAdmin, emh.testDept))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.mappings))
 	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
 	mux.Handle("GET /api/v1/departments/{dept}/group-mappings/providers", dept(rbac.DeptAdmin, dh.mappingProviders))
@@ -151,6 +156,10 @@ func NewHandler(d Deps) http.Handler {
 	// Not in GET /settings: it describes the internal network.
 	mux.Handle("GET /api/v1/settings/private-destinations", admin(sh.privateDestinations))
 	mux.Handle("PUT /api/v1/settings/private-destinations", admin(sh.setPrivateDestinations))
+	// The SMTP server: system admins only, and the password never leaves.
+	mux.Handle("GET /api/v1/settings/email", admin(emh.get))
+	mux.Handle("PATCH /api/v1/settings/email", admin(emh.update))
+	mux.Handle("POST /api/v1/settings/email/test", admin(emh.test))
 
 	// Identity providers.
 	mux.Handle("GET /api/v1/auth-providers", admin(ph.list))

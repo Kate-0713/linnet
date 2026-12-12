@@ -6,6 +6,7 @@
 	import Alert from '#lib/ui/Alert.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import PageHeader from '#lib/admin/PageHeader.svelte';
+	import EmailSettings from './EmailSettings.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -111,6 +112,8 @@
 		</Button>
 	</div>
 </form>
+
+<EmailSettings initial={data.email} />
 
 <style>
 	.general + .general {

@@ -111,6 +111,7 @@ sql:
           - {column: sla_policies.active, go_type: bool}
           - {column: webhooks.internal, go_type: bool}
           - {column: webhooks.active, go_type: bool}
+          - {column: departments.email_enabled, go_type: bool}
 
           # JSON.
           - {column: auth_providers.config, go_type: github.com/kate-0713/linnet/internal/store.JSON}

@@ -92,6 +92,9 @@ type Department struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	BusinessCalendarID uuid.NullUUID
+	EmailEnabled       bool
+	EmailFromName      string
+	EmailFromAddress   string
 }
 
 type GroupMapping struct {
@@ -126,6 +129,13 @@ type InstanceSetting struct {
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 	PrivateDestinations store.StringList
+	SmtpHost            string
+	SmtpPort            int64
+	SmtpSecurity        string
+	SmtpUsername        string
+	SmtpPassword        []byte
+	EmailFromName       string
+	EmailFromAddress    string
 }
 
 type Membership struct {

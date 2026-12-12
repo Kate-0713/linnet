@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { error } from '@sveltejs/kit';
-import { api, ApiError } from '#lib/api.ts';
+import { api, apiAll, ApiError } from '#lib/api.ts';
 import { can } from '#lib/departments.ts';
 import {
 	ticketNumber,
@@ -25,8 +25,8 @@ export const load: PageLoad = async ({ params, parent, depends }) => {
 	try {
 		const [ticket, messages, events, people, categories, tags] = await Promise.all([
 			api<Ticket>('GET', `${base}/tickets/${n}`),
-			api<{ items: Message[] }>('GET', `${base}/tickets/${n}/messages`),
-			api<{ items: TicketEvent[] }>('GET', `${base}/tickets/${n}/events`),
+			apiAll<Message>(`${base}/tickets/${n}/messages`),
+			apiAll<TicketEvent>(`${base}/tickets/${n}/events`),
 			editor
 				? api<{ items: PersonOption[] }>('GET', `${base}/people`)
 				: Promise.resolve({ items: [] as PersonOption[] }),

@@ -514,8 +514,17 @@ FROM memberships m
 JOIN users u ON u.id = m.user_id
 JOIN roles r ON r.id = m.role_id
 WHERE m.department_id = ?1
+  -- Keyset pagination by user name, which is unique ignoring case.
+  AND (CAST(?2 AS TEXT) IS NULL OR lower(u.username) > CAST(?2 AS TEXT))
 ORDER BY lower(u.username)
+LIMIT ?3
 `
+
+type ListMembersParams struct {
+	DepartmentID uuid.UUID
+	After        *string
+	MaxRows      int64
+}
 
 type ListMembersRow struct {
 	UserID      uuid.UUID
@@ -529,8 +538,8 @@ type ListMembersRow struct {
 	CreatedAt   time.Time
 }
 
-func (q *Queries) ListMembers(ctx context.Context, departmentID uuid.UUID) ([]ListMembersRow, error) {
-	rows, err := q.db.QueryContext(ctx, listMembers, departmentID)
+func (q *Queries) ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMembers, arg.DepartmentID, arg.After, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/departments/departmentsdb"
+	"github.com/kate-0713/linnet/internal/page"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -34,7 +35,29 @@ type Member struct {
 
 // Members lists a department's members by username.
 func (s *Service) Members(ctx context.Context, dept uuid.UUID) ([]Member, error) {
-	rows, err := s.q.ListMembers(ctx, dept)
+	return s.members(ctx, dept, nil, -1)
+}
+
+// MembersPage is Members a page at a time, by user name (ADR 21).
+func (s *Service) MembersPage(ctx context.Context, dept uuid.UUID, p page.Request) ([]Member, string, error) {
+	var after *string
+	if p.Cursor != "" {
+		var k string
+		if page.Decode(p.Cursor, "members", &k) != nil {
+			return nil, "", page.ErrCursor
+		}
+		after = &k
+	}
+	ms, err := s.members(ctx, dept, after, int64(p.Limit+1))
+	if err != nil {
+		return nil, "", err
+	}
+	ms, next := page.Trim(ms, p.Limit, "members", func(m Member) any { return strings.ToLower(m.Username) })
+	return ms, next, nil
+}
+
+func (s *Service) members(ctx context.Context, dept uuid.UUID, after *string, maxRows int64) ([]Member, error) {
+	rows, err := s.q.ListMembers(ctx, departmentsdb.ListMembersParams{DepartmentID: dept, After: after, MaxRows: maxRows})
 	if err != nil {
 		return nil, fmt.Errorf("list members: %w", err)
 	}

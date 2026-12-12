@@ -240,7 +240,8 @@ func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/v1/departments/{dept}/tickets
 //
-//	?q=<query>        the ticket query language (see tickets.ParseQuery)
+//	?filter=<query>   the ticket query language, as in saved views (see
+//	                  tickets.ParseQuery); ?q= is the same, for the UI
 //	?view=<id>        start from a saved view's query (q adds to it)
 //	?status=a,b  ?assignee=<id>|me|none  ?requester=<id>|me  ?category=<id>
 //	                  individual filters, combined with q
@@ -250,7 +251,9 @@ func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	bad := func(msg string) { writeProblem(w, http.StatusBadRequest, msg) }
 
-	query := qs.Get("q")
+	// ?filter= is the documented name (the saved-view syntax); ?q= is
+	// what the UI's search box sends. Both may be given.
+	query := strings.TrimSpace(qs.Get("filter") + " " + qs.Get("q"))
 	if v := qs.Get("view"); v != "" {
 		id, err := uuid.Parse(v)
 		if err != nil {
@@ -270,15 +273,11 @@ func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f.Limit = 50
-	if v := qs.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > tickets.MaxPageSize {
-			bad("limit must be 1 to " + strconv.Itoa(tickets.MaxPageSize))
-			return
-		}
-		f.Limit = n
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
 	}
+	f.Limit = p.Limit
 	if v := qs.Get("status"); v != "" {
 		f.Statuses = nil
 		for _, s := range strings.Split(v, ",") {
@@ -324,21 +323,21 @@ func (h *ticketsHandlers) list(w http.ResponseWriter, r *http.Request) {
 	if v := qs.Get("sort"); v != "" {
 		f.Sort = v
 	}
-	f.Cursor = qs.Get("cursor")
+	f.Cursor = p.Cursor
 
 	ts, next, err := h.svc.List(r.Context(), c, f)
+	if badCursor(w, err) {
+		return
+	}
 	if err != nil {
 		h.writeError(w, err, "list tickets")
 		return
 	}
-	out := struct {
-		Items      []ticketJSON `json:"items"`
-		NextCursor string       `json:"next_cursor,omitempty"`
-	}{Items: make([]ticketJSON, len(ts)), NextCursor: next}
+	out := make([]ticketJSON, len(ts))
 	for i, t := range ts {
-		out.Items[i] = toTicketJSON(t)
+		out[i] = toTicketJSON(t)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writePage(w, out, next)
 }
 
 type viewJSON struct {
@@ -503,7 +502,14 @@ func (h *ticketsHandlers) messages(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ms, err := h.svc.Messages(r.Context(), caller(r), n)
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	ms, next, err := h.svc.MessagesPage(r.Context(), caller(r), n, p)
+	if badCursor(w, err) {
+		return
+	}
 	if err != nil {
 		h.writeError(w, err, "list messages")
 		return
@@ -512,7 +518,7 @@ func (h *ticketsHandlers) messages(w http.ResponseWriter, r *http.Request) {
 	for i, m := range ms {
 		out[i] = toMessageJSON(m)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writePage(w, out, next)
 }
 
 // POST /api/v1/departments/{dept}/tickets/{number}/messages
@@ -558,7 +564,14 @@ func (h *ticketsHandlers) events(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	evs, err := h.svc.Events(r.Context(), caller(r), n)
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	evs, next, err := h.svc.EventsPage(r.Context(), caller(r), n, p)
+	if badCursor(w, err) {
+		return
+	}
 	if err != nil {
 		h.writeError(w, err, "list events")
 		return
@@ -580,5 +593,5 @@ func (h *ticketsHandlers) events(w http.ResponseWriter, r *http.Request) {
 			out[i].Actor = &p
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writePage(w, out, next)
 }

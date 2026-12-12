@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kate-0713/linnet/internal/page"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/validate"
 )
@@ -235,8 +236,7 @@ func TestSearchSortAndPaging(t *testing.T) {
 			"from other sort": {Cursor: next, Sort: tickets.SortPriority, Limit: 1},
 		} {
 			_, _, err := sw.svc.List(ctx, tech, f)
-			var fe validate.FieldErrors
-			if !errors.As(err, &fe) || fe["cursor"] == "" {
+			if !errors.Is(err, page.ErrCursor) {
 				t.Errorf("%s: err = %v", name, err)
 			}
 		}

@@ -238,7 +238,14 @@ func toMemberJSON(m departments.Member) memberJSON {
 
 // GET /api/v1/departments/{dept}/members
 func (h *departmentsHandlers) members(w http.ResponseWriter, r *http.Request) {
-	ms, err := h.svc.Members(r.Context(), caller(r).DepartmentID)
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	ms, next, err := h.svc.MembersPage(r.Context(), caller(r).DepartmentID, p)
+	if badCursor(w, err) {
+		return
+	}
 	if err != nil {
 		h.writeError(w, err, "list members")
 		return
@@ -247,7 +254,7 @@ func (h *departmentsHandlers) members(w http.ResponseWriter, r *http.Request) {
 	for i, m := range ms {
 		out[i] = toMemberJSON(m)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writePage(w, out, next)
 }
 
 // POST /api/v1/departments/{dept}/members  {username, role_id}

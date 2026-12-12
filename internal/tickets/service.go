@@ -25,6 +25,7 @@ import (
 
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/outbox"
+	"github.com/kate-0713/linnet/internal/page"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/tickets/ticketsdb"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -845,19 +846,42 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 // Messages returns a ticket's timeline of messages, oldest first. Internal
 // notes are included only for callers with ticket.read_internal.
 func (s *Service) Messages(ctx context.Context, c Caller, number int64) ([]Message, error) {
+	out, _, err := s.messages(ctx, c, number, uuid.NullUUID{}, -1)
+	return out, err
+}
+
+// MessagesPage is Messages a page at a time (ADR 21).
+func (s *Service) MessagesPage(ctx context.Context, c Caller, number int64, p page.Request) ([]Message, string, error) {
+	var after uuid.NullUUID
+	if p.Cursor != "" {
+		if page.Decode(p.Cursor, "messages", &after.UUID) != nil {
+			return nil, "", page.ErrCursor
+		}
+		after.Valid = true
+	}
+	out, _, err := s.messages(ctx, c, number, after, int64(p.Limit+1))
+	if err != nil {
+		return nil, "", err
+	}
+	out, next := page.Trim(out, p.Limit, "messages", func(m Message) any { return m.ID })
+	return out, next, nil
+}
+
+func (s *Service) messages(ctx context.Context, c Caller, number int64, after uuid.NullUUID, maxRows int64) ([]Message, string, error) {
 	t, err := s.Get(ctx, c, number)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	rows, err := s.q.ListMessages(ctx, ticketsdb.ListMessagesParams{
 		DepartmentID: c.DepartmentID, TicketID: t.ID, IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
+		After: after, MaxRows: maxRows,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list messages: %w", err)
+		return nil, "", fmt.Errorf("list messages: %w", err)
 	}
 	atts, err := s.attachmentsByMessage(ctx, c, t.ID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	out := make([]Message, len(rows))
 	for i, r := range rows {
@@ -866,18 +890,40 @@ func (s *Service) Messages(ctx context.Context, c Caller, number int64) ([]Messa
 			BodyMD: r.BodyMd, Visibility: Visibility(r.Visibility), Attachments: atts[r.ID], CreatedAt: r.CreatedAt,
 		}
 	}
-	return out, nil
+	return out, "", nil
 }
 
 // Events returns a ticket's activity trail, oldest first, filtered like
 // Messages.
 func (s *Service) Events(ctx context.Context, c Caller, number int64) ([]Event, error) {
+	return s.listEvents(ctx, c, number, uuid.NullUUID{}, -1)
+}
+
+// EventsPage is Events a page at a time (ADR 21).
+func (s *Service) EventsPage(ctx context.Context, c Caller, number int64, p page.Request) ([]Event, string, error) {
+	var after uuid.NullUUID
+	if p.Cursor != "" {
+		if page.Decode(p.Cursor, "events", &after.UUID) != nil {
+			return nil, "", page.ErrCursor
+		}
+		after.Valid = true
+	}
+	out, err := s.listEvents(ctx, c, number, after, int64(p.Limit+1))
+	if err != nil {
+		return nil, "", err
+	}
+	out, next := page.Trim(out, p.Limit, "events", func(e Event) any { return e.ID })
+	return out, next, nil
+}
+
+func (s *Service) listEvents(ctx context.Context, c Caller, number int64, after uuid.NullUUID, maxRows int64) ([]Event, error) {
 	t, err := s.Get(ctx, c, number)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := s.q.ListEvents(ctx, ticketsdb.ListEventsParams{
 		DepartmentID: c.DepartmentID, TicketID: t.ID, IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
+		After: after, MaxRows: maxRows,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list events: %w", err)

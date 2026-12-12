@@ -7,13 +7,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/audit"
+	"github.com/kate-0713/linnet/internal/page"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/validate"
 )
@@ -148,25 +148,19 @@ func pathUserID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 
 // GET /api/v1/users?q=<search>&cursor=<id>&limit=<n>
 func (h *usersHandlers) list(w http.ResponseWriter, r *http.Request) {
-	limit := 50
-	if v := r.URL.Query().Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > accounts.MaxPageSize {
-			writeProblem(w, http.StatusBadRequest, "limit must be 1 to "+strconv.Itoa(accounts.MaxPageSize))
-			return
-		}
-		limit = n
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
 	}
 	var after *uuid.UUID
-	if v := r.URL.Query().Get("cursor"); v != "" {
-		id, err := uuid.Parse(v)
-		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+	if p.Cursor != "" {
+		var id uuid.UUID
+		if badCursor(w, page.Decode(p.Cursor, "users", &id)) {
 			return
 		}
 		after = &id
 	}
-	users, next, err := h.acc.ListUsers(r.Context(), after, r.URL.Query().Get("q"), limit)
+	users, next, err := h.acc.ListUsers(r.Context(), after, r.URL.Query().Get("q"), p.Limit)
 	if err != nil {
 		h.writeError(w, err, "list users")
 		return
@@ -183,7 +177,7 @@ func (h *usersHandlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if next != nil {
-		out.NextCursor = next.String()
+		out.NextCursor = page.Encode("users", *next)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

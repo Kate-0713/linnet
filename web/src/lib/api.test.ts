@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from './api.ts';
+import { api, apiAll, ApiError, setCsrfToken, setUnauthorizedHandler } from './api.ts';
 
 function respond(status: number, body?: unknown, type = 'application/json') {
 	return vi.fn(
@@ -70,5 +70,38 @@ describe('api', () => {
 		await api('GET', '/departments', undefined, respond(401, { detail: '' })).catch(() => {});
 		await api('POST', '/auth/login', {}, respond(401, { detail: '' })).catch(() => {});
 		expect(onUnauthorized).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('apiAll', () => {
+	it('follows next_cursor until the last page', async () => {
+		const pages = [{ items: [1, 2], next_cursor: 'a/b' }, { items: [3], next_cursor: 'c' }, { items: [4] }];
+		let i = 0;
+		const f = vi.fn(
+			async () =>
+				new Response(JSON.stringify(pages[i++]), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+		);
+		const all = await apiAll<number>('/things?x=1', 50, f);
+		expect(all.items).toEqual([1, 2, 3, 4]);
+		const urls = f.mock.calls.map((c) => (c as unknown[])[0]);
+		expect(urls).toEqual([
+			'/api/v1/things?x=1&limit=200',
+			'/api/v1/things?x=1&limit=200&cursor=a%2Fb',
+			'/api/v1/things?x=1&limit=200&cursor=c'
+		]);
+	});
+
+	it('stops after maxPages', async () => {
+		const f = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ items: [1], next_cursor: 'more' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+		);
+		expect((await apiAll<number>('/things', 3, f)).items).toEqual([1, 1, 1]);
 	});
 });

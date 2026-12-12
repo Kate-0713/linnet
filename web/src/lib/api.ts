@@ -82,3 +82,29 @@ export async function api<T = unknown>(
 	}
 	return data as T;
 }
+
+/** A page of a list (ADR 21). */
+export type Page<T> = { items: T[]; next_cursor?: string };
+
+/**
+ * Fetches every page of a list, following next_cursor, 200 at a time.
+ * For lists the UI shows whole (a ticket's messages, a department's
+ * members). Stops after maxPages to bound a runaway list.
+ */
+export async function apiAll<T>(
+	path: string,
+	maxPages = 50,
+	fetcher: Fetch = fetch
+): Promise<{ items: T[] }> {
+	const sep = path.includes('?') ? '&' : '?';
+	const items: T[] = [];
+	let cursor = '';
+	for (let i = 0; i < maxPages; i++) {
+		const q = `limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+		const page = await api<Page<T>>('GET', `${path}${sep}${q}`, undefined, fetcher);
+		items.push(...page.items);
+		if (!page.next_cursor) break;
+		cursor = page.next_cursor;
+	}
+	return { items };
+}

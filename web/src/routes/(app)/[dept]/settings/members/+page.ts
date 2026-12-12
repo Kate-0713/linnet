@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Kate O'Grady
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { api } from '#lib/api.ts';
+import { api, apiAll } from '#lib/api.ts';
 import type { Role } from '#lib/admin.ts';
 import type { PageLoad } from './$types';
 
@@ -20,7 +20,7 @@ export const load: PageLoad = async ({ parent, depends }) => {
 	depends('linnet:members');
 	const { department } = await parent();
 	const [members, roles] = await Promise.all([
-		api<{ items: Member[] }>('GET', `/departments/${department.id}/members`),
+		apiAll<Member>(`/departments/${department.id}/members`),
 		api<{ items: Role[] }>('GET', '/roles')
 	]);
 	return {

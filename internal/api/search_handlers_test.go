@@ -41,7 +41,7 @@ func TestSearchAndViewsOverHTTP(t *testing.T) {
 		t.Errorf("errors = %v", body)
 	}
 	resp, _ = tech.do("GET", dept+"/tickets?cursor=garbage", nil, nil)
-	expect(t, resp, 422)
+	expect(t, resp, 400)
 
 	// Save a view and run it, adding more terms on top.
 	resp, body = tech.do("POST", dept+"/views", map[string]any{"name": "Printers", "query": "printer"}, tech.withCSRF())

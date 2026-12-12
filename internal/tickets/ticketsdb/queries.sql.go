@@ -561,13 +561,17 @@ FROM ticket_events e
 LEFT JOIN users u ON u.id = e.actor_id
 WHERE e.department_id = ?1 AND e.ticket_id = ?2
   AND (CAST(?3 AS BOOLEAN) OR e.visibility = 'public')
+  AND (CAST(?4 AS uuid_text) IS NULL OR e.id > CAST(?4 AS uuid_text))
 ORDER BY e.id
+LIMIT ?5
 `
 
 type ListEventsParams struct {
 	DepartmentID    uuid.UUID
 	TicketID        uuid.UUID
 	IncludeInternal bool
+	After           uuid.NullUUID
+	MaxRows         int64
 }
 
 type ListEventsRow struct {
@@ -583,7 +587,13 @@ type ListEventsRow struct {
 }
 
 func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListEventsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listEvents, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
+	rows, err := q.db.QueryContext(ctx, listEvents,
+		arg.DepartmentID,
+		arg.TicketID,
+		arg.IncludeInternal,
+		arg.After,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -622,13 +632,18 @@ FROM messages m
 JOIN users u ON u.id = m.author_id
 WHERE m.department_id = ?1 AND m.ticket_id = ?2
   AND (CAST(?3 AS BOOLEAN) OR m.visibility = 'public')
+  -- Keyset pagination by ID (UUIDv7, so oldest first).
+  AND (CAST(?4 AS uuid_text) IS NULL OR m.id > CAST(?4 AS uuid_text))
 ORDER BY m.id
+LIMIT ?5
 `
 
 type ListMessagesParams struct {
 	DepartmentID    uuid.UUID
 	TicketID        uuid.UUID
 	IncludeInternal bool
+	After           uuid.NullUUID
+	MaxRows         int64
 }
 
 type ListMessagesRow struct {
@@ -644,7 +659,13 @@ type ListMessagesRow struct {
 // Internal notes are excluded unless include_internal: the one place the
 // filter lives, so no handler can forget it.
 func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]ListMessagesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listMessages, arg.DepartmentID, arg.TicketID, arg.IncludeInternal)
+	rows, err := q.db.QueryContext(ctx, listMessages,
+		arg.DepartmentID,
+		arg.TicketID,
+		arg.IncludeInternal,
+		arg.After,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}

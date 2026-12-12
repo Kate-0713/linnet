@@ -49,7 +49,10 @@ FROM messages m
 JOIN users u ON u.id = m.author_id
 WHERE m.department_id = @department_id AND m.ticket_id = @ticket_id
   AND (CAST(@include_internal AS BOOLEAN) OR m.visibility = 'public')
-ORDER BY m.id;
+  -- Keyset pagination by ID (UUIDv7, so oldest first).
+  AND (CAST(sqlc.narg(after) AS uuid_text) IS NULL OR m.id > CAST(sqlc.narg(after) AS uuid_text))
+ORDER BY m.id
+LIMIT @max_rows;
 
 -- name: InsertEvent :exec
 INSERT INTO ticket_events (id, ticket_id, department_id, actor_id, type, visibility, before, after)
@@ -62,7 +65,9 @@ FROM ticket_events e
 LEFT JOIN users u ON u.id = e.actor_id
 WHERE e.department_id = @department_id AND e.ticket_id = @ticket_id
   AND (CAST(@include_internal AS BOOLEAN) OR e.visibility = 'public')
-ORDER BY e.id;
+  AND (CAST(sqlc.narg(after) AS uuid_text) IS NULL OR e.id > CAST(sqlc.narg(after) AS uuid_text))
+ORDER BY e.id
+LIMIT @max_rows;
 
 -- name: CloseResolved :many
 -- The auto-close job. Runs across departments by design: it acts for the

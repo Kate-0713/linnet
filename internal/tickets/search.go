@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kate-0713/linnet/internal/page"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/tickets/ticketsdb"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -407,7 +408,7 @@ func encodeCursor(sort string, t Ticket, rank float64) string {
 }
 
 func decodeCursor(s, sort string) (cursor, error) {
-	bad := validate.FieldErrors{"cursor": "is invalid or from a different sort order"}
+	bad := fmt.Errorf("%w: it's from a different sort order or list", page.ErrCursor)
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil || len(raw) > 512 {
 		return cursor{}, bad

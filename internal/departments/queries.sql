@@ -35,7 +35,10 @@ FROM memberships m
 JOIN users u ON u.id = m.user_id
 JOIN roles r ON r.id = m.role_id
 WHERE m.department_id = @department_id
-ORDER BY lower(u.username);
+  -- Keyset pagination by user name, which is unique ignoring case.
+  AND (CAST(sqlc.narg(after) AS TEXT) IS NULL OR lower(u.username) > CAST(sqlc.narg(after) AS TEXT))
+ORDER BY lower(u.username)
+LIMIT @max_rows;
 
 -- name: FindUserByUsername :one
 SELECT id, username, active FROM users WHERE lower(username) = lower(CAST(@username AS TEXT));

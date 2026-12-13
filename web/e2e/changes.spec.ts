@@ -247,7 +247,7 @@ test('a change raised from it is scheduled, with its plans fixed', async () => {
 	await field('Planned start').fill('2027-02-13T09:00');
 	await expect(field('Planned end')).toHaveValue('2027-02-13T11:00');
 	await button('Save').click();
-	await expect(region('History')).toContainText('changed the planned start');
+	await expect(region('History')).toContainText('changed the planned start, planned end');
 
 	await button('Cancel change').click();
 	await confirm('Cancel change');

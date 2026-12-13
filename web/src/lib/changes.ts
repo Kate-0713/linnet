@@ -357,7 +357,8 @@ export function eventText(e: ChangeEvent): string {
 		case 'rejected':
 			return `rejected it${after.status === 'draft' ? ', which sent it back to draft' : ''}`;
 		default: {
-			const fields = Object.keys(after).filter((k) => edited.includes(k));
+			// In the form's order: the server's is alphabetical.
+			const fields = edited.filter((k) => k in after);
 			const parts = fields.map((k) => {
 				if (k === 'risk')
 					return `risk from ${label(riskLabels, before[k])} to ${label(riskLabels, after[k])}`;

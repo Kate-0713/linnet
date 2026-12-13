@@ -221,8 +221,9 @@ export function templateEventText(e: ChangeEvent): string {
 		case 'rejected':
 			return 'rejected it, which sent it back to draft';
 		default: {
-			const parts = Object.keys(after)
-				.filter((k) => k in fieldNames)
+			// In the form's order: the server's is alphabetical.
+			const parts = Object.keys(fieldNames)
+				.filter((k) => k in after)
 				.map((k) => {
 					if (k === 'risk') {
 						const label = (v: unknown) => riskLabels[v as Risk] ?? String(v);

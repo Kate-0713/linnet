@@ -97,7 +97,7 @@ describe('eventText', () => {
 			'updated',
 			{ risk: 'low', title: 'a' },
 			{ risk: 'high', title: 'b' },
-			'changed the risk from Low to High, title'
+			'changed the title, risk from Low to High'
 		],
 		['file_added', {}, { filename: 'a.txt' }, 'added the file a.txt'],
 		[
@@ -233,4 +233,18 @@ test('a moved standard change keeps its length', () => {
 	expect(movedEnd(from, '2027-01-12T23:00')).toBe('2027-01-13T00:30');
 	expect(movedEnd(from, from.start)).toBe(from.end);
 	expect(movedEnd(from, '')).toBe('');
+});
+
+test('history names fields in the form’s order, however they arrive', () => {
+	const after = { planned_end: 'b', planned_start: 'a', title: 't' };
+	expect(
+		eventText({
+			id: '1',
+			type: 'updated',
+			actor: { id: 'a', display_name: 'A' },
+			before: {},
+			after,
+			created_at: ''
+		})
+	).toBe('changed the title, planned start, planned end');
 });

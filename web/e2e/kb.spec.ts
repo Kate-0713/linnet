@@ -132,11 +132,16 @@ test('a technician links the article and puts it in a reply', async () => {
 	await expect(rory.getByRole('region', { name: 'Articles', exact: true })).toContainText(
 		'Connecting to the VPN'
 	);
-	await rory
-		.getByRole('region', { name: 'Conversation' })
-		.getByRole('link', { name: 'Connecting to the VPN' })
-		.click();
-	await expect(rory.getByRole('article', { name: 'Article' })).toContainText('Open the client');
+	// Links in Markdown with a full address open in a new tab.
+	const [tab] = await Promise.all([
+		rory.waitForEvent('popup'),
+		rory
+			.getByRole('region', { name: 'Conversation' })
+			.getByRole('link', { name: 'Connecting to the VPN' })
+			.click()
+	]);
+	await expect(tab.getByRole('article', { name: 'Article' })).toContainText('Open the client');
+	await tab.close();
 });
 
 test('a staff-only article never reaches the requester from a ticket', async () => {

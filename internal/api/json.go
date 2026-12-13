@@ -22,12 +22,17 @@ var errBadBody = errors.New("bad request body")
 // application/json content type: browsers cannot send that cross-origin
 // without a CORS preflight, which closes the form-post CSRF route.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeJSONUpTo(w, r, dst, maxJSONBody)
+}
+
+// decodeJSONUpTo is decodeJSON for bodies that may be larger.
+func decodeJSONUpTo(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		writeProblem(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 		return errBadBody
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		writeProblem(w, http.StatusBadRequest, "request body is not valid JSON for this endpoint")

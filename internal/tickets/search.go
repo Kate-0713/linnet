@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kate-0713/linnet/internal/ftsquery"
 	"github.com/kate-0713/linnet/internal/page"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/tickets/ticketsdb"
@@ -30,7 +31,7 @@ import (
 //
 //   - every user value is a ?n parameter; only fixed strings from this
 //     file are ever concatenated into the SQL, and free text reaches FTS5
-//     only as quoted strings (parseFTS);
+//     only as quoted strings (ftsquery.Parse);
 //   - department scoping, the requester restriction and internal-note
 //     filtering are added unconditionally, before any user filter.
 func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, string, error) {
@@ -180,7 +181,7 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 	// is a set built once per query, not a search per row.
 	rank := "0.0" // not "0": ORDER BY 0 would mean a column number
 	if text != "" {
-		q := parseFTS(text)
+		q := ftsquery.Parse(text)
 		b.where(s.textMatch(b, c, text, q))
 		if q.Match != "" && sort == SortRelevance { // other sorts never read it
 			in := func(col string) string {
@@ -272,7 +273,7 @@ var ticketNumberRe = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9]{0,9}-)?([0-9]{1
 //
 // Each source yields a set of ticket rowids, built once; the condition is
 // membership in their union, not a search per row.
-func (s *Service) textMatch(b *sqlBuilder, c Caller, text string, q ftsQuery) string {
+func (s *Service) textMatch(b *sqlBuilder, c Caller, text string, q ftsquery.Query) string {
 	dept := b.arg(c.DepartmentID)
 	var sets, conds []string
 	switch {

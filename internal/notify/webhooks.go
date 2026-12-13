@@ -39,7 +39,7 @@ var ErrNotFound = errors.New("notify: not found")
 // Event types a webhook can subscribe to.
 var EventTypes = []string{
 	"ticket.created", "ticket.updated", "ticket.assigned", "ticket.message_added",
-	"sla.warning", "sla.breached",
+	"sla.warning", "sla.breached", "kb.published", "kb.updated",
 }
 
 // internalOnly are event types that are always internal, so a public

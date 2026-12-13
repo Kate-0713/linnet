@@ -131,14 +131,14 @@ WHERE a.department_id = ?1 AND a.ticket_id = ?2 AND a.id = ?3
 
 type GetAttachmentParams struct {
 	DepartmentID    uuid.UUID
-	TicketID        uuid.UUID
+	TicketID        uuid.NullUUID
 	ID              uuid.UUID
 	IncludeInternal bool
 }
 
 type GetAttachmentRow struct {
 	ID          uuid.UUID
-	MessageID   uuid.UUID
+	MessageID   uuid.NullUUID
 	Filename    string
 	ContentType string
 	SizeBytes   int64
@@ -343,8 +343,8 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
 type InsertAttachmentParams struct {
 	ID           uuid.UUID
 	DepartmentID uuid.UUID
-	TicketID     uuid.UUID
-	MessageID    uuid.UUID
+	TicketID     uuid.NullUUID
+	MessageID    uuid.NullUUID
 	UploaderID   uuid.UUID
 	Filename     string
 	ContentType  string
@@ -510,13 +510,13 @@ ORDER BY a.id
 
 type ListAttachmentsParams struct {
 	DepartmentID    uuid.UUID
-	TicketID        uuid.UUID
+	TicketID        uuid.NullUUID
 	IncludeInternal bool
 }
 
 type ListAttachmentsRow struct {
 	ID          uuid.UUID
-	MessageID   uuid.UUID
+	MessageID   uuid.NullUUID
 	Filename    string
 	ContentType string
 	SizeBytes   int64

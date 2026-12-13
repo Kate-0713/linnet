@@ -149,15 +149,9 @@ func (h *ticketsHandlers) writeUploadError(w http.ResponseWriter, err error) {
 		name = fe.name
 	}
 	switch {
-	case errors.As(err, &maxErr), errors.Is(err, attachments.ErrTooLarge):
-		writeProblem(w, http.StatusRequestEntityTooLarge,
-			fmt.Sprintf("%s is too large: files may be at most %d MiB each", name, attachments.MaxFileSize>>20))
-	case errors.Is(err, attachments.ErrTypeNotAllowed):
-		exts := attachments.AllowedExtensions()
-		slices.Sort(exts)
-		writeValidation(w, validate.FieldErrors{"files": name + ": this file type isn't allowed (allowed: " + strings.Join(exts, " ") + ")"})
-	case errors.Is(err, attachments.ErrContentMismatch):
-		writeValidation(w, validate.FieldErrors{"files": name + ": the file's content doesn't match its extension"})
+	case errors.As(err, &maxErr), errors.Is(err, attachments.ErrTooLarge),
+		errors.Is(err, attachments.ErrTypeNotAllowed), errors.Is(err, attachments.ErrContentMismatch):
+		writeRejectedFile(w, name, err)
 	case errors.Is(err, errTooManyFiles):
 		writeValidation(w, validate.FieldErrors{"files": err.Error()})
 	case errors.Is(err, errBadPart), errors.Is(err, multipart.ErrMessageTooLarge):
@@ -171,11 +165,23 @@ func (h *ticketsHandlers) writeUploadError(w http.ResponseWriter, err error) {
 	}
 }
 
+// writeRejectedFile says why a file was refused: too large, a type that
+// isn't allowed, or content that doesn't match its name.
+func writeRejectedFile(w http.ResponseWriter, name string, err error) {
+	switch {
+	case errors.Is(err, attachments.ErrTypeNotAllowed):
+		exts := attachments.AllowedExtensions()
+		slices.Sort(exts)
+		writeValidation(w, validate.FieldErrors{"files": name + ": this file type isn't allowed (allowed: " + strings.Join(exts, " ") + ")"})
+	case errors.Is(err, attachments.ErrContentMismatch):
+		writeValidation(w, validate.FieldErrors{"files": name + ": the file's content doesn't match its extension"})
+	default:
+		writeProblem(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("%s is too large: files may be at most %d MiB each", name, attachments.MaxFileSize>>20))
+	}
+}
+
 // GET /api/v1/departments/{dept}/tickets/{number}/attachments/{id}
-//
-// Always a download, never rendered: Content-Disposition attachment,
-// nosniff, and a sandboxing CSP in case a browser renders it anyway. The
-// type served is the stored canonical one, not what the uploader sent.
 func (h *ticketsHandlers) attachment(w http.ResponseWriter, r *http.Request) {
 	n, ok := pathNumber(w, r)
 	if !ok {
@@ -192,16 +198,24 @@ func (h *ticketsHandlers) attachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	serveDownload(w, r, a.Filename, a.ContentType, hex.EncodeToString(a.SHA256), a.CreatedAt, f)
+}
+
+// serveDownload sends a stored file, always as a download and never
+// rendered: Content-Disposition attachment, nosniff, and a sandboxing CSP
+// in case a browser renders it anyway. The type served is the stored
+// canonical one, not what the uploader sent.
+func serveDownload(w http.ResponseWriter, r *http.Request, name, contentType, sum string, created time.Time, content io.ReadSeeker) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(transferDeadline))
 
 	hd := w.Header()
-	hd.Set("Content-Type", a.ContentType)
-	hd.Set("Content-Disposition", contentDisposition(a.Filename))
+	hd.Set("Content-Type", contentType)
+	hd.Set("Content-Disposition", contentDisposition(name))
 	hd.Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	hd.Set("Cross-Origin-Resource-Policy", "same-origin")
 	hd.Set("Cache-Control", "private, no-cache")
-	hd.Set("ETag", `"`+hex.EncodeToString(a.SHA256)+`"`)
-	http.ServeContent(w, r, "", a.CreatedAt, f)
+	hd.Set("ETag", `"`+sum+`"`)
+	http.ServeContent(w, r, "", created, content)
 }
 
 // contentDisposition builds an attachment header. Non-ASCII names use the

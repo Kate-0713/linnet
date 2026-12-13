@@ -56,6 +56,14 @@ sql:
 
           # Nullable IDs.
           - {column: account_tokens.created_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: attachments.ticket_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: attachments.message_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: attachments.kb_article_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: kb_articles.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
+          - {column: kb_articles.category_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: kb_articles.current_revision_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: kb_articles.published_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: kb_articles.external_id, go_type: {type: string, pointer: true}}
           - {column: audit_log.actor_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: departments.business_calendar_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: sla_policies.calendar_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -78,6 +86,8 @@ sql:
 
           # Nullable timestamps.
           - {column: account_tokens.used_at, go_type: {type: time.Time, pointer: true}}
+          - {column: kb_articles.archived_at, go_type: {type: time.Time, pointer: true}}
+          - {column: kb_articles.published_at, go_type: {type: time.Time, pointer: true}}
           - {column: categories.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: tags.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: departments.archived_at, go_type: {type: time.Time, pointer: true}}
@@ -327,5 +337,14 @@ sql:
       go:
         package: storagedb
         out: internal/storage/storagedb
+        emit_pointers_for_null_types: true
+        overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/kb/queries.sql
+    gen:
+      go:
+        package: kbdb
+        out: internal/kb/kbdb
         emit_pointers_for_null_types: true
         overrides: *overrides

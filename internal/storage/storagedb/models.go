@@ -68,8 +68,9 @@ type ApiToken struct {
 type Attachment struct {
 	ID           uuid.UUID
 	DepartmentID uuid.UUID
-	TicketID     uuid.UUID
-	MessageID    uuid.UUID
+	TicketID     uuid.NullUUID
+	MessageID    uuid.NullUUID
+	KbArticleID  uuid.NullUUID
 	UploaderID   uuid.UUID
 	Filename     string
 	ContentType  string
@@ -259,6 +260,47 @@ type InstanceSetting struct {
 	EmailFromAddress    string
 	MetricsTokenHash    []byte
 	ReleaseCheck        bool
+}
+
+type KbArticle struct {
+	ID                uuid.UUID
+	DepartmentID      uuid.UUID
+	Slug              *string
+	Visibility        string
+	CategoryID        uuid.NullUUID
+	CurrentRevisionID uuid.NullUUID
+	PublishedAt       *time.Time
+	PublishedBy       uuid.NullUUID
+	ArchivedAt        *time.Time
+	ExternalSource    *string
+	ExternalID        *string
+	CreatedBy         uuid.UUID
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+type KbRevision struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+	ArticleID    uuid.UUID
+	Number       int64
+	Title        string
+	BodyMd       string
+	AuthorID     uuid.UUID
+	CreatedAt    time.Time
+}
+
+type KbRevisionFile struct {
+	RevisionID   uuid.UUID
+	AttachmentID uuid.UUID
+	ArticleID    uuid.UUID
+	DepartmentID uuid.UUID
+	CreatedAt    time.Time
+}
+
+type KbRevisionsFt struct {
+	Title  string
+	BodyMd string
 }
 
 type Mailbox struct {
@@ -503,7 +545,7 @@ type Ticket struct {
 	SlaPolicyID        uuid.NullUUID
 	Version            int64
 	ExternalSource     *string
-	ExternalID         uuid.UUID
+	ExternalID         *string
 }
 
 type TicketCounter struct {
@@ -612,7 +654,7 @@ type User struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	ExternalSource *string
-	ExternalID     uuid.UUID
+	ExternalID     *string
 }
 
 type UserGlobalRole struct {

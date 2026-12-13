@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Kate O'Grady
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-package tickets
+// Package ftsquery turns search text into SQLite FTS5 queries (ADR 9).
+package ftsquery
 
 import (
 	"strings"
 	"unicode"
 )
 
-// ftsQuery is free text translated for SQLite FTS5, keeping the syntax of
+// Query is free text translated for SQLite FTS5, keeping the syntax of
 // Postgres's websearch_to_tsquery (ADR 9): words must all match, "quoted
 // text" is a phrase, OR between two terms means either, and a leading -
 // excludes a word or phrase.
@@ -17,7 +18,7 @@ import (
 // nothing a user types is read as FTS5 syntax (column filters, NEAR, *
 // prefixes, bare operators). The only operators in the output are the AND,
 // OR and NOT this code writes.
-type ftsQuery struct {
+type Query struct {
 	// Match is the FTS5 query, or "" if no group has a word to look for.
 	Match string
 	// Exclude is set when the text has only exclusions ("-toner"). FTS5
@@ -26,7 +27,7 @@ type ftsQuery struct {
 	Exclude string
 }
 
-// parseFTS translates text. Groups are separated by OR and joined with OR;
+// Parse translates text. Groups are separated by OR and joined with OR;
 // within a group, words are ANDed and exclusions attached with NOT. FTS5
 // gives NOT, AND and OR the same precedence order as tsquery (NOT binds
 // tightest, then AND, then OR), so "a b OR c" means (a AND b) OR c on both.
@@ -35,7 +36,7 @@ type ftsQuery struct {
 // exclusions next to other groups ("printer OR -toner") is dropped rather
 // than matching everything without the word; and a query made only of
 // exclusions excludes by the ticket's own text, not its messages.
-func parseFTS(text string) ftsQuery {
+func Parse(text string) Query {
 	type group struct{ pos, neg []string }
 	groups := []group{{}}
 	pendingOr := false
@@ -73,12 +74,12 @@ func parseFTS(text string) ftsQuery {
 		ors = append(ors, "("+q+")")
 	}
 	if len(ors) > 0 {
-		return ftsQuery{Match: strings.Join(ors, " OR ")}
+		return Query{Match: strings.Join(ors, " OR ")}
 	}
 	if len(negOnly) > 0 {
-		return ftsQuery{Exclude: strings.Join(negOnly, " OR ")}
+		return Query{Exclude: strings.Join(negOnly, " OR ")}
 	}
-	return ftsQuery{}
+	return Query{}
 }
 
 type ftsToken struct {

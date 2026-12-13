@@ -5,6 +5,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { setUnauthorizedHandler } from '#lib/api.ts';
+	import { can } from '#lib/departments.ts';
 	import { loginHref } from '#lib/returnTo.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Logo from '#lib/ui/Logo.svelte';
@@ -15,6 +16,15 @@
 
 	let { data, children }: { data: LayoutData; children: Snippet } = $props();
 	const current = $derived(data.departments.find((d) => d.slug === page.params.dept) ?? null);
+	// The knowledge base, for staff (requesters' pages come with v3 step 3).
+	const sections = $derived(
+		current && can(page.data.department, 'kb.read_internal')
+			? [
+					{ href: `/${current.slug}/tickets`, label: 'Tickets' },
+					{ href: `/${current.slug}/kb`, label: 'Knowledge base' }
+				]
+			: []
+	);
 
 	onMount(() => {
 		// The session ended elsewhere (expired, signed out, deactivated).
@@ -31,6 +41,15 @@
 		<a href="/" class="home" aria-label="Linnet home"><Logo /></a>
 		{#if !session.current?.mfa_enrolment_required}
 			<DepartmentSwitcher departments={data.departments} {current} />
+			{#if sections.length}
+				<nav aria-label="Sections">
+					{#each sections as s (s.href)}
+						<a href={s.href} aria-current={page.url.pathname.startsWith(s.href) ? 'page' : undefined}>
+							{s.label}
+						</a>
+					{/each}
+				</nav>
+			{/if}
 		{/if}
 		<div class="spacer"></div>
 		<AccountMenu />
@@ -62,6 +81,25 @@
 	.home {
 		color: var(--text);
 		text-decoration: none;
+	}
+	nav {
+		display: flex;
+		gap: 4px;
+	}
+	nav a {
+		padding: 6px 10px;
+		border-radius: 6px;
+		color: var(--text);
+		text-decoration: none;
+		white-space: nowrap;
+	}
+	nav a:hover {
+		background: var(--raised);
+	}
+	nav a[aria-current='page'] {
+		background: var(--accent-soft);
+		color: var(--accent-strong);
+		font-weight: 600;
 	}
 	.spacer {
 		flex: 1;

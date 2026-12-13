@@ -4,7 +4,6 @@
 package tickets
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"errors"
@@ -38,13 +37,7 @@ type Attachment struct {
 // Upload is a file already written to the store, waiting to be attached
 // to a message by AddMessage. Until then it is an orphan, removed by
 // DiscardUploads or, after a crash, by PurgeOrphanAttachments.
-type Upload struct {
-	ID          uuid.UUID
-	Filename    string
-	ContentType string
-	Size        int64
-	SHA256      []byte
-}
+type Upload = attachments.Upload
 
 // SetStore enables attachments.
 func (s *Service) SetStore(st attachments.Store) { s.store = st }
@@ -66,29 +59,12 @@ func (s *Service) CheckMessage(ctx context.Context, c Caller, number int64, in M
 	})
 }
 
-// StoreUpload checks a file against the allowlist, by name and content,
-// and writes it to the store. The content type stored is the canonical
-// one for the extension, never what the client claimed.
+// StoreUpload checks a file and writes it to the store (attachments.Save).
 func (s *Service) StoreUpload(name string, r io.Reader) (Upload, error) {
 	if s.store == nil {
 		return Upload{}, ErrNoStore
 	}
-	name = attachments.CleanFilename(name)
-	br := bufio.NewReaderSize(r, 512)
-	head, err := br.Peek(512)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
-		return Upload{}, fmt.Errorf("read upload: %w", err)
-	}
-	ct, err := attachments.Classify(name, head)
-	if err != nil {
-		return Upload{}, err
-	}
-	id := uuid.Must(uuid.NewV7())
-	n, sum, err := s.store.Put(id, br, attachments.MaxFileSize)
-	if err != nil {
-		return Upload{}, err
-	}
-	return Upload{ID: id, Filename: name, ContentType: ct, Size: n, SHA256: sum}, nil
+	return attachments.Save(s.store, name, r)
 }
 
 // DiscardUploads deletes stored uploads that won't be attached.
@@ -104,7 +80,7 @@ func insertAttachments(ctx context.Context, q *ticketsdb.Queries, c Caller, tick
 	out := make([]Attachment, 0, len(ups))
 	for _, u := range ups {
 		if err := q.InsertAttachment(ctx, ticketsdb.InsertAttachmentParams{
-			ID: u.ID, DepartmentID: c.DepartmentID, TicketID: ticketID, MessageID: messageID, UploaderID: c.UserID,
+			ID: u.ID, DepartmentID: c.DepartmentID, TicketID: ownerID(ticketID), MessageID: ownerID(messageID), UploaderID: c.UserID,
 			Filename: u.Filename, ContentType: u.ContentType, SizeBytes: u.Size, Sha256: u.SHA256,
 		}); err != nil {
 			return nil, fmt.Errorf("insert attachment: %w", err)
@@ -117,15 +93,15 @@ func insertAttachments(ctx context.Context, q *ticketsdb.Queries, c Caller, tick
 // attachmentsByMessage lists the attachments the caller can see on a ticket.
 func (s *Service) attachmentsByMessage(ctx context.Context, c Caller, ticketID uuid.UUID) (map[uuid.UUID][]Attachment, error) {
 	rows, err := s.q.ListAttachments(ctx, ticketsdb.ListAttachmentsParams{
-		DepartmentID: c.DepartmentID, TicketID: ticketID, IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
+		DepartmentID: c.DepartmentID, TicketID: ownerID(ticketID), IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list attachments: %w", err)
 	}
 	out := map[uuid.UUID][]Attachment{}
 	for _, r := range rows {
-		out[r.MessageID] = append(out[r.MessageID], Attachment{
-			ID: r.ID, MessageID: r.MessageID, Filename: r.Filename, ContentType: r.ContentType, Size: r.SizeBytes, CreatedAt: r.CreatedAt,
+		out[r.MessageID.UUID] = append(out[r.MessageID.UUID], Attachment{
+			ID: r.ID, MessageID: r.MessageID.UUID, Filename: r.Filename, ContentType: r.ContentType, Size: r.SizeBytes, CreatedAt: r.CreatedAt,
 		})
 	}
 	return out, nil
@@ -143,7 +119,7 @@ func (s *Service) OpenAttachment(ctx context.Context, c Caller, number int64, id
 		return Attachment{}, nil, err
 	}
 	r, err := s.q.GetAttachment(ctx, ticketsdb.GetAttachmentParams{
-		DepartmentID: c.DepartmentID, TicketID: t.ID, ID: id, IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
+		DepartmentID: c.DepartmentID, TicketID: ownerID(t.ID), ID: id, IncludeInternal: c.Perms.Has(rbac.TicketReadInternal),
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return Attachment{}, nil, ErrNotFound
@@ -156,7 +132,7 @@ func (s *Service) OpenAttachment(ctx context.Context, c Caller, number int64, id
 		return Attachment{}, nil, fmt.Errorf("open attachment %s: %w", id, err)
 	}
 	return Attachment{
-		ID: r.ID, MessageID: r.MessageID, Filename: r.Filename, ContentType: r.ContentType,
+		ID: r.ID, MessageID: r.MessageID.UUID, Filename: r.Filename, ContentType: r.ContentType,
 		Size: r.SizeBytes, SHA256: r.Sha256, CreatedAt: r.CreatedAt,
 	}, f, nil
 }
@@ -213,3 +189,5 @@ func (s *Service) PurgeOrphanAttachments(ctx context.Context, grace time.Duratio
 	}
 	return n, err
 }
+
+func ownerID(id uuid.UUID) uuid.NullUUID { return uuid.NullUUID{UUID: id, Valid: true} }

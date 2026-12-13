@@ -319,6 +319,153 @@
         ],
         "type": "object"
       },
+      "Article": {
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Revision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "kb.write only"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Revision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "what readers see; null for a draft"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "description": "set when first published",
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "internal",
+              "requesters"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "visibility",
+          "category_id",
+          "published_at",
+          "created_at",
+          "published"
+        ],
+        "type": "object"
+      },
+      "ArticleFile": {
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "filename",
+          "content_type",
+          "size"
+        ],
+        "type": "object"
+      },
+      "ArticleSummary": {
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category_name": {
+            "type": "string"
+          },
+          "draft": {
+            "description": "kb.write: never published, or changed since",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "description": "set when first published",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "internal",
+              "requesters"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "visibility",
+          "category_id",
+          "published_at"
+        ],
+        "type": "object"
+      },
       "Attachment": {
         "properties": {
           "content_type": {
@@ -339,6 +486,21 @@
           "filename",
           "content_type",
           "size"
+        ],
+        "type": "object"
+      },
+      "Author": {
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "display_name"
         ],
         "type": "object"
       },
@@ -713,6 +875,33 @@
         "required": [
           "date",
           "name"
+        ],
+        "type": "object"
+      },
+      "CreateArticleRequest": {
+        "properties": {
+          "body_md": {
+            "description": "Markdown",
+            "type": "string"
+          },
+          "category_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "visibility": {
+            "description": "default internal",
+            "enum": [
+              "internal",
+              "requesters"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
         ],
         "type": "object"
       },
@@ -2272,6 +2461,18 @@
         ],
         "type": "object"
       },
+      "PublishRequest": {
+        "properties": {
+          "revision": {
+            "description": "the newest revision number, as you read it",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
       "RecoveryCodes": {
         "properties": {
           "recovery_codes": {
@@ -2469,6 +2670,69 @@
         },
         "type": "object"
       },
+      "Revision": {
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/Author"
+          },
+          "body_html": {
+            "type": "string"
+          },
+          "body_md": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ArticleFile"
+            },
+            "type": "array"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "title",
+          "body_md",
+          "body_html",
+          "files",
+          "author",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "RevisionBrief": {
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/Author"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "title",
+          "author",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "Role": {
         "properties": {
           "built_in": {
@@ -2514,6 +2778,35 @@
           "locked",
           "require_mfa",
           "new_permissions"
+        ],
+        "type": "object"
+      },
+      "SaveRevisionRequest": {
+        "properties": {
+          "base_revision": {
+            "description": "the revision number you edited",
+            "type": "integer"
+          },
+          "body_md": {
+            "description": "Markdown",
+            "type": "string"
+          },
+          "file_ids": {
+            "description": "the files this revision uses",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_revision",
+          "title",
+          "body_md"
         ],
         "type": "object"
       },
@@ -3618,6 +3911,24 @@
           "secret",
           "otpauth_url"
         ],
+        "type": "object"
+      },
+      "UpdateArticleRequest": {
+        "properties": {
+          "category_id": {
+            "description": "null for none",
+            "format": "uuid",
+            "type": "string"
+          },
+          "visibility": {
+            "description": "omit to leave unchanged",
+            "enum": [
+              "internal",
+              "requesters"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "UpdateCategoryRequest": {
@@ -7840,6 +8151,1474 @@
         "summary": "Change a group mapping",
         "tags": [
           "Departments"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles": {
+      "get": {
+        "description": "By title, or best match first with q. Members without kb.write see published articles only.\n\nAny member of the department; an API token also needs `kb.read_internal`.",
+        "operationId": "getDepartmentsKbArticles",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "search words",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "a category ID",
+            "in": "query",
+            "name": "category",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true: the archive (kb.write)",
+            "in": "query",
+            "name": "archived",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Items per page, 1 to 200 (default 50).",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "next_cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/ArticleSummary"
+                      },
+                      "type": "array"
+                    },
+                    "next_cursor": {
+                      "description": "Pass back as ?cursor= for the next page; absent on the last page.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid query parameters (limit, cursor, filter)"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:read",
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Find articles",
+        "tags": [
+          "Knowledge base"
+        ]
+      },
+      "post": {
+        "description": "Needs `kb.write` in the department.",
+        "operationId": "postDepartmentsKbArticles",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateArticleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Article"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Start an article (a draft)",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}": {
+      "get": {
+        "description": "published is what readers see; latest (kb.write) is the newest revision.\n\nAny member of the department; an API token also needs `kb.read_internal`.",
+        "operationId": "getDepartmentsKbArticlesById",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Article"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:read",
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "An article",
+        "tags": [
+          "Knowledge base"
+        ]
+      },
+      "patch": {
+        "description": "Applies at once. Changing the visibility of a published article needs kb.publish.\n\nNeeds `kb.write` in the department.",
+        "operationId": "patchDepartmentsKbArticlesById",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateArticleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Article"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Change who an article is for, or its category",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/archive": {
+      "post": {
+        "description": "Needs `kb.publish` in the department.",
+        "operationId": "postDepartmentsKbArticlesByIdArchive",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Archive an article",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/files": {
+      "post": {
+        "description": "25 MiB at most. Readers can open it once a published revision lists it.\n\nNeeds `kb.write` in the department.",
+        "operationId": "postDepartmentsKbArticlesByIdFiles",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "contentMediaType": "application/octet-stream",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArticleFile"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Add a file to an article",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/files/{file}": {
+      "get": {
+        "description": "Any member of the department; an API token also needs `kb.read_internal`.",
+        "operationId": "getDepartmentsKbArticlesByIdFilesByFile",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "File ID",
+            "in": "path",
+            "name": "file",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:read",
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Download an article's file",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/publish": {
+      "post": {
+        "description": "revision is the one you read; 409 if there's a newer one.\n\nNeeds `kb.publish` in the department.",
+        "operationId": "postDepartmentsKbArticlesByIdPublish",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Article"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Publish the newest revision",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/restore": {
+      "post": {
+        "description": "Needs `kb.publish` in the department.",
+        "operationId": "postDepartmentsKbArticlesByIdRestore",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Restore an archived article",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/revisions": {
+      "get": {
+        "description": "Needs `kb.write` in the department.",
+        "operationId": "getDepartmentsKbArticlesByIdRevisions",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/RevisionBrief"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "An article's revisions, newest first",
+        "tags": [
+          "Knowledge base"
+        ]
+      },
+      "post": {
+        "description": "base_revision is the number you edited; 409 if there's a newer one.\n\nNeeds `kb.write` in the department.",
+        "operationId": "postDepartmentsKbArticlesByIdRevisions",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Article"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Save a new revision",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/revisions/{revision}": {
+      "get": {
+        "description": "Needs `kb.write` in the department.",
+        "operationId": "getDepartmentsKbArticlesByIdRevisionsByRevision",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Revision number",
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Revision"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "One revision",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/revisions/{revision}/restore": {
+      "post": {
+        "description": "Needs `kb.write` in the department.",
+        "operationId": "postDepartmentsKbArticlesByIdRevisionsByRevisionRestore",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Revision number",
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Article"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Save an old revision again as the newest",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/kb/articles/{id}/unpublish": {
+      "post": {
+        "description": "Needs `kb.publish` in the department.",
+        "operationId": "postDepartmentsKbArticlesByIdUnpublish",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Withdraw an article from readers",
+        "tags": [
+          "Knowledge base"
         ]
       }
     },
@@ -15908,6 +17687,9 @@
     },
     {
       "name": "Email"
+    },
+    {
+      "name": "Knowledge base"
     },
     {
       "name": "Other"

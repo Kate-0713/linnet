@@ -139,6 +139,10 @@ type payload struct {
 				Name string `json:"name"`
 			} `json:"category"`
 		} `json:"ticket"`
+		Article *struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"article"`
 		Actor *struct {
 			DisplayName string `json:"display_name"`
 		} `json:"actor"`
@@ -165,6 +169,9 @@ func render(raw []byte, link string) (message, error) {
 	var p payload
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return message{}, outbox.Permanent(fmt.Errorf("payload: %w", err))
+	}
+	if strings.HasPrefix(p.Type, "kb.") {
+		return renderArticle(p, link)
 	}
 	t := p.Data.Ticket
 	if t.Key == "" {
@@ -224,6 +231,30 @@ func render(raw []byte, link string) (message, error) {
 	return message{Plain: plain, HTML: h}, nil
 }
 
+// renderArticle is the notice for a knowledge base event.
+func renderArticle(p payload, link string) (message, error) {
+	a := p.Data.Article
+	if a == nil || a.Title == "" {
+		return message{}, outbox.Permanent(fmt.Errorf("payload: no article in %s", p.Type))
+	}
+	lead := "Article published:"
+	if p.Type == "kb.updated" {
+		lead = "Article updated:"
+	}
+	tail := ""
+	if p.Data.Actor != nil {
+		tail = " by " + p.Data.Actor.DisplayName
+	}
+	title := clip(a.Title, 200)
+	plain := lead + " " + title + tail
+	name := "<b>" + html.EscapeString(title) + "</b>"
+	if link != "" {
+		plain += " " + link
+		name = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(link), name)
+	}
+	return message{Plain: plain, HTML: html.EscapeString(lead) + " " + name + html.EscapeString(tail)}, nil
+}
+
 // changes summarises a ticket.updated event's changes.
 func changes(p payload) string {
 	t := p.Data.Ticket
@@ -280,6 +311,18 @@ func (s *Service) ticketLink(ctx context.Context, dept uuid.UUID, key string) (s
 	return s.base.JoinPath(slug, "tickets", key).String(), nil
 }
 
+// articleLink is by ID: unlike the slug, it can't collide with another page.
+func (s *Service) articleLink(ctx context.Context, dept uuid.UUID, id string) (string, error) {
+	if s.base == nil || uuid.Validate(id) != nil {
+		return "", nil
+	}
+	slug, err := s.q.DepartmentSlug(ctx, dept)
+	if err != nil {
+		return "", err
+	}
+	return s.base.JoinPath(slug, "kb", id).String(), nil
+}
+
 // deliverMatrix renders an event and sends it.
 func (s *Service) deliverMatrix(ctx context.Context, w notifydb.Webhook, e outbox.Event) error {
 	var probe struct {
@@ -287,12 +330,20 @@ func (s *Service) deliverMatrix(ctx context.Context, w notifydb.Webhook, e outbo
 			Ticket struct {
 				Key string `json:"key"`
 			} `json:"ticket"`
+			Article struct {
+				ID string `json:"id"`
+			} `json:"article"`
 		} `json:"data"`
 	}
 	_ = json.Unmarshal(e.Payload, &probe)
 	link, err := s.ticketLink(ctx, e.DepartmentID, probe.Data.Ticket.Key)
 	if err != nil {
 		return err
+	}
+	if id := probe.Data.Article.ID; id != "" {
+		if link, err = s.articleLink(ctx, e.DepartmentID, id); err != nil {
+			return err
+		}
 	}
 	m, err := render(e.Payload, link)
 	if err != nil {

@@ -43,6 +43,10 @@
 		padding-left: 22px;
 		margin: 0 0 0.75em;
 	}
+	.prose :global(img) {
+		max-width: 100%;
+		height: auto;
+	}
 	.prose :global(table) {
 		border-collapse: collapse;
 	}

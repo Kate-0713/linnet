@@ -21,6 +21,7 @@ import (
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
+	"github.com/kate-0713/linnet/internal/kb"
 	"github.com/kate-0713/linnet/internal/metrics"
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/openapi"
@@ -48,6 +49,7 @@ type Deps struct {
 	RBAC        *rbac.Store
 	Accounts    *accounts.Service
 	Tickets     *tickets.Service
+	KB          *kb.Service
 	Departments *departments.Service
 	Settings    *settings.Service
 	Recurring   *recurring.Service
@@ -284,6 +286,30 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.dept(rbac.TicketReadOwn, "POST /api/v1/departments/{dept}/views", th.createView, op{Summary: "Save a view", Body: createViewRequest{}, Resp: viewJSON{}, Status: http.StatusCreated})
 	rt.dept(rbac.TicketReadOwn, "PATCH /api/v1/departments/{dept}/views/{id}", th.updateView, op{Summary: "Change a saved view", Body: updateViewRequest{}, Resp: viewJSON{}})
 	rt.dept(rbac.TicketReadOwn, "DELETE /api/v1/departments/{dept}/views/{id}", th.deleteView, op{Summary: "Delete a saved view"})
+
+	// Knowledge base (ADR 33, 34). The service decides what each member
+	// sees; history and drafts need kb.write.
+	kbh := &kbHandlers{svc: d.KB, log: d.Log}
+	const articles = "/api/v1/departments/{dept}/kb/articles"
+	rt.deptRead(rbac.KBReadInternal, "GET "+articles, kbh.list, op{
+		Summary:     "Find articles",
+		Description: "By title, or best match first with q. Members without kb.write see published articles only.",
+		Paged:       true, Resp: pageOf(articleSummaryJSON{}),
+		Query: []queryParam{q("q", "search words"), q("category", "a category ID"), q("archived", "true: the archive (kb.write)")},
+	})
+	rt.dept(rbac.KBWrite, "POST "+articles, kbh.create, op{Summary: "Start an article (a draft)", Body: createArticleRequest{}, Resp: articleJSON{}, Status: http.StatusCreated})
+	rt.deptRead(rbac.KBReadInternal, "GET "+articles+"/{id}", kbh.get, op{Summary: "An article", Description: "published is what readers see; latest (kb.write) is the newest revision.", Resp: articleJSON{}})
+	rt.dept(rbac.KBWrite, "PATCH "+articles+"/{id}", kbh.update, op{Summary: "Change who an article is for, or its category", Description: "Applies at once. Changing the visibility of a published article needs kb.publish.", Body: updateArticleRequest{}, Resp: articleJSON{}, Errors: []int{http.StatusConflict}})
+	rt.dept(rbac.KBWrite, "GET "+articles+"/{id}/revisions", kbh.history, op{Summary: "An article's revisions, newest first", Resp: listOf(revisionBriefJSON{})})
+	rt.dept(rbac.KBWrite, "POST "+articles+"/{id}/revisions", kbh.save, op{Summary: "Save a new revision", Description: "base_revision is the number you edited; 409 if there's a newer one.", Body: saveRevisionRequest{}, Resp: articleJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusConflict}})
+	rt.dept(rbac.KBWrite, "GET "+articles+"/{id}/revisions/{revision}", kbh.revision, op{Summary: "One revision", Resp: revisionJSON{}})
+	rt.dept(rbac.KBWrite, "POST "+articles+"/{id}/revisions/{revision}/restore", kbh.restoreRevision, op{Summary: "Save an old revision again as the newest", Resp: articleJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusConflict}})
+	rt.dept(rbac.KBPublish, "POST "+articles+"/{id}/publish", kbh.publish, op{Summary: "Publish the newest revision", Description: "revision is the one you read; 409 if there's a newer one.", Body: publishRequest{}, Resp: articleJSON{}, Errors: []int{http.StatusConflict}})
+	rt.dept(rbac.KBPublish, "POST "+articles+"/{id}/unpublish", kbh.unpublish, op{Summary: "Withdraw an article from readers"})
+	rt.dept(rbac.KBPublish, "POST "+articles+"/{id}/archive", kbh.setArchived(true), op{Summary: "Archive an article"})
+	rt.dept(rbac.KBPublish, "POST "+articles+"/{id}/restore", kbh.setArchived(false), op{Summary: "Restore an archived article"})
+	rt.dept(rbac.KBWrite, "POST "+articles+"/{id}/files", kbh.addFile, op{Summary: "Add a file to an article", Description: "25 MiB at most. Readers can open it once a published revision lists it.", Upload: true, Resp: articleFileJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusConflict, http.StatusRequestEntityTooLarge}})
+	rt.deptRead(rbac.KBReadInternal, "GET "+articles+"/{id}/files/{file}", kbh.file, op{Summary: "Download an article's file", Resp: openapi.Schema{"type": "string", "contentMediaType": "application/octet-stream"}, ContentType: "application/octet-stream"})
 
 	// User management: system admins only.
 	rt.admin("GET /api/v1/users", uh.list, op{Summary: "Users", Query: []queryParam{q("q", "search user names, display names and email")}, Paged: true, Resp: pageOf(adminUserJSON{})})

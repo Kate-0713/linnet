@@ -97,3 +97,28 @@ func TestValidRoomAndToken(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderArticle(t *testing.T) {
+	t.Parallel()
+	data := map[string]any{"article": map[string]any{"title": "Using <b>VPN</b>"}, "actor": map[string]any{"display_name": "Tess"}}
+	for typ, want := range map[string]string{
+		"kb.published": "Article published: Using <b>VPN</b> by Tess",
+		"kb.updated":   "Article updated: Using <b>VPN</b> by Tess",
+	} {
+		m, err := render(envelope(t, typ, data), "")
+		if err != nil || m.Plain != want {
+			t.Errorf("%s: %q, %v", typ, m.Plain, err)
+		}
+		if strings.Contains(m.HTML, "<b>VPN</b>") {
+			t.Errorf("%s: title not escaped: %s", typ, m.HTML)
+		}
+	}
+	link := "https://help.example.org/it/kb/0190"
+	m, err := render(envelope(t, "kb.published", data), link)
+	if err != nil || !strings.HasSuffix(m.Plain, " "+link) || !strings.Contains(m.HTML, `<a href="`+link+`">`) {
+		t.Errorf("link: %q %q, %v", m.Plain, m.HTML, err)
+	}
+	if _, err := render(envelope(t, "kb.published", map[string]any{}), ""); err == nil {
+		t.Error("no article: want an error")
+	}
+}

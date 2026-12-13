@@ -27,6 +27,7 @@ const (
 	global                     // a global permission (system.admin)
 	deptPerm                   // a permission in the {dept} department
 	deptAny                    // any access to the {dept} department
+	deptRead                   // any member; an API token also needs perm
 )
 
 type access struct {
@@ -41,6 +42,7 @@ type op struct {
 	Description string
 	Body        any
 	Multipart   bool // also takes multipart/form-data (uploads)
+	Upload      bool // takes one file as multipart/form-data, and nothing else
 	Resp        any  // nil: 204 No Content
 	Status      int  // success status; default 200, or 204 with no Resp
 	ContentType string
@@ -114,17 +116,33 @@ func (rt *router) deptAny(pattern string, h http.HandlerFunc, o op) {
 	rt.add(pattern, rt.authz.DepartmentAny(h), access{kind: deptAny}, o)
 }
 
+// deptRead routes are for any signed-in member, but an API token needs
+// perm: a token scoped for something else mustn't read this.
+func (rt *router) deptRead(perm rbac.Permission, pattern string, h http.HandlerFunc, o op) {
+	guarded := func(w http.ResponseWriter, r *http.Request) {
+		p, _ := PrincipalFrom(r.Context())
+		if sc, _ := ScopeFrom(r.Context()); p.Token != nil && !sc.Perms.Has(perm) {
+			writeProblem(w, http.StatusForbidden, "the API token's scopes don't allow this")
+			return
+		}
+		h(w, r)
+	}
+	rt.add(pattern, rt.authz.DepartmentAny(http.HandlerFunc(guarded)), access{kind: deptRead, perm: perm}, o)
+}
+
 // --- the document ---
 
 var paramRE = regexp.MustCompile(`\{(\w+)\}`)
 
 var pathParams = map[string]openapi.Param{
-	"dept":   {Description: "Department ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
-	"number": {Description: "Ticket number in the department (IT-1042 is 1042)", Schema: openapi.Schema{"type": "integer", "minimum": 1}},
-	"id":     {Schema: openapi.Schema{"type": "string", "format": "uuid"}},
-	"user":   {Description: "User ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
-	"token":  {Description: "API token ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
-	"role":   {Description: "Role ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
+	"revision": {Description: "Revision number", Schema: openapi.Schema{"type": "integer", "minimum": 1}},
+	"file":     {Description: "File ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
+	"dept":     {Description: "Department ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
+	"number":   {Description: "Ticket number in the department (IT-1042 is 1042)", Schema: openapi.Schema{"type": "integer", "minimum": 1}},
+	"id":       {Schema: openapi.Schema{"type": "string", "format": "uuid"}},
+	"user":     {Description: "User ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
+	"token":    {Description: "API token ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
+	"role":     {Description: "Role ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
 }
 
 // scopesFor lists the token scopes that allow perm.
@@ -160,6 +178,8 @@ func tagFor(path string) string {
 			return "Tickets"
 		case "templates", "schedules":
 			return "Recurring tickets"
+		case "kb":
+			return "Knowledge base"
 		case "sla-policies":
 			return "SLAs"
 		case "webhooks":
@@ -308,6 +328,9 @@ func (rr route) operation(r *openapi.Reflector) (openapi.Operation, error) {
 	case deptAny:
 		o.Security = []map[string][]string{{"session": nil}, {"bearer": anyDeptScopes()}}
 		notes = append(notes, "Any member of the department.")
+	case deptRead:
+		o.Security = []map[string][]string{{"session": nil}, {"bearer": scopesFor(rr.access.perm)}}
+		notes = append(notes, "Any member of the department; an API token also needs `"+string(rr.access.perm)+"`.")
 	}
 	if o.Description != "" {
 		o.Description += "\n\n"
@@ -360,6 +383,15 @@ func (rr route) operation(r *openapi.Reflector) (openapi.Operation, error) {
 				"required": []string{"message"},
 			}}
 		}
+	}
+
+	if rr.op.Upload {
+		o.BodyRequired = true
+		o.Bodies = map[string]openapi.Schema{"multipart/form-data": {
+			"type":       "object",
+			"properties": openapi.Schema{"file": openapi.Schema{"type": "string", "contentMediaType": "application/octet-stream"}},
+			"required":   []string{"file"},
+		}}
 	}
 
 	status := rr.op.Status

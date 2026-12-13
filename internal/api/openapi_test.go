@@ -100,7 +100,7 @@ func TestOpenAPIRoutes(t *testing.T) {
 		if r.access.kind == public {
 			open = append(open, key)
 		}
-		if strings.Contains(r.path, "{dept}") && r.access.kind != deptPerm && r.access.kind != deptAny && r.access.kind != global {
+		if strings.Contains(r.path, "{dept}") && r.access.kind != deptPerm && r.access.kind != deptAny && r.access.kind != deptRead && r.access.kind != global {
 			t.Errorf("%s names a department but doesn't check access to it", key)
 		}
 	}

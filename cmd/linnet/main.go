@@ -44,6 +44,7 @@ import (
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
+	"github.com/kate-0713/linnet/internal/kb"
 	"github.com/kate-0713/linnet/internal/metrics"
 	"github.com/kate-0713/linnet/internal/metrics/metricsdb"
 	"github.com/kate-0713/linnet/internal/notify"
@@ -202,6 +203,8 @@ func run(args []string, log *slog.Logger) error {
 	}
 	defer storageSvc.Close()
 	ticketSvc.SetStore(attStore)
+	kbSvc := kb.NewService(db, nil)
+	kbSvc.SetStore(attStore)
 	tokenSvc := tokens.NewService(db, nil)
 	idemSvc := idempotency.NewService(db, nil)
 	go purgeExpired(ctx, authSvc, accSvc, ssoSvc, tokenSvc, idemSvc, log)
@@ -251,6 +254,7 @@ func run(args []string, log *slog.Logger) error {
 		RBAC:           rbacStore,
 		Accounts:       accSvc,
 		Tickets:        ticketSvc,
+		KB:             kbSvc,
 		Departments:    depSvc,
 		Inbound:        inboundSvc,
 		Alerts:         alertsSvc,

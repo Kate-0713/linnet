@@ -37,7 +37,9 @@ export const eventLabels: Record<string, string> = {
 	'ticket.assigned': 'Ticket assigned',
 	'ticket.message_added': 'Reply or note added',
 	'sla.warning': 'SLA nearly due',
-	'sla.breached': 'SLA breached'
+	'sla.breached': 'SLA breached',
+	'kb.published': 'Article published',
+	'kb.updated': 'Article updated'
 };
 
 /** Events only an internal webhook may receive. */

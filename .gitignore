@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 /bin/
+# `go build ./cmd/linnet` leaves the binary here.
+/linnet
 /dist/
 *.test
 *.out

@@ -66,7 +66,9 @@ test('it can’t be submitted until it has both plans and a window', async () =>
 	await confirm('Cancel');
 
 	await tess.getByRole('link', { name: 'Edit' }).click();
-	await field('Rollback plan').fill('Restore the snapshot.');
+	// The change page has a section with this name too, so ask for the box.
+	await expect(tess).toHaveURL(/\/edit$/);
+	await tess.getByRole('textbox', { name: 'Rollback plan', exact: true }).fill('Restore the snapshot.');
 	await field('Planned start').fill('2027-01-09T09:00');
 	await field('Planned end').fill('2027-01-09T11:00');
 	await button('Save').click();
@@ -240,6 +242,7 @@ test('a change raised from it is scheduled, with its plans fixed', async () => {
 	await expect(tess.getByLabel('Add files')).toHaveCount(0);
 
 	await tess.getByRole('link', { name: 'Edit' }).click();
+	await expect(tess).toHaveURL(/\/edit$/);
 	await expect(field('Risk')).toHaveCount(0);
 	await field('Planned start').fill('2027-02-13T09:00');
 	await expect(field('Planned end')).toHaveValue('2027-02-13T11:00');

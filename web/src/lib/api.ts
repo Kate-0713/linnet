@@ -48,9 +48,10 @@ export async function api<T = unknown>(
 	method: string,
 	path: string,
 	body?: unknown,
-	fetcher: Fetch = fetch
+	fetcher: Fetch = fetch,
+	extra: Record<string, string> = {}
 ): Promise<T> {
-	const headers: Record<string, string> = { Accept: 'application/json' };
+	const headers: Record<string, string> = { ...extra, Accept: 'application/json' };
 	let payload: BodyInit | undefined;
 	if (body instanceof FormData) {
 		payload = body;
@@ -107,4 +108,38 @@ export async function apiAll<T>(
 		cursor = page.next_cursor;
 	}
 	return { items };
+}
+
+/** The If-Match header for a ticket at this version (ADR 22). */
+export function ifMatch(version: number): Record<string, string> {
+	return { 'If-Match': `"v${version}"` };
+}
+
+/**
+ * A fresh Idempotency-Key. Works on plain http too, where
+ * crypto.randomUUID isn't available.
+ */
+export function newIdempotencyKey(): string {
+	const b = crypto.getRandomValues(new Uint8Array(16));
+	return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Keeps one Idempotency-Key across retries of the same submission: the
+ * key is kept only while the last try never got an answer (a network
+ * error), and replaced once the server has answered, either way.
+ */
+export class Retryable {
+	private key = '';
+	async run<T>(fn: (headers: Record<string, string>) => Promise<T>): Promise<T> {
+		if (!this.key) this.key = newIdempotencyKey();
+		try {
+			const out = await fn({ 'Idempotency-Key': this.key });
+			this.key = '';
+			return out;
+		} catch (e) {
+			if (!(e instanceof ApiError) || e.status !== 0) this.key = '';
+			throw e;
+		}
+	}
 }

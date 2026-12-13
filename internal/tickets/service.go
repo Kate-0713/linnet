@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,9 @@ var (
 	ErrForbidden = errors.New("tickets: not allowed")
 	// ErrClosed means the ticket is closed and read-only.
 	ErrClosed = errors.New("tickets: ticket is closed")
+	// ErrStale means the ticket changed since the version the caller
+	// named (If-Match).
+	ErrStale = errors.New("tickets: changed since that version")
 	// ErrInvalidTransition means the status change isn't allowed.
 	ErrInvalidTransition = errors.New("tickets: status change not allowed")
 )
@@ -364,7 +368,7 @@ func toTicket(r ticketsdb.TicketDetail) Ticket {
 		Requester: Person{ID: r.RequesterID, Username: r.RequesterUsername, DisplayName: r.RequesterDisplayName},
 		Status:    Status(r.Status), Impact: levelFrom(r.Impact), Urgency: levelFrom(r.Urgency),
 		Priority: priorityFrom(r.Priority), PriorityOverridden: r.PriorityOverridden,
-		DueAt: r.DueAt, ResolvedAt: r.ResolvedAt, ClosedAt: r.ClosedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		DueAt: r.DueAt, ResolvedAt: r.ResolvedAt, ClosedAt: r.ClosedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Version: r.Version,
 	}
 	if r.AssigneeID.Valid {
 		t.Assignee = &Person{ID: r.AssigneeID.UUID, Username: deref(r.AssigneeUsername), DisplayName: deref(r.AssigneeDisplayName)}
@@ -439,6 +443,8 @@ type Patch struct {
 	// Tags replaces the ticket's tags with exactly these; needs
 	// ticket.update and ticket.read_internal (tags are staff-only).
 	Tags *[]uuid.UUID
+	// IfMatch: only if the ticket is still at one of these versions.
+	IfMatch IfMatch
 }
 
 func (p Patch) needsUpdate() bool {
@@ -494,6 +500,9 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, p Patch) (
 		q := s.q.WithTx(tx)
 		cur, err := s.lock(ctx, q, c, number)
 		if err != nil {
+			return err
+		}
+		if err := checkVersion(cur, p.IfMatch); err != nil {
 			return err
 		}
 		next := cur
@@ -671,6 +680,20 @@ func (s *Service) lock(ctx context.Context, q *ticketsdb.Queries, c Caller, numb
 	return t, nil
 }
 
+// IfMatch makes a change conditional: it only happens if the ticket is
+// at one of these versions. Nil means no condition; empty never matches.
+type IfMatch *[]int64
+
+func checkVersion(cur ticketsdb.LockTicketRow, want IfMatch) error {
+	if want == nil {
+		return nil
+	}
+	if slices.Contains(*want, cur.Version) {
+		return nil
+	}
+	return ErrStale
+}
+
 func (s *Service) write(ctx context.Context, q *ticketsdb.Queries, t ticketsdb.LockTicketRow) error {
 	err := q.UpdateTicket(ctx, ticketsdb.UpdateTicketParams{
 		ID: t.ID, DepartmentID: t.DepartmentID,
@@ -695,6 +718,8 @@ type MessageInput struct {
 	// text, uploads or both. AddMessage owns them from the call on: if it
 	// fails, they are discarded.
 	Uploads []Upload
+	// IfMatch: only if the ticket is still at one of these versions.
+	IfMatch IfMatch
 }
 
 func (in MessageInput) withDefaults() MessageInput {
@@ -760,6 +785,9 @@ func (s *Service) AddMessage(ctx context.Context, c Caller, number int64, in Mes
 		q := s.q.WithTx(tx)
 		cur, err := s.lock(ctx, q, c, number)
 		if err != nil {
+			return err
+		}
+		if err := checkVersion(cur, in.IfMatch); err != nil {
 			return err
 		}
 		if err := checkMessagePerms(c, cur, in); err != nil {

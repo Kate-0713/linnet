@@ -16,6 +16,7 @@ import (
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/departments"
+	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
@@ -45,6 +46,7 @@ type Deps struct {
 	SLA         *sla.Service
 	Notify      *notify.Service
 	Tokens      *tokens.Service
+	Idempotency *idempotency.Service
 	// Web serves the UI at every non-API path. Nil: API only.
 	Web http.Handler
 	// SecureCookies follows the scheme of LINNET_BASE_URL.
@@ -246,7 +248,11 @@ func NewHandler(d Deps) http.Handler {
 		writeProblem(w, http.StatusNotFound, "")
 	})
 	tokenAuth := &TokenAuth{Tokens: d.Tokens, Log: d.Log}
-	api := securityHeaders(cop.Handler(tokenAuth.Middleware(sessions.Middleware(mux))))
+	var inner http.Handler = mux
+	if d.Idempotency != nil {
+		inner = (&Idempotency{Keys: d.Idempotency, Log: d.Log}).Middleware(mux)
+	}
+	api := securityHeaders(cop.Handler(tokenAuth.Middleware(sessions.Middleware(inner))))
 	if d.Web == nil {
 		return api
 	}

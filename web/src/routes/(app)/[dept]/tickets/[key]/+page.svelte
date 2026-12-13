@@ -3,7 +3,7 @@
 <script lang="ts">
 	import { DropdownMenu } from 'bits-ui';
 	import { invalidate } from '$app/navigation';
-	import { api, ApiError } from '#lib/api.ts';
+	import { api, ApiError, ifMatch, Retryable } from '#lib/api.ts';
 	import { can } from '#lib/departments.ts';
 	import { initials, session } from '#lib/session.svelte.ts';
 	import {
@@ -84,6 +84,11 @@
 	}
 
 	function fail(e: unknown) {
+		if (e instanceof ApiError && e.status === 412) {
+			error =
+				'Someone else changed this ticket while you had it open. It has been reloaded: check it and try again.';
+			return;
+		}
 		error = e instanceof ApiError ? (Object.values(e.fields)[0] ?? e.detail ?? e.message) : String(e);
 	}
 
@@ -91,7 +96,8 @@
 		error = '';
 		saving = true;
 		try {
-			await api<Ticket>('PATCH', api_base, body);
+			// Only if nobody changed it since this page loaded (ADR 22).
+			await api<Ticket>('PATCH', api_base, body, undefined, ifMatch(t.version));
 			await refresh();
 		} catch (e) {
 			fail(e);
@@ -110,6 +116,9 @@
 	let files = $state<File[]>([]);
 	let setStatus = $state('');
 	let sending = $state(false);
+	// A send retried after a dropped connection keeps its Idempotency-Key,
+	// so it can't post twice.
+	const sendRetry = new Retryable();
 	let fileInput: HTMLInputElement | undefined = $state();
 	const MAX_FILES = 10;
 	const MAX_SIZE = 25 * 1024 * 1024;
@@ -141,18 +150,24 @@
 			visibility: mode === 'note' ? 'internal' : 'public'
 		};
 		if (mode === 'reply' && setStatus) message.status = setStatus;
+		// A status change is based on what this page shows: only if it's
+		// still current. A plain reply or note goes in regardless.
+		const cond = message.status ? ifMatch(t.version) : {};
 		try {
-			if (files.length) {
-				// The message part first, as a plain field: the server checks it
-				// before taking files, and rejects it if it looks like a file
-				// (which a Blob would, with the filename "blob").
-				const form = new FormData();
-				form.append('message', JSON.stringify(message));
-				for (const f of files) form.append('files', f, f.name);
-				await api('POST', `${api_base}/messages`, form);
-			} else {
-				await api('POST', `${api_base}/messages`, message);
-			}
+			await sendRetry.run(async (idem) => {
+				const headers = { ...cond, ...idem };
+				if (files.length) {
+					// The message part first, as a plain field: the server checks it
+					// before taking files, and rejects it if it looks like a file
+					// (which a Blob would, with the filename "blob").
+					const form = new FormData();
+					form.append('message', JSON.stringify(message));
+					for (const f of files) form.append('files', f, f.name);
+					await api('POST', `${api_base}/messages`, form, undefined, headers);
+				} else {
+					await api('POST', `${api_base}/messages`, message, undefined, headers);
+				}
+			});
 			body = '';
 			files = [];
 			setStatus = '';

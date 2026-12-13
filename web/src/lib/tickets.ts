@@ -27,6 +27,7 @@ export type Ticket = {
 	category: { id: string; name: string } | null;
 	created_at: string;
 	updated_at: string;
+	version: number;
 	resolved_at: string | null;
 	closed_at: string | null;
 	template_id: string | null;

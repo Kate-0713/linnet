@@ -219,6 +219,7 @@ func (h *usersHandlers) invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", "/api/v1/users/"+u.ID.String())
+	noReplay(w) // the invite link signs someone in
 	writeJSON(w, http.StatusCreated, struct {
 		User adminUserJSON `json:"user"`
 		Link linkJSON      `json:"link"`
@@ -237,6 +238,7 @@ func (h *usersHandlers) linkAction(issue func(*accounts.Service, *http.Request, 
 			h.writeError(w, err, op)
 			return
 		}
+		noReplay(w)
 		writeJSON(w, http.StatusOK, struct {
 			Link linkJSON `json:"link"`
 		}{toLinkJSON(link)})

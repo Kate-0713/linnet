@@ -123,6 +123,20 @@ type GroupMapping struct {
 	UpdatedAt      time.Time
 }
 
+type IdempotencyKey struct {
+	UserID      uuid.UUID
+	Key         string
+	Method      string
+	Path        string
+	RequestHash []byte
+	Status      int64
+	Replayable  bool
+	ContentType string
+	Location    string
+	Body        []byte
+	CreatedAt   time.Time
+}
+
 type Identity struct {
 	ID             uuid.UUID
 	UserID         uuid.UUID
@@ -369,6 +383,7 @@ type Ticket struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	SlaPolicyID        uuid.NullUUID
+	Version            int64
 }
 
 type TicketCounter struct {
@@ -406,6 +421,7 @@ type TicketDetail struct {
 	TemplateID           uuid.NullUUID
 	ScheduleID           uuid.NullUUID
 	CatchUp              bool
+	Version              int64
 }
 
 type TicketEvent struct {

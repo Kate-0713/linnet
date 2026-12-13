@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { api, ApiError } from '#lib/api.ts';
+	import { api, Retryable, ApiError } from '#lib/api.ts';
 	import { can } from '#lib/departments.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { levelLabels, priorityLabels, type Level, type Priority, type Ticket } from '#lib/tickets.ts';
@@ -51,7 +51,9 @@
 			const due = fromLocalInput(dueAt);
 			if (due) body.due_at = due;
 			if (tagIDs.length) body.tag_ids = tagIDs;
-			const t = await api<Ticket>('POST', `/departments/${dept.id}/tickets`, body);
+			const t = await createRetry.run((h) =>
+				api<Ticket>('POST', `/departments/${dept.id}/tickets`, body, undefined, h)
+			);
 			await goto(`/${dept.slug}/tickets/${t.key}`, { replace: true });
 		} catch (e) {
 			if (e instanceof ApiError) {
@@ -64,6 +66,8 @@
 			busy = false;
 		}
 	}
+	// Retrying after a dropped connection can't raise the ticket twice.
+	const createRetry = new Retryable();
 </script>
 
 <svelte:head><title>New ticket · {dept.name} · Linnet</title></svelte:head>

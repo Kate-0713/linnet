@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, apiAll, ApiError, setCsrfToken, setUnauthorizedHandler } from './api.ts';
+import {
+	api,
+	apiAll,
+	ApiError,
+	ifMatch,
+	newIdempotencyKey,
+	Retryable,
+	setCsrfToken,
+	setUnauthorizedHandler
+} from './api.ts';
 
 function respond(status: number, body?: unknown, type = 'application/json') {
 	return vi.fn(
@@ -103,5 +112,45 @@ describe('apiAll', () => {
 				})
 		);
 		expect((await apiAll<number>('/things', 3, f)).items).toEqual([1, 1, 1]);
+	});
+});
+
+describe('retries', () => {
+	it('formats If-Match', () => expect(ifMatch(12)).toEqual({ 'If-Match': '"v12"' }));
+
+	it('makes distinct keys', () => {
+		const a = newIdempotencyKey();
+		expect(a).toMatch(/^[0-9a-f]{32}$/);
+		expect(newIdempotencyKey()).not.toBe(a);
+	});
+
+	it('keeps the key only across unanswered tries', async () => {
+		const r = new Retryable();
+		const seen: string[] = [];
+		const net = async (h: Record<string, string>) => {
+			seen.push(h['Idempotency-Key']);
+			throw new ApiError(0, 'offline');
+		};
+		await expect(r.run(net)).rejects.toThrow();
+		await expect(r.run(net)).rejects.toThrow();
+		expect(seen[0]).toBe(seen[1]);
+		await r.run(async (h) => seen.push(h['Idempotency-Key']));
+		expect(seen[2]).toBe(seen[0]);
+		await r.run(async (h) => seen.push(h['Idempotency-Key']));
+		expect(seen[3]).not.toBe(seen[0]);
+		await expect(
+			r.run(async (h) => {
+				seen.push(h['Idempotency-Key']);
+				throw new ApiError(422, 'bad');
+			})
+		).rejects.toThrow();
+		await r.run(async (h) => seen.push(h['Idempotency-Key']));
+		expect(seen[5]).not.toBe(seen[4]);
+	});
+
+	it('sends extra headers', async () => {
+		const f = respond(200, {});
+		await api('PATCH', '/t', {}, f, { 'If-Match': '"v1"' });
+		expect((f.mock.calls[0][1]!.headers as Record<string, string>)['If-Match']).toBe('"v1"');
 	});
 });

@@ -35,6 +35,7 @@ import (
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/departments"
+	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/rbac"
@@ -146,7 +147,8 @@ func run(args []string, log *slog.Logger) error {
 	ticketSvc.SetStore(attStore)
 	log.Info("attachments directory", "path", attDir)
 	tokenSvc := tokens.NewService(db, nil)
-	go purgeExpired(ctx, authSvc, accSvc, ssoSvc, tokenSvc, log)
+	idemSvc := idempotency.NewService(db, nil)
+	go purgeExpired(ctx, authSvc, accSvc, ssoSvc, tokenSvc, idemSvc, log)
 	go autoClose(ctx, ticketSvc, log)
 	go purgeOrphanAttachments(ctx, ticketSvc, log)
 	recurringSvc := recurring.NewService(db, ticketSvc, rbacStore, nil, log)
@@ -190,6 +192,7 @@ func run(args []string, log *slog.Logger) error {
 		SLA:           slaSvc,
 		Notify:        notifySvc,
 		Tokens:        tokenSvc,
+		Idempotency:   idemSvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,
 	}), log)
@@ -223,7 +226,7 @@ func run(args []string, log *slog.Logger) error {
 
 // purgeExpired deletes expired sessions, MFA challenges, account links
 // and API tokens hourly.
-func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service, ssoSvc *sso.Service, tok *tokens.Service, log *slog.Logger) {
+func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service, ssoSvc *sso.Service, tok *tokens.Service, idem *idempotency.Service, log *slog.Logger) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -247,6 +250,9 @@ func purgeExpired(ctx context.Context, svc *auth.Service, acc *accounts.Service,
 			}
 			if _, err := tok.PruneExpired(ctx); err != nil {
 				log.Warn("purge expired API tokens", "err", err)
+			}
+			if _, err := idem.Prune(ctx); err != nil {
+				log.Warn("purge idempotency keys", "err", err)
 			}
 		}
 	}

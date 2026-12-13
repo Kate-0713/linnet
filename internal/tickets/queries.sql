@@ -24,7 +24,7 @@ WHERE department_id = @department_id AND number = @number
 -- name: LockTicket :one
 SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
        impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
-       created_at, updated_at, category_id, sla_policy_id
+       created_at, updated_at, category_id, sla_policy_id, version
 FROM tickets
 WHERE department_id = @department_id AND number = @number
   AND (CAST(sqlc.narg(only_requester) AS uuid_text) IS NULL OR requester_id = CAST(sqlc.narg(only_requester) AS uuid_text));

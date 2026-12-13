@@ -60,8 +60,11 @@ type ticketJSON struct {
 	Category           *catRefJSON `json:"category"`
 	CreatedAt          time.Time   `json:"created_at"`
 	UpdatedAt          time.Time   `json:"updated_at"`
-	ResolvedAt         *time.Time  `json:"resolved_at"`
-	ClosedAt           *time.Time  `json:"closed_at"`
+	// Version is the ticket's ETag without quotes (ADR 22): send
+	// If-Match: "v<version>" to update only if it hasn't changed.
+	Version    int64      `json:"version"`
+	ResolvedAt *time.Time `json:"resolved_at"`
+	ClosedAt   *time.Time `json:"closed_at"`
 	// Recurring tickets: the template and schedule that raised it (null
 	// once deleted), and whether it stands in for missed runs.
 	TemplateID *uuid.UUID `json:"template_id"`
@@ -126,7 +129,7 @@ func toTicketJSON(t tickets.Ticket) ticketJSON {
 		Title: t.Title, DescriptionMD: t.DescriptionMD, DescriptionHTML: markdown.ToHTML(t.DescriptionMD),
 		Status: string(t.Status), Impact: string(t.Impact), Urgency: string(t.Urgency),
 		Priority: string(t.Priority), PriorityOverridden: t.PriorityOverridden, DueAt: utc(t.DueAt),
-		Requester: toPersonJSON(t.Requester), CreatedAt: t.CreatedAt.UTC(), UpdatedAt: t.UpdatedAt.UTC(),
+		Requester: toPersonJSON(t.Requester), CreatedAt: t.CreatedAt.UTC(), UpdatedAt: t.UpdatedAt.UTC(), Version: t.Version,
 		ResolvedAt: utc(t.ResolvedAt), ClosedAt: utc(t.ClosedAt),
 		TemplateID: t.TemplateID, ScheduleID: t.ScheduleID, CatchUp: t.CatchUp,
 	}
@@ -196,6 +199,8 @@ func (h *ticketsHandlers) writeError(w http.ResponseWriter, err error, op string
 		writeProblem(w, http.StatusForbidden, "")
 	case errors.Is(err, tickets.ErrClosed):
 		writeProblem(w, http.StatusConflict, "the ticket is closed")
+	case errors.Is(err, tickets.ErrStale):
+		writeProblem(w, http.StatusPreconditionFailed, "the ticket changed since you loaded it (If-Match); reload it and try again")
 	case errors.Is(err, tickets.ErrInvalidTransition):
 		writeProblem(w, http.StatusConflict, "that status change isn't allowed")
 	default:
@@ -235,6 +240,7 @@ func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", r.URL.Path+"/"+strconv.FormatInt(t.Number, 10))
+	setTicketETag(w, t)
 	writeJSON(w, http.StatusCreated, toTicketJSON(t))
 }
 
@@ -426,6 +432,9 @@ func (h *ticketsHandlers) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := h.svc.Get(r.Context(), caller(r), n)
+	if err == nil {
+		setTicketETag(w, t)
+	}
 	if err != nil {
 		h.writeError(w, err, "get ticket")
 		return
@@ -488,11 +497,13 @@ func (h *ticketsHandlers) update(w http.ResponseWriter, r *http.Request) {
 	if in.CategoryID.Set {
 		p.Category = tickets.Field[uuid.UUID]{Set: true, Value: in.CategoryID.ptr()}
 	}
+	p.IfMatch = ifMatch(r)
 	t, err := h.svc.Update(r.Context(), caller(r), n, p)
 	if err != nil {
 		h.writeError(w, err, "update ticket")
 		return
 	}
+	setTicketETag(w, t)
 	writeJSON(w, http.StatusOK, toTicketJSON(t))
 }
 
@@ -547,11 +558,13 @@ func (h *ticketsHandlers) addMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		mi = in.input()
 	}
+	mi.IfMatch = ifMatch(r)
 	m, t, err := h.svc.AddMessage(r.Context(), caller(r), n, mi)
 	if err != nil {
 		h.writeError(w, err, "add message")
 		return
 	}
+	setTicketETag(w, t)
 	writeJSON(w, http.StatusCreated, struct {
 		Message messageJSON `json:"message"`
 		Ticket  ticketJSON  `json:"ticket"`

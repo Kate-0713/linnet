@@ -111,6 +111,7 @@ func (h *tokensHandlers) create(w http.ResponseWriter, r *http.Request) {
 	}
 	out := toTokenJSON(t)
 	out.Token = secret
+	noReplay(w)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, out)
 }

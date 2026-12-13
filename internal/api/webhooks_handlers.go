@@ -93,6 +93,7 @@ func (h *webhooksHandlers) create(w http.ResponseWriter, r *http.Request) {
 	}
 	out := toWebhookJSON(x)
 	out.Secret = secret
+	noReplay(w)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, out)
 }
@@ -139,6 +140,7 @@ func (h *webhooksHandlers) rotate(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "rotate webhook secret")
 		return
 	}
+	noReplay(w)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]string{"secret": secret})
 }

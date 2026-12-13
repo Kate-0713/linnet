@@ -112,6 +112,7 @@ sql:
           - {column: webhooks.internal, go_type: bool}
           - {column: webhooks.active, go_type: bool}
           - {column: departments.email_enabled, go_type: bool}
+          - {column: idempotency_keys.replayable, go_type: bool}
           - {column: api_tokens.scopes, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: api_tokens.expires_at, go_type: {type: time.Time, pointer: true}}
           - {column: api_tokens.last_used_at, go_type: {type: time.Time, pointer: true}}
@@ -246,5 +247,14 @@ sql:
       go:
         package: tokensdb
         out: internal/tokens/tokensdb
+        emit_pointers_for_null_types: true
+        overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/idempotency/queries.sql
+    gen:
+      go:
+        package: idempotencydb
+        out: internal/idempotency/idempotencydb
         emit_pointers_for_null_types: true
         overrides: *overrides

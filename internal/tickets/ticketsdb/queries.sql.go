@@ -256,7 +256,7 @@ func (q *Queries) GetTagsByID(ctx context.Context, arg GetTagsByIDParams) ([]Get
 }
 
 const getTicket = `-- name: GetTicket :one
-SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name, category_id, category_name, template_id, schedule_id, catch_up FROM ticket_details
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status, impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at, created_at, updated_at, ticket_prefix, requester_username, requester_display_name, assignee_username, assignee_display_name, category_id, category_name, template_id, schedule_id, catch_up, version FROM ticket_details
 WHERE department_id = ?1 AND number = ?2
   AND (CAST(?3 AS uuid_text) IS NULL OR requester_id = CAST(?3 AS uuid_text))
 `
@@ -300,6 +300,7 @@ func (q *Queries) GetTicket(ctx context.Context, arg GetTicketParams) (TicketDet
 		&i.TemplateID,
 		&i.ScheduleID,
 		&i.CatchUp,
+		&i.Version,
 	)
 	return i, err
 }
@@ -749,7 +750,7 @@ func (q *Queries) ListViews(ctx context.Context, arg ListViewsParams) ([]ListVie
 const lockTicket = `-- name: LockTicket :one
 SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
        impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
-       created_at, updated_at, category_id, sla_policy_id
+       created_at, updated_at, category_id, sla_policy_id, version
 FROM tickets
 WHERE department_id = ?1 AND number = ?2
   AND (CAST(?3 AS uuid_text) IS NULL OR requester_id = CAST(?3 AS uuid_text))
@@ -781,6 +782,7 @@ type LockTicketRow struct {
 	UpdatedAt          time.Time
 	CategoryID         uuid.NullUUID
 	SlaPolicyID        uuid.NullUUID
+	Version            int64
 }
 
 func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (LockTicketRow, error) {
@@ -806,6 +808,7 @@ func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (LockTic
 		&i.UpdatedAt,
 		&i.CategoryID,
 		&i.SlaPolicyID,
+		&i.Version,
 	)
 	return i, err
 }

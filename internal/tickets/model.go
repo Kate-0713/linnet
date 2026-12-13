@@ -147,6 +147,8 @@ type Ticket struct {
 	ClosedAt           *time.Time
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	// Version goes up with every change to the ticket: its ETag (ADR 22).
+	Version int64
 	// Set on tickets raised by a recurring schedule. The IDs survive only
 	// while the template or schedule exists.
 	TemplateID *uuid.UUID

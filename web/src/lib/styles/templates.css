@@ -1,0 +1,183 @@
+/* SPDX-FileCopyrightText: 2026 Kate O'Grady */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+/* The standard change template pages, under /changes/templates. */
+
+.templates-page {
+	width: 100%;
+	max-width: 1100px;
+	margin: 0 auto;
+	padding: 20px 28px 40px;
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+
+	.crumbs {
+		display: flex;
+		gap: 8px;
+		color: var(--muted);
+	}
+	.crumbs a {
+		color: inherit;
+	}
+	.head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+		gap: 16px;
+		flex-wrap: wrap;
+	}
+	h1 {
+		font-size: 22px;
+		font-weight: 600;
+		overflow-wrap: anywhere;
+		min-width: 0;
+	}
+	.actions {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.link-button {
+		display: inline-flex;
+		align-items: center;
+		height: 40px;
+		padding: 0 16px;
+		border-radius: var(--radius);
+		border: 1px solid var(--border-strong);
+		background: var(--surface);
+		color: var(--text);
+		font-weight: 500;
+		text-decoration: none;
+	}
+	.link-button.primary {
+		border-color: var(--accent);
+		background: var(--accent);
+		color: var(--on-accent);
+		font-weight: 600;
+	}
+	.columns {
+		display: flex;
+		gap: 24px;
+		flex-wrap: wrap;
+		align-items: flex-start;
+	}
+	.columns > .main {
+		flex: 999 1 560px;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+	}
+	aside {
+		flex: 1 1 260px;
+		min-width: 0;
+	}
+	.card {
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		background: var(--surface);
+		padding: 16px 18px;
+		overflow-wrap: anywhere;
+	}
+	.card h2 {
+		font-size: 13px;
+		font-weight: 600;
+		margin: 0 0 8px;
+	}
+	dl {
+		margin: 0;
+	}
+	dt {
+		color: var(--muted);
+		font-size: 12px;
+	}
+	dd {
+		margin: 0 0 10px;
+		font-weight: 500;
+	}
+	.card p {
+		margin: 0;
+	}
+	form {
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+		max-width: 850px;
+	}
+	form .row {
+		display: flex;
+		gap: 16px;
+		align-items: center;
+	}
+	.tabs {
+		display: flex;
+		gap: 4px;
+		border-bottom: 1px solid var(--border);
+	}
+	.tabs a {
+		padding: 10px 12px;
+		border-bottom: 2px solid transparent;
+		color: var(--muted);
+		font-weight: 500;
+		text-decoration: none;
+	}
+	.tabs a[aria-current='page'] {
+		color: var(--text);
+		font-weight: 600;
+		border-bottom-color: var(--accent);
+	}
+	.count {
+		font-size: 12px;
+		color: var(--muted);
+	}
+	.table-wrap {
+		overflow-x: auto;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		background: var(--surface);
+	}
+	table {
+		width: 100%;
+		border-collapse: collapse;
+	}
+	th,
+	td {
+		text-align: left;
+		padding: 10px 14px;
+		border-bottom: 1px solid var(--border);
+	}
+	tbody tr:last-child td {
+		border-bottom: 0;
+	}
+	th {
+		font-size: 12px;
+		color: var(--muted);
+		font-weight: 600;
+	}
+	.name a {
+		font-weight: 500;
+	}
+	.muted {
+		margin: 0;
+		color: var(--muted);
+	}
+}
+
+/* Dialogs are rendered outside the page. */
+.dialog-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-weight: 500;
+}
+.dialog-field input,
+.dialog-field textarea {
+	padding: 8px 10px;
+	border-radius: var(--radius);
+	border: 1px solid var(--border-strong);
+	background: var(--input);
+}
+.dialog-field textarea {
+	resize: vertical;
+}

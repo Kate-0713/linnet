@@ -53,7 +53,7 @@ export type ChangeSummary = {
 
 export type ChangeFile = { id: string; filename: string; content_type: string; size: number };
 
-type Person = { id: string; display_name: string };
+export type Person = { id: string; display_name: string };
 
 export type Change = ChangeSummary & {
 	implementation_md: string;
@@ -83,6 +83,8 @@ export type Change = ChangeSummary & {
 	needs_approver: boolean;
 	can_decide: boolean;
 	can_set_approvers: boolean;
+	/** The template a standard change was raised from, while it exists. */
+	template_id: string | null;
 };
 
 export type Approval = {
@@ -137,6 +139,11 @@ export function approvalNotice(c: Change): Notice | null {
 	}
 	if (c.status === 'awaiting_approval')
 		return { tone: 'info', text: `Waiting for approval: ${done} of ${c.approvals.length} approved.` };
+	if (c.status === 'draft' && c.type === 'standard')
+		return {
+			tone: 'info',
+			text: 'This standard change was cancelled. To do the work, raise a new one from the template.'
+		};
 	if (c.status === 'draft')
 		return rejecters.length
 			? { tone: 'warn', text: `${rejected} Make changes, then submit it again.` }
@@ -161,7 +168,17 @@ export function approvalNotice(c: Change): Notice | null {
 export type ChangeEvent = {
 	id: string;
 	type:
-		'created' | 'updated' | 'status' | 'file_added' | 'file_removed' | 'approvers' | 'approved' | 'rejected';
+		| 'created'
+		| 'updated'
+		| 'status'
+		| 'file_added'
+		| 'file_removed'
+		| 'approvers'
+		| 'approved'
+		| 'rejected'
+		// On templates only.
+		| 'submitted'
+		| 'withdrawn';
 	actor: Person;
 	before: Record<string, unknown> | null;
 	after: Record<string, unknown> | null;
@@ -181,10 +198,11 @@ export function changeNumber(key: string): number | null {
 }
 
 /** What the button that moves a change from one status to another says. */
-export function moveLabel(from: ChangeStatus, to: ChangeStatus): string {
+export function moveLabel(from: ChangeStatus, to: ChangeStatus, type?: ChangeType): string {
 	switch (to) {
 		case 'draft':
-			return 'Withdraw to draft';
+			// A standard change can't be scheduled again once withdrawn.
+			return type === 'standard' ? 'Cancel change' : 'Withdraw to draft';
 		case 'awaiting_approval':
 			return 'Submit for approval';
 		case 'in_progress':
@@ -203,7 +221,9 @@ export function moveLabel(from: ChangeStatus, to: ChangeStatus): string {
 }
 
 /** What that move means, for the confirmation. */
-export function moveDescription(from: ChangeStatus, to: ChangeStatus): string {
+export function moveDescription(from: ChangeStatus, to: ChangeStatus, type?: ChangeType): string {
+	if (to === 'draft' && type === 'standard')
+		return 'It can’t be scheduled again. To do the work later, raise a new change from the template.';
 	if (to === 'awaiting_approval')
 		return 'It needs both plans and a planned window, and everyone you choose has to approve it.';
 	if (to === 'in_progress' && from === 'draft')
@@ -248,6 +268,12 @@ export function formFrom(c: Change): ChangeForm {
 		start: toLocalInput(c.planned_start),
 		end: toLocalInput(c.planned_end)
 	};
+}
+
+/** The end that keeps a change its length when its start moves. */
+export function movedEnd(from: ChangeForm, start: string): string {
+	const moved = Date.parse(start) + Date.parse(from.end) - Date.parse(from.start);
+	return Number.isNaN(moved) ? '' : toLocalInput(new Date(moved).toISOString());
 }
 
 export function createBody(f: ChangeForm) {
@@ -312,7 +338,8 @@ export function eventText(e: ChangeEvent): string {
 	const after = e.after ?? {};
 	switch (e.type) {
 		case 'created':
-			return 'raised this change';
+			if (!after.template) return 'raised this change';
+			return `raised this from the template ${after.template}${after.schedule_id ? ', on a recurring schedule' : ''}`;
 		case 'status':
 			return `moved it from ${label(changeStatusLabels, before.status)} to ${label(changeStatusLabels, after.status)}`;
 		case 'file_added':

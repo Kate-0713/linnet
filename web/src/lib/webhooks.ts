@@ -42,11 +42,15 @@ export const eventLabels: Record<string, string> = {
 	'kb.updated': 'Article updated',
 	'change.awaiting_approval': 'Change needs approval',
 	'change.approved': 'Change approved',
-	'change.rejected': 'Change rejected'
+	'change.rejected': 'Change rejected',
+	'change_template.awaiting_approval': 'Standard change template needs approval',
+	'change_template.approved': 'Standard change template approved',
+	'change_template.rejected': 'Standard change template rejected'
 };
 
 /** Events only an internal webhook may receive. */
-export const isInternalOnly = (e: string) => e.startsWith('sla.') || e.startsWith('change.');
+export const isInternalOnly = (e: string) =>
+	e.startsWith('sla.') || e.startsWith('change.') || e.startsWith('change_template.');
 
 /** The URL without its query string, which may hold a token. */
 export function displayURL(raw: string): string {

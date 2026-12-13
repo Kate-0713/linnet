@@ -182,7 +182,7 @@ func tagFor(path string) string {
 			return "Recurring tickets"
 		case "kb":
 			return "Knowledge base"
-		case "changes":
+		case "changes", "change-templates", "change-schedules":
 			return "Changes"
 		case "sla-policies":
 			return "SLAs"

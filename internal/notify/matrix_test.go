@@ -130,3 +130,28 @@ func TestRenderArticle(t *testing.T) {
 		t.Error("no article: want an error")
 	}
 }
+
+func TestRenderTemplate(t *testing.T) {
+	t.Parallel()
+	data := map[string]any{
+		"template": map[string]any{"id": "0198c000-0000-7000-8000-000000000001", "name": "Patch <b>DCs</b>"},
+		"actor":    map[string]any{"display_name": "Tess"},
+	}
+	link := "https://help.example.org/it/changes/templates/1"
+	for typ, want := range map[string]string{
+		"change_template.awaiting_approval": "Approval needed for standard change template Patch <b>DCs</b> from Tess " + link,
+		"change_template.approved":          "Standard change template approved: Patch <b>DCs</b> by Tess " + link,
+		"change_template.rejected":          "Standard change template rejected: Patch <b>DCs</b> by Tess " + link,
+	} {
+		m, err := render(envelope(t, typ, data), link)
+		if err != nil {
+			t.Fatalf("%s: %v", typ, err)
+		}
+		if m.Plain != want {
+			t.Errorf("%s:\n got %q\nwant %q", typ, m.Plain, want)
+		}
+		if strings.Contains(m.HTML, "<b>DCs") || !strings.Contains(m.HTML, "&lt;b&gt;DCs") {
+			t.Errorf("%s: name not escaped: %s", typ, m.HTML)
+		}
+	}
+}

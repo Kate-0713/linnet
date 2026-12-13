@@ -7,8 +7,9 @@
 	let {
 		people,
 		chosen = $bindable(),
-		raiser
-	}: { people: Approver[]; chosen: string[]; raiser: string } = $props();
+		raiser,
+		selfNote = 'Raised it'
+	}: { people: Approver[]; chosen: string[]; raiser: string; selfNote?: string } = $props();
 </script>
 
 <fieldset>
@@ -24,7 +25,7 @@
 			<span>
 				{p.display_name}
 				{#if p.id === raiser}
-					<small>Raised it: nobody else in the department can approve</small>
+					<small>{selfNote}: nobody else in the department can approve</small>
 				{:else if p.required}
 					<small>Rejected it, so stays on</small>
 				{/if}

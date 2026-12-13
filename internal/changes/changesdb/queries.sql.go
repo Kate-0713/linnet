@@ -84,6 +84,39 @@ func (q *Queries) DeleteLink(ctx context.Context, arg DeleteLinkParams) (int64, 
 	return result.RowsAffected()
 }
 
+const deleteTemplate = `-- name: DeleteTemplate :execrows
+DELETE FROM change_templates WHERE id = ?1 AND department_id = ?2
+`
+
+type DeleteTemplateParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) DeleteTemplate(ctx context.Context, arg DeleteTemplateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteTemplate, arg.ID, arg.DepartmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteTemplateApproval = `-- name: DeleteTemplateApproval :exec
+DELETE FROM change_template_approvals
+WHERE template_id = ?1 AND department_id = ?2 AND approver_id = ?3
+`
+
+type DeleteTemplateApprovalParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+func (q *Queries) DeleteTemplateApproval(ctx context.Context, arg DeleteTemplateApprovalParams) error {
+	_, err := q.db.ExecContext(ctx, deleteTemplateApproval, arg.TemplateID, arg.DepartmentID, arg.ApproverID)
+	return err
+}
+
 const getActor = `-- name: GetActor :one
 SELECT u.display_name, d.ticket_prefix
 FROM users u, departments d
@@ -141,7 +174,7 @@ func (q *Queries) GetApprovalNotice(ctx context.Context, arg GetApprovalNoticePa
 }
 
 const getChange = `-- name: GetChange :one
-SELECT c.id, c.department_id, c.number, c.title, c.type, c.risk, c.status, c.implementation_md, c.rollback_md, c.planned_start_at, c.planned_end_at, c.raised_by, c.started_by, c.started_at, c.finished_at, c.reviewed_at, c.version, c.plan_version, c.created_at, c.updated_at, d.ticket_prefix, u.display_name AS raised_by_name,
+SELECT c.id, c.department_id, c.number, c.title, c.type, c.risk, c.status, c.implementation_md, c.rollback_md, c.planned_start_at, c.planned_end_at, c.raised_by, c.started_by, c.started_at, c.finished_at, c.reviewed_at, c.version, c.plan_version, c.created_at, c.updated_at, c.template_id, d.ticket_prefix, u.display_name AS raised_by_name,
        CAST(COALESCE(s.display_name, '') AS TEXT) AS started_by_name
 FROM changes c
 JOIN departments d ON d.id = c.department_id
@@ -186,6 +219,7 @@ func (q *Queries) GetChange(ctx context.Context, arg GetChangeParams) (GetChange
 		&i.Change.PlanVersion,
 		&i.Change.CreatedAt,
 		&i.Change.UpdatedAt,
+		&i.Change.TemplateID,
 		&i.TicketPrefix,
 		&i.RaisedByName,
 		&i.StartedByName,
@@ -225,6 +259,77 @@ func (q *Queries) GetFile(ctx context.Context, arg GetFileParams) (GetFileRow, e
 		&i.Sha256,
 		&i.CreatedAt,
 	)
+	return i, err
+}
+
+const getTemplate = `-- name: GetTemplate :one
+SELECT t.id, t.department_id, t.name, t.title, t.risk, t.implementation_md, t.rollback_md, t.duration_minutes, t.status, t.created_by, t.submitted_by, t.version, t.plan_version, t.created_at, t.updated_at, u.display_name AS created_by_name,
+       CAST(COALESCE(s.display_name, '') AS TEXT) AS submitted_by_name
+FROM change_templates t
+JOIN users u ON u.id = t.created_by
+LEFT JOIN users s ON s.id = t.submitted_by
+WHERE t.id = ?1 AND t.department_id = ?2
+`
+
+type GetTemplateParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type GetTemplateRow struct {
+	ChangeTemplate  ChangeTemplate
+	CreatedByName   string
+	SubmittedByName string
+}
+
+func (q *Queries) GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTemplateRow, error) {
+	row := q.db.QueryRowContext(ctx, getTemplate, arg.ID, arg.DepartmentID)
+	var i GetTemplateRow
+	err := row.Scan(
+		&i.ChangeTemplate.ID,
+		&i.ChangeTemplate.DepartmentID,
+		&i.ChangeTemplate.Name,
+		&i.ChangeTemplate.Title,
+		&i.ChangeTemplate.Risk,
+		&i.ChangeTemplate.ImplementationMd,
+		&i.ChangeTemplate.RollbackMd,
+		&i.ChangeTemplate.DurationMinutes,
+		&i.ChangeTemplate.Status,
+		&i.ChangeTemplate.CreatedBy,
+		&i.ChangeTemplate.SubmittedBy,
+		&i.ChangeTemplate.Version,
+		&i.ChangeTemplate.PlanVersion,
+		&i.ChangeTemplate.CreatedAt,
+		&i.ChangeTemplate.UpdatedAt,
+		&i.CreatedByName,
+		&i.SubmittedByName,
+	)
+	return i, err
+}
+
+const getTemplateApprovalNotice = `-- name: GetTemplateApprovalNotice :one
+SELECT t.status, t.submitted_by, a.decision
+FROM change_template_approvals a
+JOIN change_templates t ON t.id = a.template_id AND t.department_id = a.department_id
+WHERE a.template_id = ?1 AND a.department_id = ?2 AND a.approver_id = ?3
+`
+
+type GetTemplateApprovalNoticeParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+type GetTemplateApprovalNoticeRow struct {
+	Status      string
+	SubmittedBy uuid.NullUUID
+	Decision    *string
+}
+
+func (q *Queries) GetTemplateApprovalNotice(ctx context.Context, arg GetTemplateApprovalNoticeParams) (GetTemplateApprovalNoticeRow, error) {
+	row := q.db.QueryRowContext(ctx, getTemplateApprovalNotice, arg.TemplateID, arg.DepartmentID, arg.ApproverID)
+	var i GetTemplateApprovalNoticeRow
+	err := row.Scan(&i.Status, &i.SubmittedBy, &i.Decision)
 	return i, err
 }
 
@@ -364,6 +469,125 @@ func (q *Queries) InsertLink(ctx context.Context, arg InsertLinkParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const insertStandardChange = `-- name: InsertStandardChange :exec
+
+INSERT INTO changes (id, department_id, number, title, type, risk, status, implementation_md, rollback_md,
+                     planned_start_at, planned_end_at, raised_by, template_id)
+VALUES (?1, ?2, ?3, ?4, 'standard', ?5, 'scheduled', ?6, ?7,
+        ?8, ?9, ?10, ?11)
+`
+
+type InsertStandardChangeParams struct {
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+	Number           int64
+	Title            string
+	Risk             string
+	ImplementationMd string
+	RollbackMd       string
+	PlannedStartAt   *time.Time
+	PlannedEndAt     *time.Time
+	RaisedBy         uuid.UUID
+	TemplateID       uuid.NullUUID
+}
+
+// Standard change templates (ADR 39).
+// A change raised from an approved template starts Scheduled.
+func (q *Queries) InsertStandardChange(ctx context.Context, arg InsertStandardChangeParams) error {
+	_, err := q.db.ExecContext(ctx, insertStandardChange,
+		arg.ID,
+		arg.DepartmentID,
+		arg.Number,
+		arg.Title,
+		arg.Risk,
+		arg.ImplementationMd,
+		arg.RollbackMd,
+		arg.PlannedStartAt,
+		arg.PlannedEndAt,
+		arg.RaisedBy,
+		arg.TemplateID,
+	)
+	return err
+}
+
+const insertTemplate = `-- name: InsertTemplate :exec
+INSERT INTO change_templates (id, department_id, name, title, risk, implementation_md, rollback_md,
+                              duration_minutes, created_by)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+        ?8, ?9)
+`
+
+type InsertTemplateParams struct {
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+	Name             string
+	Title            string
+	Risk             string
+	ImplementationMd string
+	RollbackMd       string
+	DurationMinutes  int64
+	CreatedBy        uuid.UUID
+}
+
+func (q *Queries) InsertTemplate(ctx context.Context, arg InsertTemplateParams) error {
+	_, err := q.db.ExecContext(ctx, insertTemplate,
+		arg.ID,
+		arg.DepartmentID,
+		arg.Name,
+		arg.Title,
+		arg.Risk,
+		arg.ImplementationMd,
+		arg.RollbackMd,
+		arg.DurationMinutes,
+		arg.CreatedBy,
+	)
+	return err
+}
+
+const insertTemplateApproval = `-- name: InsertTemplateApproval :exec
+INSERT INTO change_template_approvals (template_id, department_id, approver_id)
+VALUES (?1, ?2, ?3)
+`
+
+type InsertTemplateApprovalParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+func (q *Queries) InsertTemplateApproval(ctx context.Context, arg InsertTemplateApprovalParams) error {
+	_, err := q.db.ExecContext(ctx, insertTemplateApproval, arg.TemplateID, arg.DepartmentID, arg.ApproverID)
+	return err
+}
+
+const insertTemplateEvent = `-- name: InsertTemplateEvent :exec
+INSERT INTO change_template_events (id, template_id, department_id, actor_id, type, before, after)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+`
+
+type InsertTemplateEventParams struct {
+	ID           uuid.UUID
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	ActorID      uuid.UUID
+	Type         string
+	Before       store.JSON
+	After        store.JSON
+}
+
+func (q *Queries) InsertTemplateEvent(ctx context.Context, arg InsertTemplateEventParams) error {
+	_, err := q.db.ExecContext(ctx, insertTemplateEvent,
+		arg.ID,
+		arg.TemplateID,
+		arg.DepartmentID,
+		arg.ActorID,
+		arg.Type,
+		arg.Before,
+		arg.After,
+	)
+	return err
 }
 
 const linkTicket = `-- name: LinkTicket :one
@@ -683,6 +907,256 @@ func (q *Queries) ListRejecters(ctx context.Context, arg ListRejectersParams) ([
 	return items, nil
 }
 
+const listTemplateApprovals = `-- name: ListTemplateApprovals :many
+SELECT a.approver_id, u.display_name AS approver_name, a.decision, a.comment, a.plan_version, a.decided_at
+FROM change_template_approvals a
+JOIN users u ON u.id = a.approver_id
+WHERE a.template_id = ?1 AND a.department_id = ?2
+ORDER BY u.display_name, a.approver_id
+`
+
+type ListTemplateApprovalsParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type ListTemplateApprovalsRow struct {
+	ApproverID   uuid.UUID
+	ApproverName string
+	Decision     *string
+	Comment      string
+	PlanVersion  *int64
+	DecidedAt    *time.Time
+}
+
+func (q *Queries) ListTemplateApprovals(ctx context.Context, arg ListTemplateApprovalsParams) ([]ListTemplateApprovalsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTemplateApprovals, arg.TemplateID, arg.DepartmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTemplateApprovalsRow
+	for rows.Next() {
+		var i ListTemplateApprovalsRow
+		if err := rows.Scan(
+			&i.ApproverID,
+			&i.ApproverName,
+			&i.Decision,
+			&i.Comment,
+			&i.PlanVersion,
+			&i.DecidedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTemplateEvents = `-- name: ListTemplateEvents :many
+SELECT e.id, e.type, e.before, e.after, e.created_at, e.actor_id, u.display_name AS actor_name
+FROM change_template_events e
+JOIN users u ON u.id = e.actor_id
+WHERE e.template_id = ?1 AND e.department_id = ?2 AND e.id > CAST(?3 AS TEXT)
+ORDER BY e.id
+LIMIT ?4
+`
+
+type ListTemplateEventsParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	AfterID      string
+	MaxRows      int64
+}
+
+type ListTemplateEventsRow struct {
+	ID        uuid.UUID
+	Type      string
+	Before    store.JSON
+	After     store.JSON
+	CreatedAt time.Time
+	ActorID   uuid.UUID
+	ActorName string
+}
+
+func (q *Queries) ListTemplateEvents(ctx context.Context, arg ListTemplateEventsParams) ([]ListTemplateEventsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTemplateEvents,
+		arg.TemplateID,
+		arg.DepartmentID,
+		arg.AfterID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTemplateEventsRow
+	for rows.Next() {
+		var i ListTemplateEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.Before,
+			&i.After,
+			&i.CreatedAt,
+			&i.ActorID,
+			&i.ActorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTemplateRejecters = `-- name: ListTemplateRejecters :many
+SELECT DISTINCT e.actor_id, u.display_name
+FROM change_template_events e
+JOIN users u ON u.id = e.actor_id
+WHERE e.template_id = ?1 AND e.department_id = ?2 AND e.type = 'rejected'
+ORDER BY u.display_name, e.actor_id
+`
+
+type ListTemplateRejectersParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type ListTemplateRejectersRow struct {
+	ActorID     uuid.UUID
+	DisplayName string
+}
+
+// Everyone who has ever rejected a template: they stay on it (ADR 38).
+func (q *Queries) ListTemplateRejecters(ctx context.Context, arg ListTemplateRejectersParams) ([]ListTemplateRejectersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTemplateRejecters, arg.TemplateID, arg.DepartmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTemplateRejectersRow
+	for rows.Next() {
+		var i ListTemplateRejectersRow
+		if err := rows.Scan(&i.ActorID, &i.DisplayName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTemplates = `-- name: ListTemplates :many
+SELECT t.id, t.department_id, t.name, t.title, t.risk, t.implementation_md, t.rollback_md, t.duration_minutes, t.status, t.created_by, t.submitted_by, t.version, t.plan_version, t.created_at, t.updated_at, u.display_name AS created_by_name,
+       CAST(COALESCE(s.display_name, '') AS TEXT) AS submitted_by_name
+FROM change_templates t
+JOIN users u ON u.id = t.created_by
+LEFT JOIN users s ON s.id = t.submitted_by
+WHERE t.department_id = ?1
+ORDER BY lower(t.name), t.id
+`
+
+type ListTemplatesRow struct {
+	ChangeTemplate  ChangeTemplate
+	CreatedByName   string
+	SubmittedByName string
+}
+
+func (q *Queries) ListTemplates(ctx context.Context, departmentID uuid.UUID) ([]ListTemplatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTemplates, departmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTemplatesRow
+	for rows.Next() {
+		var i ListTemplatesRow
+		if err := rows.Scan(
+			&i.ChangeTemplate.ID,
+			&i.ChangeTemplate.DepartmentID,
+			&i.ChangeTemplate.Name,
+			&i.ChangeTemplate.Title,
+			&i.ChangeTemplate.Risk,
+			&i.ChangeTemplate.ImplementationMd,
+			&i.ChangeTemplate.RollbackMd,
+			&i.ChangeTemplate.DurationMinutes,
+			&i.ChangeTemplate.Status,
+			&i.ChangeTemplate.CreatedBy,
+			&i.ChangeTemplate.SubmittedBy,
+			&i.ChangeTemplate.Version,
+			&i.ChangeTemplate.PlanVersion,
+			&i.ChangeTemplate.CreatedAt,
+			&i.ChangeTemplate.UpdatedAt,
+			&i.CreatedByName,
+			&i.SubmittedByName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTemplatesAwaitingDecision = `-- name: ListTemplatesAwaitingDecision :many
+SELECT a.template_id
+FROM change_template_approvals a
+JOIN change_templates t ON t.id = a.template_id AND t.department_id = a.department_id
+WHERE a.department_id = ?1 AND a.approver_id = ?2
+  AND a.decision IS NULL AND t.status = 'awaiting_approval'
+`
+
+type ListTemplatesAwaitingDecisionParams struct {
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+// Templates waiting for this person's answer.
+func (q *Queries) ListTemplatesAwaitingDecision(ctx context.Context, arg ListTemplatesAwaitingDecisionParams) ([]uuid.UUID, error) {
+	rows, err := q.db.QueryContext(ctx, listTemplatesAwaitingDecision, arg.DepartmentID, arg.ApproverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var template_id uuid.UUID
+		if err := rows.Scan(&template_id); err != nil {
+			return nil, err
+		}
+		items = append(items, template_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nextChangeNumber = `-- name: NextChangeNumber :one
 
 
@@ -720,6 +1194,25 @@ func (q *Queries) ResetDecisions(ctx context.Context, arg ResetDecisionsParams) 
 	return result.RowsAffected()
 }
 
+const resetTemplateDecisions = `-- name: ResetTemplateDecisions :execrows
+UPDATE change_template_approvals
+SET decision = NULL, comment = '', plan_version = NULL, decided_at = NULL
+WHERE template_id = ?1 AND department_id = ?2 AND decision IS NOT NULL
+`
+
+type ResetTemplateDecisionsParams struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) ResetTemplateDecisions(ctx context.Context, arg ResetTemplateDecisionsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resetTemplateDecisions, arg.TemplateID, arg.DepartmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setDecision = `-- name: SetDecision :execrows
 UPDATE change_approvals
 SET decision = ?1, comment = ?2, plan_version = ?3, decided_at = ?4
@@ -744,6 +1237,39 @@ func (q *Queries) SetDecision(ctx context.Context, arg SetDecisionParams) (int64
 		arg.PlanVersion,
 		arg.DecidedAt,
 		arg.ChangeID,
+		arg.DepartmentID,
+		arg.ApproverID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setTemplateDecision = `-- name: SetTemplateDecision :execrows
+UPDATE change_template_approvals
+SET decision = ?1, comment = ?2, plan_version = ?3, decided_at = ?4
+WHERE template_id = ?5 AND department_id = ?6 AND approver_id = ?7
+  AND decision IS NULL
+`
+
+type SetTemplateDecisionParams struct {
+	Decision     *string
+	Comment      string
+	PlanVersion  *int64
+	DecidedAt    *time.Time
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+func (q *Queries) SetTemplateDecision(ctx context.Context, arg SetTemplateDecisionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setTemplateDecision,
+		arg.Decision,
+		arg.Comment,
+		arg.PlanVersion,
+		arg.DecidedAt,
+		arg.TemplateID,
 		arg.DepartmentID,
 		arg.ApproverID,
 	)
@@ -795,6 +1321,45 @@ func (q *Queries) UpdateChange(ctx context.Context, arg UpdateChangeParams) erro
 		arg.StartedAt,
 		arg.FinishedAt,
 		arg.ReviewedAt,
+		arg.PlanVersion,
+		arg.ID,
+		arg.DepartmentID,
+	)
+	return err
+}
+
+const updateTemplate = `-- name: UpdateTemplate :exec
+UPDATE change_templates
+SET name = ?1, title = ?2, risk = ?3, implementation_md = ?4,
+    rollback_md = ?5, duration_minutes = ?6, status = ?7,
+    submitted_by = ?8, plan_version = ?9
+WHERE id = ?10 AND department_id = ?11
+`
+
+type UpdateTemplateParams struct {
+	Name             string
+	Title            string
+	Risk             string
+	ImplementationMd string
+	RollbackMd       string
+	DurationMinutes  int64
+	Status           string
+	SubmittedBy      uuid.NullUUID
+	PlanVersion      int64
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+}
+
+func (q *Queries) UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) error {
+	_, err := q.db.ExecContext(ctx, updateTemplate,
+		arg.Name,
+		arg.Title,
+		arg.Risk,
+		arg.ImplementationMd,
+		arg.RollbackMd,
+		arg.DurationMinutes,
+		arg.Status,
+		arg.SubmittedBy,
 		arg.PlanVersion,
 		arg.ID,
 		arg.DepartmentID,

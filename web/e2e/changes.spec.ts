@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Change requests: a technician plans one and submits it, an approver
-// rejects and then approves it, an emergency one is approved afterwards, and
-// a requester sees none of it.
+// rejects and then approves it, an emergency one is approved afterwards, a
+// standard one is raised from an approved template, and a requester sees none
+// of it.
 
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { adminState, requesterState, techState } from './global-setup.ts';
@@ -139,7 +140,14 @@ test('requesters see nothing of changes', async () => {
 	const sections = rory.getByRole('navigation', { name: 'Sections' });
 	await expect(sections.getByRole('link', { name: 'Tickets' })).toBeVisible();
 	await expect(sections.getByRole('link', { name: 'Changes' })).toHaveCount(0);
-	for (const path of ['/it/changes', change, `${change}/edit`, '/it/changes/new']) {
+	for (const path of [
+		'/it/changes',
+		change,
+		`${change}/edit`,
+		'/it/changes/new',
+		'/it/changes/templates',
+		'/it/changes/templates/new'
+	]) {
 		await rory.goto(path);
 		await expect(rory.locator('body')).toContainText('Page not found');
 		await expect(rory.locator('body')).not.toContainText('domain controllers');
@@ -188,7 +196,86 @@ test('approving a change schedules it', async () => {
 	await expect(ada.getByRole('region', { name: 'History' })).toContainText('which scheduled it');
 });
 
+let template = '';
+
+test('a standard change template is approved before it can be used', async () => {
+	await tess.goto('/it/changes');
+	await tess.getByRole('link', { name: 'Standard templates' }).click();
+	await tess.getByRole('link', { name: 'New template' }).click();
+	await field('Template name').fill('Monthly patching');
+	await field('Change title').fill('Patch the print server');
+	await field('Duration').fill('2');
+	await field('Implementation plan').fill('Run the updates.');
+	await field('Rollback plan').fill('Restore the snapshot.');
+	await button('Save draft').click();
+	await expect(tess).toHaveURL(/\/it\/changes\/templates\/[0-9a-f-]+$/);
+	template = new URL(tess.url()).pathname;
+	await expect(button('Raise change')).toHaveCount(0);
+
+	await button('Submit for approval').click();
+	await approver().check();
+	await confirm('Submit for approval');
+	await expect(region('Details')).toContainText('Awaiting approval');
+
+	await ada.goto('/it/changes/templates');
+	await ada.getByRole('link', { name: /^Waiting for me 1/ }).click();
+	await expect(ada).toHaveURL(/tab=mine/);
+	await ada.getByRole('link', { name: 'Monthly patching' }).click();
+	await ada.getByRole('button', { name: 'Approve', exact: true }).click();
+	await ada.getByRole('alertdialog').getByRole('button', { name: 'Approve', exact: true }).click();
+	await expect(ada.getByRole('region', { name: 'Details' })).toContainText('Approved');
+	await ada.goto('/it/changes/templates?tab=mine');
+	await expect(ada.getByText('Nothing is waiting for you.')).toBeVisible();
+});
+
+test('a change raised from it is scheduled, with its plans fixed', async () => {
+	await tess.goto(template);
+	await button('Raise change').click();
+	await dialog().getByLabel('Planned start').fill('2027-02-06T09:00');
+	await confirm('Raise change');
+	await expect(tess).toHaveURL(/\/it\/changes\/IT-C\d+$/);
+	await expect(region('Details')).toContainText('Standard');
+	await expect(region('Details')).toContainText('Scheduled');
+	await expect(region('History')).toContainText('from the template Monthly patching');
+	await expect(tess.getByLabel('Add files')).toHaveCount(0);
+
+	await tess.getByRole('link', { name: 'Edit' }).click();
+	await expect(field('Risk')).toHaveCount(0);
+	await field('Planned start').fill('2027-02-13T09:00');
+	await expect(field('Planned end')).toHaveValue('2027-02-13T11:00');
+	await button('Save').click();
+	await expect(region('History')).toContainText('changed the planned start');
+
+	await button('Cancel change').click();
+	await confirm('Cancel change');
+	await expect(region('Details')).toContainText('Draft');
+});
+
+test('it can repeat, and waits while the template isn’t approved', async () => {
+	await ada.goto(template);
+	await ada.getByRole('link', { name: 'Repeat' }).click();
+	await ada.getByRole('button', { name: 'Create schedule' }).click();
+	const row = ada.getByRole('row', { name: /Monthly patching/ });
+	await expect(row).toContainText('Raised: 1 day ahead');
+
+	await ada.goto(template);
+	await ada.getByRole('button', { name: 'Delete', exact: true }).click();
+	const remove = ada.getByRole('alertdialog');
+	await remove.getByRole('button', { name: 'Delete', exact: true }).click();
+	await expect(remove).toContainText('schedule');
+	await remove.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+	await ada.getByRole('button', { name: 'Withdraw to draft', exact: true }).click();
+	await ada.getByRole('alertdialog').getByRole('button', { name: 'Withdraw to draft', exact: true }).click();
+	await expect(ada.getByRole('region', { name: 'Details' })).toContainText('Draft');
+	await ada.goto('/it/settings/recurring?tab=changes');
+	await expect(row).toContainText('isn’t approved');
+	await row.getByRole('button', { name: 'Delete' }).click();
+	await ada.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
+	await expect(ada.getByText('No recurring changes yet.')).toBeVisible();
+});
+
 test('no page errors along the way', async () => {
 	const errors = pageErrors.flatMap(([who, list]) => list.map((e) => `${who}: ${e}`));
-	expect(errors.filter((e) => !/Failed to load resource: .* (403|404|412|422) /.test(e))).toEqual([]);
+	expect(errors.filter((e) => !/Failed to load resource: .* (403|404|409|412|422) /.test(e))).toEqual([]);
 });

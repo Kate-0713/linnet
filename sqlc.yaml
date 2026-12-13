@@ -65,6 +65,11 @@ sql:
           - {column: change_ticket_links.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
           - {column: change_events.before, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: change_events.after, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: changes.template_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: change_templates.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
+          - {column: change_templates.submitted_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: change_template_events.before, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: change_template_events.after, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: kb_articles.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
           - {column: ticket_kb_links.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
           - {column: kb_articles.category_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -78,6 +83,8 @@ sql:
           - {column: audit_log.target_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: identities.auth_provider_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: recurring_schedules.last_ticket_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: change_schedules.last_change_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: change_schedules.raised_by, go_type: {import: github.com/google/uuid, type: UUID}}
           - {column: saved_views.owner_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: ticket_events.actor_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: ticket_templates.category_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -101,6 +108,7 @@ sql:
           - {column: changes.finished_at, go_type: {type: time.Time, pointer: true}}
           - {column: changes.reviewed_at, go_type: {type: time.Time, pointer: true}}
           - {column: change_approvals.decided_at, go_type: {type: time.Time, pointer: true}}
+          - {column: change_template_approvals.decided_at, go_type: {type: time.Time, pointer: true}}
           - {column: categories.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: tags.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: departments.archived_at, go_type: {type: time.Time, pointer: true}}
@@ -109,6 +117,10 @@ sql:
           - {column: recovery_codes.used_at, go_type: {type: time.Time, pointer: true}}
           - {column: recurring_schedules.next_run_at, go_type: {type: time.Time, pointer: true}}
           - {column: recurring_schedules.last_run_at, go_type: {type: time.Time, pointer: true}}
+          - {column: change_schedules.next_planned_at, go_type: {type: time.Time, pointer: true}}
+          - {column: change_schedules.next_run_at, go_type: {type: time.Time, pointer: true}}
+          - {column: change_schedules.last_planned_at, go_type: {type: time.Time, pointer: true}}
+          - {column: change_schedules.last_run_at, go_type: {type: time.Time, pointer: true}}
           - {column: tickets.due_at, go_type: {type: time.Time, pointer: true}}
           - {column: tickets.resolved_at, go_type: {type: time.Time, pointer: true}}
           - {column: tickets.closed_at, go_type: {type: time.Time, pointer: true}}
@@ -130,6 +142,7 @@ sql:
           - {column: auth_providers.enabled, go_type: bool}
           - {column: auth_providers.link_by_username, go_type: bool}
           - {column: recurring_schedules.active, go_type: bool}
+          - {column: change_schedules.active, go_type: bool}
           - {column: recurring_schedules.skip_if_open, go_type: bool}
           - {column: roles.built_in, go_type: bool}
           - {column: roles.require_mfa, go_type: bool}

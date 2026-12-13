@@ -72,6 +72,39 @@ func (q *Queries) AddTemplateTag(ctx context.Context, arg AddTemplateTagParams) 
 	return err
 }
 
+const advanceChangeSchedule = `-- name: AdvanceChangeSchedule :exec
+UPDATE change_schedules
+SET next_planned_at = ?1, next_run_at = ?2, active = ?3,
+    last_planned_at = ?4, last_run_at = ?5, last_result = ?6,
+    last_change_id = COALESCE(CAST(?7 AS uuid_text), last_change_id)
+WHERE id = ?8
+`
+
+type AdvanceChangeScheduleParams struct {
+	NextPlannedAt *time.Time
+	NextRunAt     *time.Time
+	Active        bool
+	LastPlannedAt *time.Time
+	LastRunAt     *time.Time
+	LastResult    *string
+	LastChangeID  uuid.NullUUID
+	ID            uuid.UUID
+}
+
+func (q *Queries) AdvanceChangeSchedule(ctx context.Context, arg AdvanceChangeScheduleParams) error {
+	_, err := q.db.ExecContext(ctx, advanceChangeSchedule,
+		arg.NextPlannedAt,
+		arg.NextRunAt,
+		arg.Active,
+		arg.LastPlannedAt,
+		arg.LastRunAt,
+		arg.LastResult,
+		arg.LastChangeID,
+		arg.ID,
+	)
+	return err
+}
+
 const advanceSchedule = `-- name: AdvanceSchedule :exec
 UPDATE recurring_schedules
 SET next_run_at = ?1, active = ?2, last_run_at = ?3,
@@ -114,6 +147,15 @@ func (q *Queries) ClearTemplateTags(ctx context.Context, arg ClearTemplateTagsPa
 	return err
 }
 
+const deactivateChangeSchedule = `-- name: DeactivateChangeSchedule :exec
+UPDATE change_schedules SET active = 0, next_run_at = NULL, next_planned_at = NULL WHERE id = ?1
+`
+
+func (q *Queries) DeactivateChangeSchedule(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, deactivateChangeSchedule, id)
+	return err
+}
+
 const deactivateSchedule = `-- name: DeactivateSchedule :exec
 UPDATE recurring_schedules SET active = 0, next_run_at = NULL WHERE id = ?1
 `
@@ -121,6 +163,23 @@ UPDATE recurring_schedules SET active = 0, next_run_at = NULL WHERE id = ?1
 func (q *Queries) DeactivateSchedule(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.ExecContext(ctx, deactivateSchedule, id)
 	return err
+}
+
+const deleteChangeSchedule = `-- name: DeleteChangeSchedule :execrows
+DELETE FROM change_schedules WHERE id = ?1 AND department_id = ?2
+`
+
+type DeleteChangeScheduleParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) DeleteChangeSchedule(ctx context.Context, arg DeleteChangeScheduleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteChangeSchedule, arg.ID, arg.DepartmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteSchedule = `-- name: DeleteSchedule :execrows
@@ -175,6 +234,58 @@ func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCa
 	row := q.db.QueryRowContext(ctx, getCategory, arg.ID, arg.DepartmentID)
 	var i GetCategoryRow
 	err := row.Scan(&i.ID, &i.ArchivedAt)
+	return i, err
+}
+
+const getChangeSchedule = `-- name: GetChangeSchedule :one
+SELECT s.id, s.department_id, s.change_template_id, s.rrule, s.timezone, s.starts_at, s.lead_minutes, s.next_planned_at, s.next_run_at, s.last_planned_at, s.last_run_at, s.last_result, s.last_change_id, s.active, s.raised_by, s.created_at, s.updated_at, t.name AS template_name, t.status AS template_status,
+       u.display_name AS raised_by_name, c.number AS last_change_number
+FROM change_schedules s
+JOIN change_templates t ON t.id = s.change_template_id AND t.department_id = s.department_id
+JOIN users u ON u.id = s.raised_by
+LEFT JOIN changes c ON c.id = s.last_change_id AND c.department_id = s.department_id
+WHERE s.id = ?1 AND s.department_id = ?2
+`
+
+type GetChangeScheduleParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type GetChangeScheduleRow struct {
+	ChangeSchedule   ChangeSchedule
+	TemplateName     string
+	TemplateStatus   string
+	RaisedByName     string
+	LastChangeNumber *int64
+}
+
+func (q *Queries) GetChangeSchedule(ctx context.Context, arg GetChangeScheduleParams) (GetChangeScheduleRow, error) {
+	row := q.db.QueryRowContext(ctx, getChangeSchedule, arg.ID, arg.DepartmentID)
+	var i GetChangeScheduleRow
+	err := row.Scan(
+		&i.ChangeSchedule.ID,
+		&i.ChangeSchedule.DepartmentID,
+		&i.ChangeSchedule.ChangeTemplateID,
+		&i.ChangeSchedule.Rrule,
+		&i.ChangeSchedule.Timezone,
+		&i.ChangeSchedule.StartsAt,
+		&i.ChangeSchedule.LeadMinutes,
+		&i.ChangeSchedule.NextPlannedAt,
+		&i.ChangeSchedule.NextRunAt,
+		&i.ChangeSchedule.LastPlannedAt,
+		&i.ChangeSchedule.LastRunAt,
+		&i.ChangeSchedule.LastResult,
+		&i.ChangeSchedule.LastChangeID,
+		&i.ChangeSchedule.Active,
+		&i.ChangeSchedule.RaisedBy,
+		&i.ChangeSchedule.CreatedAt,
+		&i.ChangeSchedule.UpdatedAt,
+		&i.TemplateName,
+		&i.TemplateStatus,
+		&i.RaisedByName,
+		&i.LastChangeNumber,
+	)
 	return i, err
 }
 
@@ -265,6 +376,44 @@ func (q *Queries) GetTemplate(ctx context.Context, arg GetTemplateParams) (Ticke
 	return i, err
 }
 
+const insertChangeSchedule = `-- name: InsertChangeSchedule :exec
+INSERT INTO change_schedules (id, department_id, change_template_id, rrule, timezone, starts_at, lead_minutes,
+                              next_planned_at, next_run_at, active, raised_by)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+        ?8, ?9, ?10, ?11)
+`
+
+type InsertChangeScheduleParams struct {
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+	ChangeTemplateID uuid.UUID
+	Rrule            string
+	Timezone         string
+	StartsAt         time.Time
+	LeadMinutes      int64
+	NextPlannedAt    *time.Time
+	NextRunAt        *time.Time
+	Active           bool
+	RaisedBy         uuid.UUID
+}
+
+func (q *Queries) InsertChangeSchedule(ctx context.Context, arg InsertChangeScheduleParams) error {
+	_, err := q.db.ExecContext(ctx, insertChangeSchedule,
+		arg.ID,
+		arg.DepartmentID,
+		arg.ChangeTemplateID,
+		arg.Rrule,
+		arg.Timezone,
+		arg.StartsAt,
+		arg.LeadMinutes,
+		arg.NextPlannedAt,
+		arg.NextRunAt,
+		arg.Active,
+		arg.RaisedBy,
+	)
+	return err
+}
+
 const insertSchedule = `-- name: InsertSchedule :exec
 INSERT INTO recurring_schedules (id, department_id, template_id, rrule, timezone, starts_at, next_run_at,
                                  active, skip_if_open)
@@ -336,6 +485,72 @@ func (q *Queries) InsertTemplate(ctx context.Context, arg InsertTemplateParams) 
 		arg.DueAfterHours,
 	)
 	return err
+}
+
+const listChangeSchedules = `-- name: ListChangeSchedules :many
+
+SELECT s.id, s.department_id, s.change_template_id, s.rrule, s.timezone, s.starts_at, s.lead_minutes, s.next_planned_at, s.next_run_at, s.last_planned_at, s.last_run_at, s.last_result, s.last_change_id, s.active, s.raised_by, s.created_at, s.updated_at, t.name AS template_name, t.status AS template_status,
+       u.display_name AS raised_by_name, c.number AS last_change_number
+FROM change_schedules s
+JOIN change_templates t ON t.id = s.change_template_id AND t.department_id = s.department_id
+JOIN users u ON u.id = s.raised_by
+LEFT JOIN changes c ON c.id = s.last_change_id AND c.department_id = s.department_id
+WHERE s.department_id = ?1
+ORDER BY t.name, s.id
+`
+
+type ListChangeSchedulesRow struct {
+	ChangeSchedule   ChangeSchedule
+	TemplateName     string
+	TemplateStatus   string
+	RaisedByName     string
+	LastChangeNumber *int64
+}
+
+// Recurring standard changes (ADR 39).
+func (q *Queries) ListChangeSchedules(ctx context.Context, departmentID uuid.UUID) ([]ListChangeSchedulesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listChangeSchedules, departmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChangeSchedulesRow
+	for rows.Next() {
+		var i ListChangeSchedulesRow
+		if err := rows.Scan(
+			&i.ChangeSchedule.ID,
+			&i.ChangeSchedule.DepartmentID,
+			&i.ChangeSchedule.ChangeTemplateID,
+			&i.ChangeSchedule.Rrule,
+			&i.ChangeSchedule.Timezone,
+			&i.ChangeSchedule.StartsAt,
+			&i.ChangeSchedule.LeadMinutes,
+			&i.ChangeSchedule.NextPlannedAt,
+			&i.ChangeSchedule.NextRunAt,
+			&i.ChangeSchedule.LastPlannedAt,
+			&i.ChangeSchedule.LastRunAt,
+			&i.ChangeSchedule.LastResult,
+			&i.ChangeSchedule.LastChangeID,
+			&i.ChangeSchedule.Active,
+			&i.ChangeSchedule.RaisedBy,
+			&i.ChangeSchedule.CreatedAt,
+			&i.ChangeSchedule.UpdatedAt,
+			&i.TemplateName,
+			&i.TemplateStatus,
+			&i.RaisedByName,
+			&i.LastChangeNumber,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listSchedules = `-- name: ListSchedules :many
@@ -448,6 +663,67 @@ func (q *Queries) ListTemplates(ctx context.Context, departmentID uuid.UUID) ([]
 	return items, nil
 }
 
+const lockDueChangeSchedule = `-- name: LockDueChangeSchedule :one
+SELECT s.id, s.department_id, s.change_template_id, s.rrule, s.timezone, s.starts_at, s.lead_minutes, s.next_planned_at, s.next_run_at, s.last_planned_at, s.last_run_at, s.last_result, s.last_change_id, s.active, s.raised_by, s.created_at, s.updated_at, t.status AS template_status, t.duration_minutes
+FROM change_schedules s
+JOIN change_templates t ON t.id = s.change_template_id AND t.department_id = s.department_id
+JOIN departments d ON d.id = s.department_id
+WHERE s.active AND s.next_run_at <= CAST(?1 AS time_text) AND d.archived_at IS NULL
+  AND s.id NOT IN (/*SLICE:exclude*/?)
+ORDER BY s.next_run_at
+LIMIT 1
+`
+
+type LockDueChangeScheduleParams struct {
+	Now     time.Time
+	Exclude []uuid.UUID
+}
+
+type LockDueChangeScheduleRow struct {
+	ChangeSchedule  ChangeSchedule
+	TemplateStatus  string
+	DurationMinutes int64
+}
+
+// As LockDueSchedule. @exclude must not be empty.
+func (q *Queries) LockDueChangeSchedule(ctx context.Context, arg LockDueChangeScheduleParams) (LockDueChangeScheduleRow, error) {
+	query := lockDueChangeSchedule
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.Now)
+	if len(arg.Exclude) > 0 {
+		for _, v := range arg.Exclude {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:exclude*/?", strings.Repeat(",?", len(arg.Exclude))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:exclude*/?", "NULL", 1)
+	}
+	row := q.db.QueryRowContext(ctx, query, queryParams...)
+	var i LockDueChangeScheduleRow
+	err := row.Scan(
+		&i.ChangeSchedule.ID,
+		&i.ChangeSchedule.DepartmentID,
+		&i.ChangeSchedule.ChangeTemplateID,
+		&i.ChangeSchedule.Rrule,
+		&i.ChangeSchedule.Timezone,
+		&i.ChangeSchedule.StartsAt,
+		&i.ChangeSchedule.LeadMinutes,
+		&i.ChangeSchedule.NextPlannedAt,
+		&i.ChangeSchedule.NextRunAt,
+		&i.ChangeSchedule.LastPlannedAt,
+		&i.ChangeSchedule.LastRunAt,
+		&i.ChangeSchedule.LastResult,
+		&i.ChangeSchedule.LastChangeID,
+		&i.ChangeSchedule.Active,
+		&i.ChangeSchedule.RaisedBy,
+		&i.ChangeSchedule.CreatedAt,
+		&i.ChangeSchedule.UpdatedAt,
+		&i.TemplateStatus,
+		&i.DurationMinutes,
+	)
+	return i, err
+}
+
 const lockDueSchedule = `-- name: LockDueSchedule :one
 SELECT s.id, s.department_id, s.rrule, s.timezone, s.starts_at, s.next_run_at, s.skip_if_open,
        t.id AS template_id, t.title, t.description_md, t.impact, t.urgency, t.priority,
@@ -527,6 +803,22 @@ func (q *Queries) LockDueSchedule(ctx context.Context, arg LockDueScheduleParams
 	return i, err
 }
 
+const scheduleChangeTemplate = `-- name: ScheduleChangeTemplate :one
+SELECT status FROM change_templates WHERE id = ?1 AND department_id = ?2
+`
+
+type ScheduleChangeTemplateParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) ScheduleChangeTemplate(ctx context.Context, arg ScheduleChangeTemplateParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, scheduleChangeTemplate, arg.ID, arg.DepartmentID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const scheduleHasOpenTicket = `-- name: ScheduleHasOpenTicket :one
 SELECT CAST(EXISTS (
     SELECT 1 FROM tickets
@@ -604,6 +896,45 @@ func (q *Queries) TemplateTags(ctx context.Context, arg TemplateTagsParams) ([]T
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateChangeSchedule = `-- name: UpdateChangeSchedule :exec
+UPDATE change_schedules
+SET change_template_id = ?1, rrule = ?2, timezone = ?3, starts_at = ?4,
+    lead_minutes = ?5, next_planned_at = ?6, next_run_at = ?7,
+    active = ?8, raised_by = ?9
+WHERE id = ?10 AND department_id = ?11
+`
+
+type UpdateChangeScheduleParams struct {
+	ChangeTemplateID uuid.UUID
+	Rrule            string
+	Timezone         string
+	StartsAt         time.Time
+	LeadMinutes      int64
+	NextPlannedAt    *time.Time
+	NextRunAt        *time.Time
+	Active           bool
+	RaisedBy         uuid.UUID
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+}
+
+func (q *Queries) UpdateChangeSchedule(ctx context.Context, arg UpdateChangeScheduleParams) error {
+	_, err := q.db.ExecContext(ctx, updateChangeSchedule,
+		arg.ChangeTemplateID,
+		arg.Rrule,
+		arg.Timezone,
+		arg.StartsAt,
+		arg.LeadMinutes,
+		arg.NextPlannedAt,
+		arg.NextRunAt,
+		arg.Active,
+		arg.RaisedBy,
+		arg.ID,
+		arg.DepartmentID,
+	)
+	return err
 }
 
 const updateSchedule = `-- name: UpdateSchedule :exec

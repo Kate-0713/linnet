@@ -215,6 +215,7 @@ func run(args []string, log *slog.Logger) error {
 	go purgeOrphanAttachments(ctx, ticketSvc, log)
 	recurringSvc := recurring.NewService(db, ticketSvc, rbacStore, nil, log)
 	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
+	recurringSvc.SetChanges(changesSvc)
 	go runSchedules(ctx, recurringSvc, log)
 	// Scheduled backups (ADR 30), set up in the admin UI.
 	backupSvc := backupjob.NewService(db, box, backupjob.Config{
@@ -412,8 +413,8 @@ func runSchedules(ctx context.Context, svc *recurring.Service, log *slog.Logger)
 		switch {
 		case err != nil && ctx.Err() == nil:
 			log.Warn("recurring schedules", "err", err)
-		case res.Created+res.Skipped+res.Failed > 0:
-			log.Info("recurring schedules ran", "created", res.Created, "skipped", res.Skipped, "failed", res.Failed)
+		case res.Created+res.Skipped+res.Failed+res.Missed > 0:
+			log.Info("recurring schedules ran", "created", res.Created, "skipped", res.Skipped, "failed", res.Failed, "missed", res.Missed)
 		}
 		select {
 		case <-ctx.Done():

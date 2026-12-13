@@ -91,7 +91,7 @@ func domainOf(addr string) string {
 
 // emailView is what the templates show.
 type emailView struct {
-	Kind       string // reply, resolved, closed, approval, emergency, test
+	Kind       string // reply, resolved, closed, approval, emergency, template, test
 	Dept       string
 	Key, Title string
 	Actor      string
@@ -119,14 +119,17 @@ var htmlMail = template.Must(template.New("mail").Parse(`<!DOCTYPE html>
 {{- else if eq .Kind "approval"}}
 <p><strong>{{.Key}}</strong>: {{.Title}} needs your approval ({{.ChangeType}} change, {{.Risk}} risk; from {{.Actor}}).</p>
 <p>Open it in Linnet to read the plan, then approve or reject it.</p>
+{{- else if eq .Kind "template"}}
+<p>The standard change template <strong>{{.Title}}</strong> needs your approval ({{.Risk}} risk; from {{.Actor}}).</p>
+<p>Changes raised from it won't be approved one by one. Open it in Linnet to read the plan, then approve or reject it.</p>
 {{- else if eq .Kind "emergency"}}
 <p><strong>{{.Actor}}</strong> started an emergency change, <strong>{{.Key}}</strong>: {{.Title}} ({{.Risk}} risk).</p>
 <p>You're listed to approve it afterwards. You'll be asked once the work is finished.</p>
 {{- else}}
 <p>This is a test email from Linnet. If you can read it, email to requesters works.</p>
 {{- end}}
-{{- if .Link}}<p><a href="{{.Link}}">Open {{.Key}} in Linnet</a></p>{{end}}
-<p style="color: #777; font-size: 13px">{{.Dept}}. {{if or (eq .Kind "approval") (eq .Kind "emergency")}}This message was sent automatically.{{else if .Replyable}}Reply to this email to add to the ticket, or use the link above.{{else}}This message was sent automatically; to reply, use the link above.{{end}}</p>
+{{- if .Link}}<p><a href="{{.Link}}">Open {{if .Key}}{{.Key}}{{else}}the template{{end}} in Linnet</a></p>{{end}}
+<p style="color: #777; font-size: 13px">{{.Dept}}. {{if or (eq .Kind "approval") (eq .Kind "emergency") (eq .Kind "template")}}This message was sent automatically.{{else if .Replyable}}Reply to this email to add to the ticket, or use the link above.{{else}}This message was sent automatically; to reply, use the link above.{{end}}</p>
 </body></html>
 `))
 
@@ -154,15 +157,21 @@ func textMail(v emailView) string {
 		fmt.Fprintf(&b, "Your ticket %s: %s is now closed.\n", v.Key, v.Title)
 	case "approval":
 		fmt.Fprintf(&b, "%s: %s needs your approval (%s change, %s risk; from %s).\n\nOpen it in Linnet to read the plan, then approve or reject it.\n", v.Key, v.Title, v.ChangeType, v.Risk, v.Actor)
+	case "template":
+		fmt.Fprintf(&b, "The standard change template \"%s\" needs your approval (%s risk; from %s).\n\nChanges raised from it won't be approved one by one. Open it in Linnet to read the plan, then approve or reject it.\n", v.Title, v.Risk, v.Actor)
 	case "emergency":
 		fmt.Fprintf(&b, "%s started an emergency change, %s: %s (%s risk).\n\nYou're listed to approve it afterwards. You'll be asked once the work is finished.\n", v.Actor, v.Key, v.Title, v.Risk)
 	default:
 		b.WriteString("This is a test email from Linnet. If you can read it, email to requesters works.\n")
 	}
 	if v.Link != "" {
-		fmt.Fprintf(&b, "\nOpen %s in Linnet: %s\n", v.Key, v.Link)
+		what := v.Key
+		if what == "" {
+			what = "the template"
+		}
+		fmt.Fprintf(&b, "\nOpen %s in Linnet: %s\n", what, v.Link)
 	}
-	if v.Kind == "approval" || v.Kind == "emergency" {
+	if v.Kind == "approval" || v.Kind == "emergency" || v.Kind == "template" {
 		fmt.Fprintf(&b, "\n-- \n%s. This message was sent automatically.\n", v.Dept)
 	} else if v.Replyable {
 		fmt.Fprintf(&b, "\n-- \n%s. Reply to this email to add to the ticket, or use the link above.\n", v.Dept)
@@ -182,6 +191,8 @@ func subjectFor(v emailView) string {
 		return fmt.Sprintf("[%s] %s", v.Key, v.Title)
 	case "approval":
 		return fmt.Sprintf("[%s] Approval needed: %s", v.Key, v.Title)
+	case "template":
+		return fmt.Sprintf("Approval needed: standard change template %s", v.Title)
 	case "emergency":
 		return fmt.Sprintf("[%s] Emergency change started: %s", v.Key, v.Title)
 	default:

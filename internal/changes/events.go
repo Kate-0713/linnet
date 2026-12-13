@@ -21,6 +21,11 @@ const (
 	EventAwaitingApproval = "change.awaiting_approval"
 	EventApproved         = "change.approved"
 	EventRejected         = "change.rejected"
+
+	// The same three for standard change templates (ADR 39).
+	EventTemplateAwaitingApproval = "change_template.awaiting_approval"
+	EventTemplateApproved         = "change_template.approved"
+	EventTemplateRejected         = "change_template.rejected"
 )
 
 type eventData struct {
@@ -104,4 +109,53 @@ func (s *Service) WaitingOn(ctx context.Context, department, change, user uuid.U
 		return false, nil
 	}
 	return s.mayApprove(ctx, s.q, user, department, n.RaisedBy)
+}
+
+type templateEventData struct {
+	Template eventTemplate `json:"template"`
+	Actor    eventActor    `json:"actor"`
+	// Approvers are those being asked, on change_template.awaiting_approval.
+	Approvers []uuid.UUID `json:"approvers,omitempty"`
+}
+
+// eventTemplate, like eventChange, never carries the plans or a comment.
+type eventTemplate struct {
+	ID     uuid.UUID      `json:"id"`
+	Name   string         `json:"name"`
+	Title  string         `json:"title"`
+	Risk   Risk           `json:"risk"`
+	Status TemplateStatus `json:"status"`
+}
+
+// announceTemplate records an event about a template, as it is about to be
+// saved, in tx.
+func (s *Service) announceTemplate(ctx context.Context, tx *sql.Tx, q *changesdb.Queries, c Caller, t changesdb.ChangeTemplate, typ string, approvers []uuid.UUID) error {
+	a, err := q.GetActor(ctx, changesdb.GetActorParams{UserID: c.UserID, DepartmentID: c.DepartmentID})
+	if err != nil {
+		return fmt.Errorf("actor name: %w", err)
+	}
+	data := templateEventData{
+		Template:  eventTemplate{ID: t.ID, Name: t.Name, Title: t.Title, Risk: Risk(t.Risk), Status: TemplateStatus(t.Status)},
+		Actor:     eventActor{ID: c.UserID, DisplayName: a.DisplayName},
+		Approvers: approvers,
+	}
+	if _, err := s.outbox.Publish(ctx, tx, c.DepartmentID, typ, outbox.Internal, data); err != nil {
+		return fmt.Errorf("publish %s: %w", typ, err)
+	}
+	return nil
+}
+
+// WaitingOnTemplate is WaitingOn for a template.
+func (s *Service) WaitingOnTemplate(ctx context.Context, department, template, user uuid.UUID) (bool, error) {
+	n, err := s.q.GetTemplateApprovalNotice(ctx, changesdb.GetTemplateApprovalNoticeParams{TemplateID: template, DepartmentID: department, ApproverID: user})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("approval: %w", err)
+	}
+	if n.Decision != nil || TemplateStatus(n.Status) != TemplateAwaiting || !n.SubmittedBy.Valid {
+		return false, nil
+	}
+	return s.mayApprove(ctx, s.q, user, department, n.SubmittedBy.UUID)
 }

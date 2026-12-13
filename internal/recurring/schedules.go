@@ -357,6 +357,8 @@ type RunResult struct {
 	Created int
 	Skipped int
 	Failed  int
+	// Missed counts standard changes whose window passed unraised.
+	Missed int
 }
 
 // RunDue raises tickets for every schedule that is due, each in its own
@@ -393,7 +395,7 @@ func (s *Service) RunDue(ctx context.Context) (RunResult, error) {
 			return s.runOne(ctx, tx, row, &res)
 		})
 		if done {
-			return res, nil
+			break
 		}
 		if err != nil {
 			if id == uuid.Nil {
@@ -406,7 +408,7 @@ func (s *Service) RunDue(ctx context.Context) (RunResult, error) {
 			failed = append(failed, id)
 		}
 	}
-	return res, nil
+	return res, s.runDueChanges(ctx, &res)
 }
 
 func (s *Service) runOne(ctx context.Context, tx *sql.Tx, row recurringdb.LockDueScheduleRow, res *RunResult) error {

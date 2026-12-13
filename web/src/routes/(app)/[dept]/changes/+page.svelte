@@ -64,6 +64,7 @@
 <main class="page">
 	<PageHeader title="Changes">
 		{#snippet actions()}
+			<a href="{base}/templates">Standard templates</a>
 			{#if can(dept, 'change.create')}<a class="new" href="{base}/new">New change</a>{/if}
 		{/snippet}
 	</PageHeader>

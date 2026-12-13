@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Kate O'Grady
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, test } from 'vitest';
 import {
 	approvalNotice,
 	changeNumber,
@@ -10,7 +10,9 @@ import {
 	eventText,
 	fieldMessages,
 	initialApprovers,
+	moveDescription,
 	moveLabel,
+	movedEnd,
 	patchBody,
 	windowText,
 	type Approval,
@@ -201,4 +203,34 @@ describe('approvalNotice', () => {
 	] as const)('says nothing about %s', (_, over) => {
 		expect(approvalNotice(change(over as Partial<Change>))).toBeNull();
 	});
+});
+
+test('a standard change is cancelled, not withdrawn', () => {
+	expect(moveLabel('scheduled', 'draft', 'standard')).toBe('Cancel change');
+	expect(moveLabel('scheduled', 'draft', 'normal')).toBe('Withdraw to draft');
+	expect(moveDescription('scheduled', 'draft', 'standard')).toContain('can’t be scheduled again');
+});
+
+test('a standard change’s history names its template', () => {
+	const created = (after: Record<string, unknown>) =>
+		eventText({
+			id: '1',
+			type: 'created',
+			actor: { id: 'a', display_name: 'A' },
+			before: null,
+			after,
+			created_at: ''
+		});
+	expect(created({})).toBe('raised this change');
+	expect(created({ template: 'Patching' })).toBe('raised this from the template Patching');
+	expect(created({ template: 'Patching', schedule_id: 'x' })).toBe(
+		'raised this from the template Patching, on a recurring schedule'
+	);
+});
+
+test('a moved standard change keeps its length', () => {
+	const from = { ...emptyForm(), start: '2027-01-09T09:00', end: '2027-01-09T10:30' };
+	expect(movedEnd(from, '2027-01-12T23:00')).toBe('2027-01-13T00:30');
+	expect(movedEnd(from, from.start)).toBe(from.end);
+	expect(movedEnd(from, '')).toBe('');
 });

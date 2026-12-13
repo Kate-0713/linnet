@@ -318,6 +318,14 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.deptRead(rbac.KBReadInternal, "GET /api/v1/departments/{dept}/kb/suggestions", kbh.suggestions, op{Summary: "Articles that may answer a ticket", Description: "Published articles for requesters sharing a word with text; five at most.", Query: []queryParam{q("text", "the ticket's title")}, Resp: listOf(suggestionJSON{})})
 	rt.deptRead(rbac.KBReadInternal, "GET "+articles+"/{id}/files/{file}", kbh.file, op{Summary: "Download an article's file", Resp: openapi.Schema{"type": "string", "contentMediaType": "application/octet-stream"}, ContentType: "application/octet-stream"})
 
+	// Recurring standard changes (ADR 39): recurring.manage, as for tickets,
+	// and the handlers also ask for the change permissions.
+	rm("GET /api/v1/departments/{dept}/change-schedules", rech.changeSchedules, op{Summary: "Recurring standard changes", Description: "Also needs change.read.", Resp: listOf(changeScheduleJSON{})})
+	rm("POST /api/v1/departments/{dept}/change-schedules", rech.createChangeSchedule, op{Summary: "Make a recurring standard change", Description: "Also needs change.create. The changes are raised in your name.", Body: changeScheduleRequest{}, Resp: changeScheduleJSON{}, Status: http.StatusCreated})
+	rm("GET /api/v1/departments/{dept}/change-schedules/{id}", rech.changeSchedule, op{Summary: "A recurring standard change", Description: "Also needs change.read.", Resp: changeScheduleJSON{}})
+	rm("PATCH /api/v1/departments/{dept}/change-schedules/{id}", rech.updateChangeSchedule, op{Summary: "Change a recurring standard change", Description: "Also needs change.create. Later changes are raised in your name.", Body: changeScheduleRequest{}, Resp: changeScheduleJSON{}})
+	rm("DELETE /api/v1/departments/{dept}/change-schedules/{id}", rech.deleteChangeSchedule, op{Summary: "Delete a recurring standard change"})
+
 	// Change control (ADR 37, 38). Changing one needs change.manage, or
 	// change.create on your own: the service decides, so those routes ask
 	// only for change.read.
@@ -336,6 +344,23 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.dept(rbac.ChangeRead, "GET "+changePath+"/approvers", chh.candidates, op{Summary: "Who can be named as an approver", Description: "For those who can change it. The raiser is listed only when nobody else can approve.", Resp: listOf(approverJSON{})})
 	rt.dept(rbac.ChangeRead, "PUT "+changePath+"/approvers", chh.setApprovers, op{Summary: "Change the listed approvers", Description: "While it waits. Those staying keep their decision, and anyone who has rejected it stays.", Body: changeApproversRequest{}, Resp: changeJSON{}, ETag: true, Errors: conflict})
 	rt.dept(rbac.ChangeApprove, "POST "+changePath+"/decision", chh.decide, op{Summary: "Approve or reject a change", Description: "For listed approvers. 412 if the plan has changed since plan_version. API tokens can't.", Body: changeDecisionRequest{}, Resp: changeJSON{}, ETag: true, Errors: []int{http.StatusConflict, http.StatusPreconditionFailed}})
+
+	// Standard change templates (ADR 39), with the same split: the service
+	// decides who may change one.
+	const ctPath = "/api/v1/departments/{dept}/change-templates"
+	const ctOne = ctPath + "/{id}"
+	rt.dept(rbac.ChangeRead, "GET "+ctPath, chh.templates, op{Summary: "Standard change templates", Resp: listOf(changeTemplateSummaryJSON{})})
+	rt.dept(rbac.ChangeCreate, "POST "+ctPath, chh.createTemplate, op{Summary: "Write a standard change template (a draft)", Body: createChangeTemplateRequest{}, Resp: changeTemplateJSON{}, Status: http.StatusCreated, ETag: true})
+	rt.dept(rbac.ChangeRead, "GET "+ctOne, chh.getTemplate, op{Summary: "A standard change template", Resp: changeTemplateJSON{}, ETag: true})
+	rt.dept(rbac.ChangeRead, "PATCH "+ctOne, chh.updateTemplate, op{Summary: "Edit a template", Description: "Editing the risk, a plan or the duration raises plan_version and sends the template back to draft.", Body: updateChangeTemplateRequest{}, Resp: changeTemplateJSON{}, ETag: true})
+	rt.dept(rbac.ChangeRead, "DELETE "+ctOne, chh.deleteTemplate, op{Summary: "Delete a template", Description: "Changes raised from it stay. Refused while a schedule uses it.", Errors: conflict})
+	rt.dept(rbac.ChangeRead, "POST "+ctOne+"/submit", chh.submitTemplate, op{Summary: "Ask for a draft template to be approved", Body: changeApproversRequest{}, Resp: changeTemplateJSON{}, ETag: true, Errors: conflict})
+	rt.dept(rbac.ChangeRead, "GET "+ctOne+"/approvers", chh.templateCandidates, op{Summary: "Who can be named to approve a template", Resp: listOf(approverJSON{})})
+	rt.dept(rbac.ChangeRead, "PUT "+ctOne+"/approvers", chh.setTemplateApprovers, op{Summary: "Change a template's listed approvers", Body: changeApproversRequest{}, Resp: changeTemplateJSON{}, ETag: true, Errors: conflict})
+	rt.dept(rbac.ChangeApprove, "POST "+ctOne+"/decision", chh.decideTemplate, op{Summary: "Approve or reject a template", Description: "For listed approvers. 412 if the plan has changed since plan_version. API tokens can't.", Body: changeDecisionRequest{}, Resp: changeTemplateJSON{}, ETag: true, Errors: []int{http.StatusConflict, http.StatusPreconditionFailed}})
+	rt.dept(rbac.ChangeRead, "POST "+ctOne+"/withdraw", chh.withdrawTemplate, op{Summary: "Take a template's approval away", Description: "Changes already raised from it stand.", Resp: changeTemplateJSON{}, ETag: true, Errors: conflict})
+	rt.dept(rbac.ChangeRead, "GET "+ctOne+"/events", chh.templateEvents, op{Summary: "A template's trail", Paged: true, Resp: pageOf(changeEventJSON{})})
+	rt.dept(rbac.ChangeCreate, "POST "+ctOne+"/raise", chh.raise, op{Summary: "Raise a standard change from an approved template", Description: "It is scheduled straight away.", Body: raiseStandardRequest{}, Resp: changeJSON{}, Status: http.StatusCreated, ETag: true, Errors: conflict})
 	rt.dept(rbac.ChangeRead, "GET "+changePath+"/events", chh.events, op{Summary: "A change's trail, oldest first", Paged: true, Resp: pageOf(changeEventJSON{})})
 	rt.dept(rbac.ChangeRead, "GET "+changePath+"/tickets", chh.tickets, op{Summary: "The tickets on a change", Description: "Only those the caller can open.", Resp: listOf(changeTicketJSON{})})
 	rt.dept(rbac.ChangeRead, "POST "+changePath+"/tickets", chh.linkTicket, op{Summary: "Link a ticket to a change", Description: "Does nothing if it's already there. 50 at most.", Body: linkTicketRequest{}, Errors: conflict})

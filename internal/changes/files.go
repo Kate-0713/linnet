@@ -22,6 +22,9 @@ import (
 // MaxFilesPerChange bounds the files on one change.
 const MaxFilesPerChange = 20
 
+// A standard change's plan is its template's; anything added wasn't approved.
+var errStandardFiles = validate.FieldErrors{"files": "a standard change's plan comes from its template"}
+
 // ErrNoStore means no file store is configured.
 var ErrNoStore = errors.New("changes: files are not configured")
 
@@ -45,6 +48,9 @@ func (s *Service) AddFile(ctx context.Context, c Caller, number int64, name stri
 		return File{}, ErrNoStore
 	}
 	check := func(ctx context.Context, q *changesdb.Queries, x *changesdb.Change) error {
+		if Type(x.Type) == Standard {
+			return errStandardFiles
+		}
 		if !editable(Type(x.Type), Status(x.Status)) {
 			return ErrLocked
 		}
@@ -101,6 +107,9 @@ func (s *Service) RemoveFile(ctx context.Context, c Caller, number int64, file u
 		return ErrNoStore
 	}
 	_, err := s.mutate(ctx, c, number, nil, func(tx *sql.Tx, q *changesdb.Queries, _ changesdb.GetChangeRow, x *changesdb.Change) (bool, error) {
+		if Type(x.Type) == Standard {
+			return false, errStandardFiles
+		}
 		if !removable(Status(x.Status)) {
 			return false, ErrLocked
 		}

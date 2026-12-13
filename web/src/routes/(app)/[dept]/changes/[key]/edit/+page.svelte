@@ -4,7 +4,7 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api, ApiError, ifMatch } from '#lib/api.ts';
-	import { changePath, emptyForm, formFrom, patchBody, type Change } from '#lib/changes.ts';
+	import { changePath, emptyForm, formFrom, movedEnd, patchBody, type Change } from '#lib/changes.ts';
 	import ChangeFields from '#lib/changes/ChangeFields.svelte';
 	import { guardUnsaved } from '#lib/kb/guard.ts';
 	import Alert from '#lib/ui/Alert.svelte';
@@ -26,6 +26,9 @@
 			form = formFrom(change);
 			saved = false;
 		});
+	});
+	$effect(() => {
+		if (form.type === 'standard') form.end = movedEnd(start, form.start);
 	});
 	const body = $derived(patchBody(start, form));
 	const dirty = $derived(Object.keys(body).length > 0);
@@ -68,7 +71,7 @@
 		<a href={view}>{c.key}</a><span aria-hidden="true">/</span><span>Edit</span>
 	</nav>
 	<h1>Edit {c.key}</h1>
-	{#if c.status === 'scheduled'}
+	{#if c.status === 'scheduled' && c.type !== 'standard'}
 		<Alert tone="warn">Changing the risk, window or either plan sends this change back for approval.</Alert>
 	{/if}
 	{#if conflict}

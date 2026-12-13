@@ -22,12 +22,16 @@ import (
 // (ADR 38).
 const ApprovalEmailSink = "approval_email"
 
-const awaitingApproval = "change.awaiting_approval"
+const (
+	awaitingApproval         = "change.awaiting_approval"
+	templateAwaitingApproval = "change_template.awaiting_approval"
+)
 
-// Approvals says whether a change is still waiting on a user.
+// Approvals says whether a change or template is still waiting on a user.
 // *changes.Service implements it.
 type Approvals interface {
 	WaitingOn(ctx context.Context, department, change, user uuid.UUID) (bool, error)
+	WaitingOnTemplate(ctx context.Context, department, template, user uuid.UUID) (bool, error)
 }
 
 // SetApprovals turns on email to approvers; without it none is sent.
@@ -45,12 +49,27 @@ type changePayload struct {
 			Risk   string    `json:"risk"`
 			Status string    `json:"status"`
 		} `json:"change"`
+		// Template is set instead of Change on change_template.* events.
+		Template struct {
+			ID    uuid.UUID `json:"id"`
+			Name  string    `json:"name"`
+			Title string    `json:"title"`
+			Risk  string    `json:"risk"`
+		} `json:"template"`
 		Actor struct {
 			ID          uuid.UUID `json:"id"`
 			DisplayName string    `json:"display_name"`
 		} `json:"actor"`
 		Approvers []uuid.UUID `json:"approvers"`
 	} `json:"data"`
+}
+
+// subject is what an awaiting-approval event asks about.
+func (p changePayload) subject(typ string) uuid.UUID {
+	if typ == templateAwaitingApproval {
+		return p.Data.Template.ID
+	}
+	return p.Data.Change.ID
 }
 
 // emergencyStarted is the notice sent while an emergency change is still
@@ -72,7 +91,7 @@ type approvalSink struct{ s *Service }
 
 func (approvalSink) Kind() string { return ApprovalEmailSink }
 
-// A target is "<department>/<change>/<user>".
+// A target is "<department>/<change or template>/<user>".
 func parseApprovalTarget(t string) (dept, change, user uuid.UUID, ok bool) {
 	parts := strings.Split(t, "/")
 	if len(parts) != 3 {
@@ -88,7 +107,7 @@ func parseApprovalTarget(t string) (dept, change, user uuid.UUID, ok bool) {
 // department sends email. Change events are internal, and so are these
 // targets: an approver can read the change.
 func (k approvalSink) Routes(ctx context.Context, e outbox.Event) ([]outbox.Route, error) {
-	if e.Type != awaitingApproval || k.s.approvals == nil {
+	if (e.Type != awaitingApproval && e.Type != templateAwaitingApproval) || k.s.approvals == nil {
 		return nil, nil
 	}
 	p, err := parseChangePayload(e.Payload)
@@ -103,14 +122,14 @@ func (k approvalSink) Routes(ctx context.Context, e outbox.Event) ([]outbox.Rout
 		if user == p.Data.Actor.ID {
 			continue
 		}
-		target := e.DepartmentID.String() + "/" + p.Data.Change.ID.String() + "/" + user.String()
+		target := e.DepartmentID.String() + "/" + p.subject(e.Type).String() + "/" + user.String()
 		out = append(out, outbox.Route{Target: target, Internal: true})
 	}
 	return out, nil
 }
 
-// Lookup: gone if the department stopped sending, the change no longer
-// waits on this person, or they have no address.
+// Lookup: gone if the department stopped sending, the change or template no
+// longer waits on this person, or they have no address.
 func (k approvalSink) Lookup(ctx context.Context, target string) (outbox.Route, error) {
 	dept, change, user, ok := parseApprovalTarget(target)
 	if !ok || k.s.approvals == nil {
@@ -121,7 +140,12 @@ func (k approvalSink) Lookup(ctx context.Context, target string) (outbox.Route, 
 	} else if !on {
 		return outbox.Route{}, outbox.ErrGone
 	}
-	if waiting, err := k.s.approvals.WaitingOn(ctx, dept, change, user); err != nil {
+	// The target is one or the other: IDs are unique, so asking both is safe.
+	waiting, err := k.s.approvals.WaitingOn(ctx, dept, change, user)
+	if err == nil && !waiting {
+		waiting, err = k.s.approvals.WaitingOnTemplate(ctx, dept, change, user)
+	}
+	if err != nil {
 		return outbox.Route{}, err
 	} else if !waiting {
 		return outbox.Route{}, outbox.ErrGone
@@ -153,13 +177,13 @@ func (k approvalSink) Deliver(ctx context.Context, target string, e outbox.Event
 	if err != nil {
 		return err
 	}
-	if !ok || dept != e.DepartmentID || e.Type != awaitingApproval || change != p.Data.Change.ID ||
+	if !ok || dept != e.DepartmentID || (e.Type != awaitingApproval && e.Type != templateAwaitingApproval) || change != p.subject(e.Type) ||
 		!slices.Contains(p.Data.Approvers, user) {
 		return outbox.Permanent(errors.New("email target doesn't match the event")) // defence in depth
 	}
 	// Checked again as the mail is made: the list may have changed.
 	if _, err := k.Lookup(ctx, target); errors.Is(err, outbox.ErrGone) {
-		return outbox.Permanent(errors.New("the change no longer waits on this person"))
+		return outbox.Permanent(errors.New("the approval no longer waits on this person"))
 	} else if err != nil {
 		return err
 	}
@@ -178,14 +202,21 @@ func (k approvalSink) Deliver(ctx context.Context, target string, e outbox.Event
 	if p.emergencyStarted() {
 		v.Kind = "emergency"
 	}
+	// path is what the link and the mail thread are about.
+	path, thread := []string{d.Slug, "changes", v.Key}, "change-"
+	if e.Type == templateAwaitingApproval {
+		t := p.Data.Template
+		v.Kind, v.Title, v.Risk = "template", clip(t.Name, 200), t.Risk
+		path, thread = []string{d.Slug, "changes", "templates", t.ID.String()}, "change-template-"
+	}
 	if s := k.s; s.base != nil {
-		v.Link = s.base.JoinPath(d.Slug, "changes", v.Key).String()
+		v.Link = s.base.JoinPath(path...).String()
 	}
 	dom := domainOf(cfg.FromAddress)
 	m := outgoing{
 		From: mail.Address{Name: cfg.FromName, Address: cfg.FromAddress}, To: to,
 		Subject: subjectFor(v), MessageID: e.ID.String() + "." + user.String() + "@" + dom,
-		Thread: "change-" + change.String() + "@" + dom, Date: k.s.now(),
+		Thread: thread + change.String() + "@" + dom, Date: k.s.now(),
 	}
 	return k.s.send(ctx, cfg, m, v)
 }

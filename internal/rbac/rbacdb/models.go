@@ -199,6 +199,7 @@ type Change struct {
 	PlanVersion      int64
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	TemplateID       uuid.NullUUID
 }
 
 type ChangeApproval struct {
@@ -223,6 +224,67 @@ type ChangeCounter struct {
 type ChangeEvent struct {
 	ID           uuid.UUID
 	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+	ActorID      uuid.UUID
+	Type         string
+	Before       store.JSON
+	After        store.JSON
+	CreatedAt    time.Time
+}
+
+type ChangeSchedule struct {
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+	ChangeTemplateID uuid.UUID
+	Rrule            string
+	Timezone         string
+	StartsAt         time.Time
+	LeadMinutes      int64
+	NextPlannedAt    *time.Time
+	NextRunAt        *time.Time
+	LastPlannedAt    *time.Time
+	LastRunAt        *time.Time
+	LastResult       *string
+	LastChangeID     uuid.NullUUID
+	Active           bool
+	RaisedBy         uuid.UUID
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type ChangeTemplate struct {
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+	Name             string
+	Title            string
+	Risk             string
+	ImplementationMd string
+	RollbackMd       string
+	DurationMinutes  int64
+	Status           string
+	CreatedBy        uuid.UUID
+	SubmittedBy      uuid.NullUUID
+	Version          int64
+	PlanVersion      int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type ChangeTemplateApproval struct {
+	TemplateID   uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+	Decision     *string
+	Comment      string
+	PlanVersion  *int64
+	DecidedAt    *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type ChangeTemplateEvent struct {
+	ID           uuid.UUID
+	TemplateID   uuid.UUID
 	DepartmentID uuid.UUID
 	ActorID      uuid.UUID
 	Type         string

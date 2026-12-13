@@ -148,3 +148,44 @@ func TestApproverEmailsOff(t *testing.T) {
 		t.Errorf("mailed %v", got)
 	}
 }
+
+// Approvers of a standard change template are told the same way, and the
+// plans stay out of the mail.
+func TestTemplateApproverEmails(t *testing.T) {
+	t.Parallel()
+	w := newApprovalWorld(t)
+	tpl, err := w.changes.CreateTemplate(ctx, w.caller(w.tech), w.actor, changes.TemplateContent{
+		Name: "Patch <DCs>", Title: "Patch the DCs", Risk: changes.RiskLow, Implementation: "the admin password is hunter2",
+		Rollback: "snapshot", Duration: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.changes.SubmitTemplate(ctx, w.caller(w.tech), w.actor, tpl.ID, []uuid.UUID{w.cleo}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.to(0); !slices.Equal(got, []string{"cleo@example.org"}) {
+		t.Fatalf("mailed %v", got)
+	}
+	m := w.smtp.sent()[0]
+	subj, _ := new(mime.WordDecoder).DecodeHeader(m.msg.Header.Get("Subject"))
+	if subj != "Approval needed: standard change template Patch <DCs>" {
+		t.Errorf("subject %q", subj)
+	}
+	link := "https://help.example.org/it/changes/templates/" + tpl.ID.String()
+	for _, body := range []string{m.text, m.html} {
+		if !strings.Contains(body, "needs your approval") || !strings.Contains(body, link) {
+			t.Errorf("body:\n%s", body)
+		}
+	}
+	if strings.Contains(m.html, "<DCs>") {
+		t.Errorf("the name wasn't escaped:\n%s", m.html)
+	}
+	// Only the newly listed are asked when the list changes.
+	if _, err := w.changes.SetTemplateApprovers(ctx, w.caller(w.tech), tpl.ID, []uuid.UUID{w.cleo, w.carl}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.to(1); !slices.Equal(got, []string{"carl@example.org"}) {
+		t.Errorf("added: mailed %v", got)
+	}
+}

@@ -3,6 +3,7 @@
 <script lang="ts">
 	import { goto, invalidate } from '$app/navigation';
 	import { api, ApiError } from '#lib/api.ts';
+	import { can } from '#lib/departments.ts';
 	import { describe, runTime } from '#lib/recurrence.ts';
 	import { priorityLabels, matrixPriority } from '#lib/tickets.ts';
 	import Alert from '#lib/ui/Alert.svelte';
@@ -10,6 +11,7 @@
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import Switch from '#lib/ui/Switch.svelte';
 	import PageHeader from '#lib/admin/PageHeader.svelte';
+	import ChangeSchedules from './ChangeSchedules.svelte';
 	import ScheduleEditor from './ScheduleEditor.svelte';
 	import TemplateEditor from './TemplateEditor.svelte';
 	import type { Schedule, Template } from './+page.ts';
@@ -110,10 +112,22 @@
 	description="Templates say what goes on the ticket; schedules say when it's raised."
 >
 	{#snippet actions()}
-		<Button onclick={() => go('tab=templates&t=new')}>New template</Button>
-		<Button variant="primary" disabled={!data.templates.length} onclick={() => go('s=new')}>
-			New schedule
-		</Button>
+		{#if data.tab === 'changes'}
+			{#if can(dept, 'change.create')}
+				<Button
+					variant="primary"
+					disabled={!data.changes?.templates.some((t) => t.status === 'approved')}
+					onclick={() => go('tab=changes&s=new')}
+				>
+					New recurring change
+				</Button>
+			{/if}
+		{:else}
+			<Button onclick={() => go('tab=templates&t=new')}>New template</Button>
+			<Button variant="primary" disabled={!data.templates.length} onclick={() => go('s=new')}>
+				New schedule
+			</Button>
+		{/if}
 	{/snippet}
 </PageHeader>
 
@@ -131,9 +145,29 @@
 	>
 		Templates <span class="count">{data.templates.length}</span>
 	</a>
+	{#if data.changes}
+		<a
+			href="{here}?tab=changes"
+			aria-current={data.tab === 'changes' ? 'page' : undefined}
+			data-sveltekit-reset="false"
+		>
+			Standard changes <span class="count">{data.changes.schedules.length}</span>
+		</a>
+	{/if}
 </nav>
 
-{#if data.tab === 'schedules'}
+{#if data.tab === 'changes' && data.changes}
+	<ChangeSchedules
+		{dept}
+		schedules={data.changes.schedules}
+		templates={data.changes.templates}
+		defaultTimezone={data.defaultTimezone}
+		edit={data.editSchedule}
+		preselect={data.preselect}
+		{go}
+		{refresh}
+	/>
+{:else if data.tab === 'schedules'}
 	{#if !data.templates.length}
 		<Alert tone="info">Start with a template: it holds what each ticket says. Then schedule it.</Alert>
 	{/if}

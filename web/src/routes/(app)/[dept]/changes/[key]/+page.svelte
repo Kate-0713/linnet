@@ -3,9 +3,10 @@
 <script lang="ts">
 	import { invalidate } from '$app/navigation';
 	import { api, ApiError, ifMatch } from '#lib/api.ts';
+	import ApprovalList from '#lib/changes/ApprovalList.svelte';
 	import ApproverPicker from '#lib/changes/ApproverPicker.svelte';
+	import History from '#lib/changes/History.svelte';
 	import {
-		approvalLabel,
 		approvalNotice,
 		changePath,
 		changeStatusLabels,
@@ -18,7 +19,6 @@
 		typeLabels,
 		windowText,
 		type Approver,
-		type ChangeEvent,
 		type ChangeFile,
 		type ChangeStatus
 	} from '#lib/changes.ts';
@@ -126,10 +126,14 @@
 		const from = c.status;
 		const open = (people?: Approver[]) =>
 			confirmThen({
-				title: `${moveLabel(from, to)}?`,
-				description: moveDescription(from, to),
-				confirmLabel: moveLabel(from, to),
-				danger: to === 'failed' || to === 'rolled_back' || (from === 'draft' && to === 'in_progress'),
+				title: `${moveLabel(from, to, c.type)}?`,
+				description: moveDescription(from, to, c.type),
+				confirmLabel: moveLabel(from, to, c.type),
+				danger:
+					to === 'failed' ||
+					to === 'rolled_back' ||
+					(from === 'draft' && to === 'in_progress') ||
+					(c.type === 'standard' && to === 'draft'),
 				textLabel: 'Note (optional)',
 				people,
 				run: () =>
@@ -226,28 +230,6 @@
 			ticketKey = '';
 		});
 	}
-
-	let extra = $state<ChangeEvent[]>([]);
-	let next = $state('');
-	let loadingMore = $state(false);
-	$effect(() => {
-		extra = [];
-		next = data.nextEvents;
-	});
-	const events = $derived([...data.events, ...extra]);
-	async function more() {
-		loadingMore = true;
-		try {
-			const res = await api<{ items: ChangeEvent[]; next_cursor?: string }>(
-				'GET',
-				`${path}/events?cursor=${encodeURIComponent(next)}`
-			);
-			extra = [...extra, ...res.items];
-			next = res.next_cursor ?? '';
-		} finally {
-			loadingMore = false;
-		}
-	}
 </script>
 
 <svelte:head><title>{c.key} {c.title} · {dept.name} · Linnet</title></svelte:head>
@@ -272,7 +254,7 @@
 						: 'secondary'}
 					onclick={() => move(to)}
 				>
-					{moveLabel(c.status, to)}
+					{moveLabel(c.status, to, c.type)}
 				</Button>
 			{/each}
 		</div>
@@ -293,41 +275,14 @@
 			{#if showApprovals}
 				<section class="card" aria-label="Approval">
 					<h2>Approval</h2>
-					{#if c.approvals.length}
-						<ul>
-							{#each c.approvals as a (a.approver.id)}
-								<li>
-									<strong>{a.approver.display_name}</strong>
-									{#if a.self}<span class="muted">(raised it)</span>{/if}
-									· {approvalLabel(a)}
-									{#if a.decided_at}
-										<span class="muted" title={dateTime(a.decided_at)}>· {relative(a.decided_at)}</span>
-									{/if}
-									{#if a.comment}<p class="note">{a.comment}</p>{/if}
-								</li>
-							{/each}
-						</ul>
-					{:else}
-						<p class="muted">Nobody yet.</p>
-					{/if}
+					<ApprovalList approvals={c.approvals} />
 					{#if c.can_set_approvers}<div><Button onclick={changeApprovers}>Change approvers</Button></div>{/if}
 				</section>
 			{/if}
 
 			<section class="card" aria-label="History">
 				<h2>History</h2>
-				<ol>
-					{#each events as e (e.id)}
-						<li>
-							<strong>{e.actor.display_name}</strong>
-							{eventText(e)}
-							<span class="muted" title={dateTime(e.created_at)}>· {relative(e.created_at)}</span>
-							{#if e.after?.note}<p class="note">{e.after.note}</p>{/if}
-							{#if e.after?.comment}<p class="note">{e.after.comment}</p>{/if}
-						</li>
-					{/each}
-				</ol>
-				{#if next}<div><Button onclick={more} loading={loadingMore}>Load more</Button></div>{/if}
+				<History first={data.events} cursor={data.nextEvents} path="{path}/events" text={eventText} />
 			</section>
 		</div>
 
@@ -338,6 +293,10 @@
 					<dd>{changeStatusLabels[c.status]}</dd>
 					<dt>Type</dt>
 					<dd>{typeLabels[c.type]}</dd>
+					{#if c.template_id}
+						<dt>Template</dt>
+						<dd><a href="{base}/templates/{c.template_id}">View template</a></dd>
+					{/if}
 					<dt>Risk</dt>
 					<dd>{riskLabels[c.risk]}</dd>
 					<dt>Planned</dt>
@@ -381,7 +340,7 @@
 				{:else}
 					<p class="muted">None.</p>
 				{/if}
-				{#if c.editable}
+				{#if c.editable && c.type !== 'standard'}
 					<label class="add">
 						Add files
 						<input
@@ -548,20 +507,13 @@
 		margin: 0 0 10px;
 		font-weight: 500;
 	}
-	ul,
-	ol {
+	ul {
 		list-style: none;
 		margin: 0 0 8px;
 		padding: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-	}
-	.note {
-		margin: 2px 0 0;
-		padding-left: 10px;
-		border-left: 2px solid var(--border-strong);
-		white-space: pre-wrap;
 	}
 	.add {
 		display: flex;

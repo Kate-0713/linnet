@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package recurring manages ticket templates and the recurring schedules
-// that raise tickets from them.
+// that raise tickets from them, and schedules of standard changes.
 package recurring
 
 import (
@@ -56,6 +56,8 @@ type Service struct {
 	now     func() time.Time
 	tz      func(context.Context) (*time.Location, error)
 	log     *slog.Logger
+	// changes raises scheduled standard changes.
+	changes ChangeRaiser
 }
 
 // NewService returns a Service. now may be nil for the real clock.

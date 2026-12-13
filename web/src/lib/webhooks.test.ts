@@ -25,5 +25,6 @@ describe('deliveryState', () => {
 
 it('marks SLA events internal-only', () => {
 	expect(isInternalOnly('sla.breached')).toBe(true);
+	expect(isInternalOnly('change_template.approved')).toBe(true);
 	expect(isInternalOnly('ticket.created')).toBe(false);
 });

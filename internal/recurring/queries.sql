@@ -105,3 +105,64 @@ DELETE FROM ticket_template_tags WHERE template_id = @template_id AND department
 
 -- name: AddTemplateTag :exec
 INSERT INTO ticket_template_tags (template_id, department_id, tag_id) VALUES (@template_id, @department_id, @tag_id);
+
+-- Recurring standard changes (ADR 39).
+
+-- name: ListChangeSchedules :many
+SELECT sqlc.embed(s), t.name AS template_name, t.status AS template_status,
+       u.display_name AS raised_by_name, c.number AS last_change_number
+FROM change_schedules s
+JOIN change_templates t ON t.id = s.change_template_id AND t.department_id = s.department_id
+JOIN users u ON u.id = s.raised_by
+LEFT JOIN changes c ON c.id = s.last_change_id AND c.department_id = s.department_id
+WHERE s.department_id = @department_id
+ORDER BY t.name, s.id;
+
+-- name: GetChangeSchedule :one
+SELECT sqlc.embed(s), t.name AS template_name, t.status AS template_status,
+       u.display_name AS raised_by_name, c.number AS last_change_number
+FROM change_schedules s
+JOIN change_templates t ON t.id = s.change_template_id AND t.department_id = s.department_id
+JOIN users u ON u.id = s.raised_by
+LEFT JOIN changes c ON c.id = s.last_change_id AND c.department_id = s.department_id
+WHERE s.id = @id AND s.department_id = @department_id;
+
+-- name: ScheduleChangeTemplate :one
+SELECT status FROM change_templates WHERE id = @id AND department_id = @department_id;
+
+-- name: InsertChangeSchedule :exec
+INSERT INTO change_schedules (id, department_id, change_template_id, rrule, timezone, starts_at, lead_minutes,
+                              next_planned_at, next_run_at, active, raised_by)
+VALUES (@id, @department_id, @change_template_id, @rrule, @timezone, @starts_at, @lead_minutes,
+        @next_planned_at, @next_run_at, @active, @raised_by);
+
+-- name: UpdateChangeSchedule :exec
+UPDATE change_schedules
+SET change_template_id = @change_template_id, rrule = @rrule, timezone = @timezone, starts_at = @starts_at,
+    lead_minutes = @lead_minutes, next_planned_at = @next_planned_at, next_run_at = @next_run_at,
+    active = @active, raised_by = @raised_by
+WHERE id = @id AND department_id = @department_id;
+
+-- name: DeleteChangeSchedule :execrows
+DELETE FROM change_schedules WHERE id = @id AND department_id = @department_id;
+
+-- name: LockDueChangeSchedule :one
+-- As LockDueSchedule. @exclude must not be empty.
+SELECT sqlc.embed(s), t.status AS template_status, t.duration_minutes
+FROM change_schedules s
+JOIN change_templates t ON t.id = s.change_template_id AND t.department_id = s.department_id
+JOIN departments d ON d.id = s.department_id
+WHERE s.active AND s.next_run_at <= CAST(@now AS time_text) AND d.archived_at IS NULL
+  AND s.id NOT IN (sqlc.slice(exclude))
+ORDER BY s.next_run_at
+LIMIT 1;
+
+-- name: AdvanceChangeSchedule :exec
+UPDATE change_schedules
+SET next_planned_at = @next_planned_at, next_run_at = @next_run_at, active = @active,
+    last_planned_at = @last_planned_at, last_run_at = @last_run_at, last_result = @last_result,
+    last_change_id = COALESCE(CAST(sqlc.narg(last_change_id) AS uuid_text), last_change_id)
+WHERE id = @id;
+
+-- name: DeactivateChangeSchedule :exec
+UPDATE change_schedules SET active = 0, next_run_at = NULL, next_planned_at = NULL WHERE id = @id;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { api, ApiError } from '#lib/api.ts';
+import { templatesPath, type ChangeSchedule, type TemplateSummary } from '#lib/changeTemplates.ts';
 import { can } from '#lib/departments.ts';
 import type { Category, Level, PersonOption, Priority, Tag } from '#lib/tickets.ts';
 import type { PageLoad } from './$types';
@@ -42,7 +43,9 @@ export const load: PageLoad = async ({ parent, url, depends }) => {
 	depends('linnet:recurring');
 	const { department } = await parent();
 	const base = `/departments/${department.id}`;
-	const [templates, schedules, people, categories, settings, tags] = await Promise.all([
+	// Recurring standard changes are shown to those who can read changes.
+	const seesChanges = can(department, 'change.read');
+	const [templates, schedules, people, categories, settings, tags, changes] = await Promise.all([
 		api<{ items: Template[] }>('GET', `${base}/templates`),
 		api<{ items: Schedule[] }>('GET', `${base}/schedules`),
 		api<{ items: PersonOption[] }>('GET', `${base}/people`).catch((e) => {
@@ -54,11 +57,19 @@ export const load: PageLoad = async ({ parent, url, depends }) => {
 		// Tags are staff-only; archived ones too, to show what a template still has.
 		can(department, 'ticket.read_internal')
 			? api<{ items: Tag[] }>('GET', `${base}/tags?archived=true`).then((r) => r.items)
+			: Promise.resolve(null),
+		seesChanges
+			? Promise.all([
+					api<{ items: ChangeSchedule[] }>('GET', `${base}/change-schedules`),
+					api<{ items: TemplateSummary[] }>('GET', templatesPath(department.id))
+				]).then(([s, t]) => ({ schedules: s.items, templates: t.items }))
 			: Promise.resolve(null)
 	]);
-	const tab = url.searchParams.get('tab') === 'templates' ? 'templates' : 'schedules';
+	const asked = url.searchParams.get('tab');
+	const tab = asked === 'templates' ? 'templates' : asked === 'changes' && changes ? 'changes' : 'schedules';
 	return {
 		tab,
+		changes,
 		templates: templates.items.slice().sort((a, b) => a.name.localeCompare(b.name)),
 		schedules: schedules.items
 			.slice()
@@ -69,6 +80,8 @@ export const load: PageLoad = async ({ parent, url, depends }) => {
 		defaultTimezone: settings.timezone,
 		// ?s=<id>|new opens the schedule editor, ?t=<id>|new the template editor.
 		editSchedule: url.searchParams.get('s'),
-		editTemplate: url.searchParams.get('t')
+		editTemplate: url.searchParams.get('t'),
+		// ?template=<id> picks what a new recurring change starts with.
+		preselect: url.searchParams.get('template')
 	};
 };

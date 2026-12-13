@@ -170,6 +170,8 @@ type Change struct {
 	// FilesRemovable is false once work has started: files can then only be
 	// added, so nothing an approver should see can disappear.
 	FilesRemovable bool
+	// TemplateID is what pre-approved a standard change, while it exists.
+	TemplateID uuid.NullUUID
 	// Approvals are the listed approvers; Approved means all have.
 	Approvals []Approval
 	Approved  bool

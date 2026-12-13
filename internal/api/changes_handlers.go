@@ -82,6 +82,7 @@ type changeJSON struct {
 	NeedsApprover      bool             `json:"needs_approver" doc:"nobody is listed, or someone waiting can no longer approve"`
 	CanDecide          bool             `json:"can_decide" doc:"whether you can approve or reject it now"`
 	CanSetApprovers    bool             `json:"can_set_approvers" doc:"whether you can change who approves it now"`
+	TemplateID         *string          `json:"template_id" doc:"the template a standard change was raised from, while it exists"`
 }
 
 type approvalJSON struct {
@@ -90,7 +91,7 @@ type approvalJSON struct {
 	Comment   string     `json:"comment"`
 	DecidedAt *time.Time `json:"decided_at"`
 	Eligible  bool       `json:"eligible" doc:"false for a waiting approver who can no longer approve"`
-	Self      bool       `json:"self" doc:"the approver raised the change"`
+	Self      bool       `json:"self" doc:"the approver raised the change, or submitted the template"`
 }
 
 type approverJSON struct {
@@ -101,7 +102,7 @@ type approverJSON struct {
 
 type changeEventJSON struct {
 	ID        string          `json:"id"`
-	Type      string          `json:"type" enum:"created,updated,status,file_added,file_removed,approvers,approved,rejected"`
+	Type      string          `json:"type" enum:"created,updated,status,file_added,file_removed,approvers,approved,rejected,submitted,withdrawn"`
 	Actor     authorJSON      `json:"actor"`
 	Before    json.RawMessage `json:"before"`
 	After     json.RawMessage `json:"after"`
@@ -135,20 +136,14 @@ func toChangeJSON(x changes.Change) changeJSON {
 		StartedAt: utc(x.StartedAt), FinishedAt: utc(x.FinishedAt), ReviewedAt: utc(x.ReviewedAt),
 		Version: x.Version, PlanVersion: x.PlanVersion, CreatedAt: x.CreatedAt.UTC(), UpdatedAt: x.UpdatedAt.UTC(),
 		Editable: x.Editable, FilesRemovable: x.FilesRemovable, NextStatuses: []string{}, Files: []changeFileJSON{},
-		Approvals: []approvalJSON{}, Approved: x.Approved, NeedsApprover: x.NeedsApprover, CanDecide: x.CanDecide,
+		Approvals: toApprovalsJSON(x.Approvals), Approved: x.Approved, NeedsApprover: x.NeedsApprover, CanDecide: x.CanDecide,
 		CanSetApprovers: x.CanSetApprovers,
 	}
-	for _, a := range x.Approvals {
-		decision := string(a.Decision)
-		if a.Decision == changes.Pending {
-			decision = "pending"
-		}
-		out.Approvals = append(out.Approvals, approvalJSON{
-			Approver: authorJSON{ID: a.UserID.String(), DisplayName: a.Name}, Decision: decision,
-			Comment: a.Comment, DecidedAt: utc(a.DecidedAt), Eligible: a.Eligible, Self: a.Self,
-		})
-	}
 	out.PlannedStart, out.PlannedEnd = plannedBounds(x.Planned)
+	if x.TemplateID.Valid {
+		id := x.TemplateID.UUID.String()
+		out.TemplateID = &id
+	}
 	if x.StartedBy.Valid {
 		out.StartedBy = &authorJSON{ID: x.StartedBy.UUID.String(), DisplayName: x.StartedByName}
 	}
@@ -390,6 +385,19 @@ type changeDecisionRequest struct {
 	PlanVersion int64  `json:"plan_version" doc:"the plan_version you read"`
 }
 
+// decodeDecision reads an approver's answer, about a change or a template.
+func decodeDecision(w http.ResponseWriter, r *http.Request) (changes.Decision, bool) {
+	var in changeDecisionRequest
+	if decodeJSON(w, r, &in) != nil {
+		return changes.Decision{}, false
+	}
+	if in.Decision != "approve" && in.Decision != "reject" {
+		writeValidation(w, validate.FieldErrors{"decision": "choose approve or reject"})
+		return changes.Decision{}, false
+	}
+	return changes.Decision{Approve: in.Decision == "approve", Comment: in.Comment, PlanVersion: in.PlanVersion}, true
+}
+
 // POST /api/v1/departments/{dept}/changes/{change}/decision
 //
 // Needs change.approve, which no token scope grants: a person decides.
@@ -398,17 +406,11 @@ func (h *changesHandlers) decide(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in changeDecisionRequest
-	if decodeJSON(w, r, &in) != nil {
+	d, ok := decodeDecision(w, r)
+	if !ok {
 		return
 	}
-	if in.Decision != "approve" && in.Decision != "reject" {
-		writeValidation(w, validate.FieldErrors{"decision": "choose approve or reject"})
-		return
-	}
-	x, err := h.svc.Decide(r.Context(), changeCaller(r), actorFrom(r), n, changes.Decision{
-		Approve: in.Decision == "approve", Comment: in.Comment, PlanVersion: in.PlanVersion,
-	})
+	x, err := h.svc.Decide(r.Context(), changeCaller(r), actorFrom(r), n, d)
 	h.change(w, http.StatusOK, x, err, "decide change")
 }
 
@@ -423,11 +425,15 @@ func (h *changesHandlers) candidates(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "approver candidates")
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": toApproversJSON(people)})
+}
+
+func toApproversJSON(people []changes.Person) []approverJSON {
 	out := make([]approverJSON, len(people))
 	for i, p := range people {
 		out[i] = approverJSON{ID: p.ID.String(), DisplayName: p.Name, Required: p.Required}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	return out
 }
 
 type changeApproversRequest struct {
@@ -465,6 +471,10 @@ func (h *changesHandlers) events(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	writePage(w, toChangeEventsJSON(events), next)
+}
+
+func toChangeEventsJSON(events []changes.Event) []changeEventJSON {
 	out := make([]changeEventJSON, len(events))
 	for i, e := range events {
 		out[i] = changeEventJSON{
@@ -472,7 +482,7 @@ func (h *changesHandlers) events(w http.ResponseWriter, r *http.Request) {
 			Before: e.Before, After: e.After, CreatedAt: e.CreatedAt.UTC(),
 		}
 	}
-	writePage(w, out, next)
+	return out
 }
 
 // GET /api/v1/departments/{dept}/changes/{change}/tickets

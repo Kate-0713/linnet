@@ -149,7 +149,8 @@ func view(c Caller, r changesdb.GetChangeRow) Change {
 		StartedByName: r.StartedByName,
 		Version:       x.Version, PlanVersion: x.PlanVersion, CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt,
 		Editable:       c.owns(x.RaisedBy) && editable(t, s),
-		FilesRemovable: c.owns(x.RaisedBy) && removable(s),
+		FilesRemovable: c.owns(x.RaisedBy) && removable(s) && t != Standard,
+		TemplateID:     x.TemplateID,
 		Next:           c.allowed(t, s, x.RaisedBy, false),
 	}
 }
@@ -309,6 +310,9 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, edit func(
 		if err := edit(&d); err != nil {
 			return false, err
 		}
+		if t == Standard {
+			return updateStandard(ctx, q, c, x, d)
+		}
 		if err := d.check(); err != nil {
 			return false, err
 		}
@@ -356,6 +360,50 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, edit func(
 		}
 		return true, event(ctx, q, c, x.ID, "updated", before, after)
 	})
+}
+
+// updateStandard edits a standard change. Its template was approved without
+// a date, so it can be renamed and moved; the rest is what was approved.
+func updateStandard(ctx context.Context, q *changesdb.Queries, c Caller, x *changesdb.Change, d Content) (bool, error) {
+	errs := validate.FieldErrors{}
+	const fixed = "comes from the template; raise a normal change to do something different"
+	if d.Type != Standard {
+		errs.Add("type", fixed)
+	}
+	if string(d.Risk) != x.Risk {
+		errs.Add("risk", fixed)
+	}
+	if d.Implementation != x.ImplementationMd {
+		errs.Add("implementation_md", fixed)
+	}
+	if d.Rollback != x.RollbackMd {
+		errs.Add("rollback_md", fixed)
+	}
+	if err := errs.Err(); err != nil {
+		return false, err
+	}
+	// Checks the title and window as any change's.
+	d.Type = Normal
+	if err := d.check(); err != nil {
+		return false, err
+	}
+	start, end := bounds(d.Planned)
+	if start == nil || x.PlannedStartAt == nil || end.Sub(*start) != x.PlannedEndAt.Sub(*x.PlannedStartAt) {
+		return false, validate.FieldErrors{"planned_end": "a standard change keeps the length its template was approved with"}
+	}
+	before, after := map[string]any{}, map[string]any{}
+	if x.Title != d.Title {
+		before["title"], after["title"] = x.Title, d.Title
+	}
+	if !sameTime(x.PlannedStartAt, start) {
+		before["planned_start"], after["planned_start"] = x.PlannedStartAt, start
+		before["planned_end"], after["planned_end"] = x.PlannedEndAt, end
+	}
+	if len(after) == 0 {
+		return false, nil
+	}
+	x.Title, x.PlannedStartAt, x.PlannedEndAt = d.Title, start, end
+	return true, event(ctx, q, c, x.ID, "updated", before, after)
 }
 
 // Move is a change of status. Approvers are needed to submit a normal
@@ -507,23 +555,9 @@ func (s *Service) Events(ctx context.Context, c Caller, number int64, p page.Req
 }
 
 func event(ctx context.Context, q *changesdb.Queries, c Caller, change uuid.UUID, kind string, before, after map[string]any) error {
-	id, err := uuid.NewV7()
+	id, b, a, err := eventRow(before, after)
 	if err != nil {
-		return fmt.Errorf("new id: %w", err)
-	}
-	encode := func(m map[string]any) ([]byte, error) {
-		if m == nil {
-			return []byte("{}"), nil
-		}
-		return json.Marshal(m)
-	}
-	b, err := encode(before)
-	if err != nil {
-		return fmt.Errorf("encode event: %w", err)
-	}
-	a, err := encode(after)
-	if err != nil {
-		return fmt.Errorf("encode event: %w", err)
+		return err
 	}
 	if err := q.InsertEvent(ctx, changesdb.InsertEventParams{
 		ID: id, ChangeID: change, DepartmentID: c.DepartmentID, ActorID: c.UserID, Type: kind, Before: b, After: a,
@@ -531,4 +565,24 @@ func event(ctx context.Context, q *changesdb.Queries, c Caller, change uuid.UUID
 		return fmt.Errorf("record event: %w", err)
 	}
 	return nil
+}
+
+// eventRow makes the parts of a trail row.
+func eventRow(before, after map[string]any) (id uuid.UUID, b, a []byte, err error) {
+	if id, err = uuid.NewV7(); err != nil {
+		return id, nil, nil, fmt.Errorf("new id: %w", err)
+	}
+	encode := func(m map[string]any) ([]byte, error) {
+		if m == nil {
+			return []byte("{}"), nil
+		}
+		return json.Marshal(m)
+	}
+	if b, err = encode(before); err != nil {
+		return id, nil, nil, fmt.Errorf("encode event: %w", err)
+	}
+	if a, err = encode(after); err != nil {
+		return id, nil, nil, fmt.Errorf("encode event: %w", err)
+	}
+	return id, b, a, nil
 }

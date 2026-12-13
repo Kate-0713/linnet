@@ -173,6 +173,9 @@ func render(raw []byte, link string) (message, error) {
 	if strings.HasPrefix(p.Type, "kb.") {
 		return renderArticle(p, link)
 	}
+	if strings.HasPrefix(p.Type, "change_template.") {
+		return renderTemplate(raw, link)
+	}
 	if strings.HasPrefix(p.Type, "change.") {
 		return renderChange(raw, link)
 	}
@@ -291,6 +294,35 @@ func renderChange(raw []byte, link string) (message, error) {
 	return message{Plain: plain, HTML: h}, nil
 }
 
+// renderTemplate is the notice for a template approval event.
+func renderTemplate(raw []byte, link string) (message, error) {
+	p, err := parseChangePayload(raw)
+	if err != nil {
+		return message{}, err
+	}
+	t := p.Data.Template
+	if t.Name == "" {
+		return message{}, outbox.Permanent(fmt.Errorf("payload: no template in %s", p.Type))
+	}
+	lead, tail := p.Type, " by "+p.Data.Actor.DisplayName
+	switch p.Type {
+	case templateAwaitingApproval:
+		lead, tail = "Approval needed for standard change template", " from "+p.Data.Actor.DisplayName
+	case "change_template.approved":
+		lead = "Standard change template approved:"
+	case "change_template.rejected":
+		lead = "Standard change template rejected:"
+	}
+	title := clip(t.Name, 200)
+	plain := lead + " " + title + tail
+	name := "<b>" + html.EscapeString(title) + "</b>"
+	if link != "" {
+		plain += " " + link
+		name = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(link), name)
+	}
+	return message{Plain: plain, HTML: html.EscapeString(lead) + " " + name + html.EscapeString(tail)}, nil
+}
+
 // changes summarises a ticket.updated event's changes.
 func changes(p payload) string {
 	t := p.Data.Ticket
@@ -383,6 +415,9 @@ func (s *Service) deliverMatrix(ctx context.Context, w notifydb.Webhook, e outbo
 			Change struct {
 				Key string `json:"key"`
 			} `json:"change"`
+			Template struct {
+				ID string `json:"id"`
+			} `json:"template"`
 		} `json:"data"`
 	}
 	_ = json.Unmarshal(e.Payload, &probe)
@@ -397,6 +432,11 @@ func (s *Service) deliverMatrix(ctx context.Context, w notifydb.Webhook, e outbo
 	}
 	if key := probe.Data.Change.Key; key != "" {
 		if link, err = s.changeLink(ctx, e.DepartmentID, key); err != nil {
+			return err
+		}
+	}
+	if id := probe.Data.Template.ID; id != "" {
+		if link, err = s.changeLink(ctx, e.DepartmentID, "templates/"+id); err != nil {
 			return err
 		}
 	}

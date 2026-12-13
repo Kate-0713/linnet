@@ -75,6 +75,25 @@ type Decision struct {
 	PlanVersion int64
 }
 
+// check trims the comment; a rejection needs one.
+func (d *Decision) check() error {
+	d.Comment = strings.TrimSpace(d.Comment)
+	switch {
+	case utf8.RuneCountInString(d.Comment) > MaxNoteLen:
+		return validate.FieldErrors{"comment": "at most 2000 characters"}
+	case !d.Approve && d.Comment == "":
+		return validate.FieldErrors{"comment": "say why you're rejecting it"}
+	}
+	return nil
+}
+
+func (d Decision) verdict() Verdict {
+	if d.Approve {
+		return Approved
+	}
+	return Rejected
+}
+
 func verdict(decision *string) Verdict {
 	if decision == nil {
 		return Pending
@@ -158,8 +177,27 @@ func (s *Service) mayApprove(ctx context.Context, q *changesdb.Queries, user, de
 	return !other && err == nil, err
 }
 
+// listRules is what a list of approvers is checked against.
+type listRules struct {
+	dept, raisedBy uuid.UUID
+	rejecters      []changesdb.ListRejectersRow
+	thing          string // what's being approved, for messages
+	ownRefusal     string // why the raiser can't be listed
+}
+
 // checkApprovers validates a list for a change.
 func (s *Service) checkApprovers(ctx context.Context, q *changesdb.Queries, x changesdb.Change, ids []uuid.UUID) ([]uuid.UUID, error) {
+	said, err := q.ListRejecters(ctx, changesdb.ListRejectersParams{ChangeID: x.ID, DepartmentID: x.DepartmentID})
+	if err != nil {
+		return nil, fmt.Errorf("list rejecters: %w", err)
+	}
+	return s.checkList(ctx, q, listRules{
+		dept: x.DepartmentID, raisedBy: x.RaisedBy, rejecters: said, thing: "change",
+		ownRefusal: "whoever raised a change can only approve it when nobody else in the department can",
+	}, ids)
+}
+
+func (s *Service) checkList(ctx context.Context, q *changesdb.Queries, r listRules, ids []uuid.UUID) ([]uuid.UUID, error) {
 	out := make([]uuid.UUID, 0, len(ids))
 	for _, id := range ids {
 		if !slices.Contains(out, id) {
@@ -174,34 +212,30 @@ func (s *Service) checkApprovers(ctx context.Context, q *changesdb.Queries, x ch
 		return nil, bad("at most 10 approvers")
 	}
 	for _, id := range out {
-		ok, err := s.mayApprove(ctx, q, id, x.DepartmentID, x.RaisedBy)
+		ok, err := s.mayApprove(ctx, q, id, r.dept, r.raisedBy)
 		if err != nil {
 			return nil, err
 		}
 		switch {
 		case ok:
-		case id == x.RaisedBy:
-			return nil, bad("whoever raised a change can only approve it when nobody else in the department can")
+		case id == r.raisedBy:
+			return nil, bad(r.ownRefusal)
 		default:
 			return nil, bad("everyone listed must be able to approve changes in this department")
 		}
 	}
 	// Or asking someone else would get round a rejection. One who can no
 	// longer approve can't be held to it.
-	said, err := q.ListRejecters(ctx, changesdb.ListRejectersParams{ChangeID: x.ID, DepartmentID: x.DepartmentID})
-	if err != nil {
-		return nil, fmt.Errorf("list rejecters: %w", err)
-	}
-	for _, r := range said {
-		if slices.Contains(out, r.ActorID) {
+	for _, x := range r.rejecters {
+		if slices.Contains(out, x.ActorID) {
 			continue
 		}
-		ok, err := s.mayApprove(ctx, q, r.ActorID, x.DepartmentID, x.RaisedBy)
+		ok, err := s.mayApprove(ctx, q, x.ActorID, r.dept, r.raisedBy)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			return nil, bad("keep " + r.DisplayName + " on it: whoever has rejected a change stays on it")
+			return nil, bad("keep " + x.DisplayName + " on it: whoever has rejected a " + r.thing + " stays on it")
 		}
 	}
 	return out, nil
@@ -274,12 +308,8 @@ func (s *Service) SetApprovers(ctx context.Context, c Caller, number int64, ids 
 // normal change; one rejection sends it back to Draft. A rejected emergency
 // change stays where it is, and can't be reviewed.
 func (s *Service) Decide(ctx context.Context, c Caller, actor audit.Actor, number int64, d Decision) (Change, error) {
-	d.Comment = strings.TrimSpace(d.Comment)
-	switch {
-	case utf8.RuneCountInString(d.Comment) > MaxNoteLen:
-		return Change{}, validate.FieldErrors{"comment": "at most 2000 characters"}
-	case !d.Approve && d.Comment == "":
-		return Change{}, validate.FieldErrors{"comment": "say why you're rejecting it"}
+	if err := d.check(); err != nil {
+		return Change{}, err
 	}
 	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		q := s.q.WithTx(tx)
@@ -317,11 +347,7 @@ func (s *Service) Decide(ctx context.Context, c Caller, actor audit.Actor, numbe
 		case rows[mine].Decision != nil:
 			return ErrDecided
 		}
-		answer := Rejected
-		if d.Approve {
-			answer = Approved
-		}
-		decided, planVersion := string(answer), x.PlanVersion
+		decided, planVersion := string(d.verdict()), x.PlanVersion
 		now := s.now().UTC().Round(time.Microsecond)
 		n, err := q.SetDecision(ctx, changesdb.SetDecisionParams{
 			ChangeID: x.ID, DepartmentID: c.DepartmentID, ApproverID: c.UserID,
@@ -389,23 +415,32 @@ func (s *Service) Candidates(ctx context.Context, c Caller, number int64) ([]Per
 	if !c.owns(x.RaisedBy) {
 		return nil, ErrForbidden
 	}
-	rows, err := s.q.ListApproverCandidates(ctx, c.DepartmentID)
-	if err != nil {
-		return nil, fmt.Errorf("list candidates: %w", err)
-	}
 	said, err := s.q.ListRejecters(ctx, changesdb.ListRejectersParams{ChangeID: x.ID, DepartmentID: c.DepartmentID})
 	if err != nil {
 		return nil, fmt.Errorf("list rejecters: %w", err)
 	}
+	rejected := make([]uuid.UUID, len(said))
+	for i, r := range said {
+		rejected[i] = r.ActorID
+	}
+	return s.people(ctx, c.DepartmentID, x.RaisedBy, rejected)
+}
+
+// people lists who can approve something raisedBy raised, marking those who
+// have rejected it.
+func (s *Service) people(ctx context.Context, dept, raisedBy uuid.UUID, rejected []uuid.UUID) ([]Person, error) {
+	rows, err := s.q.ListApproverCandidates(ctx, dept)
+	if err != nil {
+		return nil, fmt.Errorf("list candidates: %w", err)
+	}
 	out := []Person{}
 	for _, u := range rows {
-		ok, err := s.mayApprove(ctx, s.q, u.ID, c.DepartmentID, x.RaisedBy)
+		ok, err := s.mayApprove(ctx, s.q, u.ID, dept, raisedBy)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			required := slices.ContainsFunc(said, func(r changesdb.ListRejectersRow) bool { return r.ActorID == u.ID })
-			out = append(out, Person{ID: u.ID, Name: u.DisplayName, Required: required})
+			out = append(out, Person{ID: u.ID, Name: u.DisplayName, Required: slices.Contains(rejected, u.ID)})
 		}
 	}
 	return out, nil

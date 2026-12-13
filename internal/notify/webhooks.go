@@ -41,6 +41,7 @@ var EventTypes = []string{
 	"ticket.created", "ticket.updated", "ticket.assigned", "ticket.message_added",
 	"sla.warning", "sla.breached", "kb.published", "kb.updated",
 	"change.awaiting_approval", "change.approved", "change.rejected",
+	"change_template.awaiting_approval", "change_template.approved", "change_template.rejected",
 }
 
 // internalOnly are event types that are always internal, so a public
@@ -48,6 +49,7 @@ var EventTypes = []string{
 var internalOnly = []string{
 	"sla.warning", "sla.breached",
 	"change.awaiting_approval", "change.approved", "change.rejected",
+	"change_template.awaiting_approval", "change_template.approved", "change_template.rejected",
 }
 
 // MaxWebhooks bounds a department's webhooks.

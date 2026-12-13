@@ -56,6 +56,9 @@ func ParseRule(rule string, loc *time.Location, start time.Time) (*Rule, error) 
 	return &Rule{r: r, loc: loc}, nil
 }
 
+// hourly reports whether the rule repeats by the hour.
+func (r *Rule) hourly() bool { return r.r.OrigOptions.Freq == rrule.HOURLY }
+
 // After returns the first occurrence strictly after t.
 func (r *Rule) After(t time.Time) (time.Time, bool) {
 	next := r.r.After(t, false)

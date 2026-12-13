@@ -26,7 +26,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -38,7 +37,6 @@ import (
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/alerts"
 	"github.com/kate-0713/linnet/internal/api"
-	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/backup"
 	"github.com/kate-0713/linnet/internal/backupjob"
@@ -57,6 +55,7 @@ import (
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
+	"github.com/kate-0713/linnet/internal/storage"
 	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/tokens"
@@ -189,16 +188,20 @@ func run(args []string, log *slog.Logger) error {
 	slaSvc := sla.NewService(db, nil)
 	ticketSvc.SetSLA(slaSvc)
 	go slaSvc.Run(ctx, log)
-	attDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "attachments"))
+	// Seals stored secrets (webhooks, Matrix, SMTP, IMAP, S3).
+	box, err := secretbox.New(cfg.SecretKey)
 	if err != nil {
 		return err
 	}
-	attStore, err := attachments.NewFS(attDir)
+	// Attachments: the data directory or a bucket (ADR 31). Resumes a
+	// move that a restart interrupted.
+	storageSvc := storage.New(db, box, cfg.SecretKey, cfg.DataDir, log)
+	attStore, err := storageSvc.Open(ctx)
 	if err != nil {
 		return err
 	}
+	defer storageSvc.Close()
 	ticketSvc.SetStore(attStore)
-	log.Info("attachments directory", "path", attDir)
 	tokenSvc := tokens.NewService(db, nil)
 	idemSvc := idempotency.NewService(db, nil)
 	go purgeExpired(ctx, authSvc, accSvc, ssoSvc, tokenSvc, idemSvc, log)
@@ -207,11 +210,6 @@ func run(args []string, log *slog.Logger) error {
 	recurringSvc := recurring.NewService(db, ticketSvc, rbacStore, nil, log)
 	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
 	go runSchedules(ctx, recurringSvc, log)
-	// Seals stored secrets (webhooks, Matrix, SMTP, IMAP, S3).
-	box, err := secretbox.New(cfg.SecretKey)
-	if err != nil {
-		return err
-	}
 	// Scheduled backups (ADR 30), set up in the admin UI.
 	backupSvc := backupjob.NewService(db, box, backupjob.Config{
 		DataDir: cfg.DataDir, Version: version, SecretKey: cfg.SecretKey,
@@ -259,6 +257,7 @@ func run(args []string, log *slog.Logger) error {
 		Release:        releaseChecker,
 		Updater:        updater,
 		Backups:        backupSvc,
+		Storage:        storageSvc,
 		Settings:       settingsSvc,
 		Metrics:        metricsReg,
 		MetricsHandler: metricsHandler,

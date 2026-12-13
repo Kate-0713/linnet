@@ -54,7 +54,7 @@ func TestSQLCOverrides(t *testing.T) {
 		got := overrides[name]
 		isID := col == "id" || strings.HasSuffix(col, "_id") || col == "created_by"
 		switch {
-		case (table == "instance_settings" || table == "backup_schedule") && col == "id": // singletons
+		case (table == "instance_settings" || table == "backup_schedule" || table == "attachment_storage") && col == "id": // singletons
 		case !notNull && isID:
 			if !strings.Contains(got, "NullUUID") {
 				t.Errorf("%s is a nullable ID: sqlc.yaml needs a uuid.NullUUID override, has %q", name, got)

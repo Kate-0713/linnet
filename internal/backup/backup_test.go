@@ -232,6 +232,27 @@ func TestBackupCountsMissingFiles(t *testing.T) {
 	}
 }
 
+// With attachments in a bucket (ADR 31) the archive is the database only.
+func TestBackupWithAttachmentsInABucket(t *testing.T) {
+	s := seed(t)
+	if _, err := s.db.ExecContext(ctx, `UPDATE attachment_storage SET backend = 's3'`); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	res, err := Create(ctx, s.dir, "dev", &buf)
+	if err != nil || res.AttachmentStore != "s3" || res.Attachments != 0 || res.Missing != 0 {
+		t.Fatalf("backup = %+v, %v", res, err)
+	}
+	dst := filepath.Join(t.TempDir(), "r")
+	rres, err := Restore(ctx, dst, &buf, Options{})
+	if err != nil || rres.Missing != 0 || rres.AttachmentStore != "s3" {
+		t.Fatalf("restore = %+v, %v", rres, err)
+	}
+	if got := listDir(t, dst); !slices.Equal(got, []string{"attachments", "linnet.db", "linnet.lock"}) {
+		t.Fatalf("restored %v", got)
+	}
+}
+
 // entry is one tar entry for a hand-made archive.
 type entry struct {
 	name     string

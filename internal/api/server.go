@@ -30,6 +30,7 @@ import (
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
+	"github.com/kate-0713/linnet/internal/storage"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/tokens"
 	"github.com/kate-0713/linnet/internal/update"
@@ -59,6 +60,7 @@ type Deps struct {
 	Release     *release.Checker
 	Updater     *update.Updater
 	Backups     *backupjob.Service
+	Storage     *storage.Service
 	// Metrics, if set, counts requests and serves /metrics (ADR 27).
 	Metrics        *metrics.Registry
 	MetricsHandler http.Handler
@@ -213,6 +215,12 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.admin("POST /api/v1/settings/backups/test", bkh.test, op{Summary: "Write and delete a test file at each backup destination", Resp: backupTestJSON{}})
 	rt.admin("POST /api/v1/backups/run", bkh.run, op{Summary: "Back up now to the configured destinations", Description: "Runs in the background; follow it with GET /backups/runs.", Status: http.StatusAccepted, Errors: []int{http.StatusConflict}})
 	rt.admin("GET /api/v1/backups/runs", bkh.runs, op{Summary: "Recent backup runs (newest 30)", Resp: listOf(backupRunJSON{})})
+	sth := &storageHandlers{svc: d.Storage, log: d.Log}
+	rt.admin("GET /api/v1/settings/storage", sth.get, op{Summary: "Where attachments are stored", Resp: storageJSON{}})
+	rt.admin("PUT /api/v1/settings/storage", sth.put, op{Summary: "Set up the attachments bucket", Description: "While attachments are in the bucket only the access key and secret may change: move them back to the server to use another bucket.", Body: storageRequest{}, Resp: storageJSON{}, Errors: []int{http.StatusConflict}})
+	rt.admin("POST /api/v1/settings/storage/test", sth.test, op{Summary: "Write, read back and delete an encrypted test file in the bucket", Resp: storageTestJSON{}})
+	rt.admin("POST /api/v1/settings/storage/move", sth.move, op{Summary: "Copy every attachment to the other store, then switch to it", Description: "Runs in the background; follow it with GET /settings/storage. Uploads meanwhile go to both stores. The old copies are left in place.", Body: storageMoveRequest{}, Resp: storageJSON{}, Status: http.StatusAccepted, Errors: []int{http.StatusConflict}})
+	rt.admin("POST /api/v1/settings/storage/move/stop", sth.stop, op{Summary: "Stop a move; attachments stay where they were", Resp: storageJSON{}})
 	rt.admin("GET /api/v1/settings/metrics", sh.metrics, op{Summary: "Whether Prometheus metrics are on", Resp: metricsSettingsJSON{}})
 	rt.admin("POST /api/v1/settings/metrics/token", sh.rotateMetricsToken, op{Summary: "Turn metrics on, or replace the scrape token", Description: "The old token stops working at once. The new one is in the response, once.", Resp: metricsTokenJSON{}})
 	rt.admin("DELETE /api/v1/settings/metrics/token", sh.disableMetrics, op{Summary: "Turn metrics off: /metrics answers 404"})

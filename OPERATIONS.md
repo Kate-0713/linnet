@@ -5,12 +5,12 @@ Everything Linnet stores is in one directory, `LINNET_DATA_DIR`:
 | Path            | What                                                    |
 |-----------------|---------------------------------------------------------|
 | `linnet.db`     | The SQLite database, with `-wal` and `-shm` beside it while running |
-| `attachments/`  | Uploaded files, named by ID                             |
+| `attachments/`  | Uploaded files, named by ID (unless they're in a bucket: see below) |
 | `linnet.lock`   | Held while Linnet runs, so a second copy can't start    |
 
 The only other thing to keep is the **secret key** (`LINNET_SECRET_KEY`).
-It encrypts TOTP and identity-provider secrets in the database, so a backup
-can't be used without it.
+It encrypts TOTP and identity-provider secrets in the database, and
+attachments kept in a bucket, so a backup can't be used without it.
 
 ## Storage: use a local disk
 
@@ -22,6 +22,38 @@ warning for FUSE and 9p mounts, where it can't tell what's underneath.
 
 Local disks, RAID, LVM, ZFS, a VM's virtual disk and a Docker volume on the
 host's disk are all fine. A Docker volume backed by an NFS driver is not.
+
+## Attachments in an S3 bucket
+
+Attachments can live in an S3-compatible bucket (AWS S3, Backblaze B2,
+Cloudflare R2, Wasabi, MinIO…) instead of `attachments/`. Set it up in
+**Administration → Attachment storage**: enter the bucket, test it, then
+**Move attachments to the bucket**.
+
+- The move copies every file in the background, then switches over. Linnet
+  keeps serving: files are read from the old place until the copy is done,
+  and uploads meanwhile go to both. A restart carries on where it left off;
+  **Stop** leaves everything where it was.
+- The old files are kept. Delete them yourself once you're happy.
+- **Move attachments back to this server** reverses it. While files are in
+  the bucket, only its keys can be changed; to use another bucket, move them
+  back first.
+- Linnet encrypts each file (AES-256-GCM, a key derived from
+  `LINNET_SECRET_KEY` and the file's ID) before it leaves the server: the
+  provider sees only sizes and IDs. **Without the secret key the files
+  can't be read.** Uploads are encrypted in `attachments-staging/` in the
+  data directory before they're sent.
+- Give the key access to this bucket only (list, read, write, delete). Use
+  a different bucket, or at least a different key, from the backups one.
+
+**Backups then hold the database only**: the archive's manifest says
+`"attachment_store": "s3"`. Turn on the bucket's versioning (or
+replication) so that deleted and overwritten files can be recovered; a
+lifecycle rule can expire old versions after, say, 90 days. A restore
+points Linnet back at the same bucket. If you restore an older backup,
+files deleted since then show as missing until you restore their earlier
+versions in the bucket (the object key is the attachment ID, under
+`<folder>/<first 2>/<next 2>/`).
 
 ## With Docker Compose
 
@@ -44,7 +76,8 @@ cookies are marked Secure.
 `linnet backup` writes one `.tar.gz` file containing:
 
 - a consistent copy of the database, taken with SQLite's `VACUUM INTO`;
-- every attachment file the database refers to;
+- every attachment file the database refers to (none when attachments are
+  in a bucket: see above);
 - a manifest recording the Linnet and schema versions.
 
 The backup runs while Linnet keeps serving. It doesn't block writes for

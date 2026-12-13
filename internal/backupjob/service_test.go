@@ -23,6 +23,7 @@ import (
 	"github.com/kate-0713/linnet/internal/backupjob"
 	"github.com/kate-0713/linnet/internal/secretbox"
 	"github.com/kate-0713/linnet/internal/store"
+	"github.com/kate-0713/linnet/internal/testutil/fakes3"
 	"github.com/kate-0713/linnet/internal/validate"
 )
 
@@ -34,7 +35,7 @@ type world struct {
 	svc    *backupjob.Service
 	data   string
 	key    []byte
-	s3     *fakeS3
+	s3     *fakes3.Server
 	admin  audit.Actor
 	mu     sync.Mutex
 	now    time.Time
@@ -56,7 +57,7 @@ func newWorld(t *testing.T) *world {
 	london, _ := time.LoadLocation("Europe/London")
 	w := &world{t: t, db: db, data: data, key: []byte(strings.Repeat("s", 48)), admin: audit.Actor{Username: "admin"},
 		now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC), london: london}
-	w.s3 = newFakeS3(t, "backups")
+	w.s3 = fakes3.New(t, "backups")
 	w.svc = backupjob.NewService(db, box, backupjob.Config{
 		DataDir: data, Version: "v9.9.9", SecretKey: w.key, Log: slog.New(slog.DiscardHandler),
 		Location: func(context.Context) (*time.Location, error) { return london, nil },
@@ -112,8 +113,8 @@ func TestRunToDirectoryAndBucket(t *testing.T) {
 	if lines, ok, err := w.svc.Test(ctx); err != nil || !ok {
 		t.Fatalf("test: %v %v %v", lines, ok, err)
 	}
-	if len(w.s3.keys()) != 0 {
-		t.Errorf("the test left %v", w.s3.keys())
+	if len(w.s3.Keys()) != 0 {
+		t.Errorf("the test left %v", w.s3.Keys())
 	}
 
 	for range 3 {
@@ -135,11 +136,11 @@ func TestRunToDirectoryAndBucket(t *testing.T) {
 	if got := w.entries(raw); len(got) < 2 || got[0] != "linnet.db" {
 		t.Errorf("plain archive: %v", got)
 	}
-	keys := w.s3.keys()
+	keys := w.s3.Keys()
 	if len(keys) != 2 || keys[1] != "linnet/linnet-backup-20261213T140000Z.tar.gz.age" {
 		t.Fatalf("bucket: %v", keys)
 	}
-	obj := w.s3.get(keys[1])
+	obj := w.s3.Get(keys[1])
 	if !bytes.HasPrefix(obj, []byte("age-encryption.org/v1\n")) {
 		t.Fatal("the bucket copy isn't encrypted")
 	}
@@ -171,7 +172,7 @@ func TestRunFailures(t *testing.T) {
 	if _, err := w.svc.Save(ctx, w.admin, w.input(dir)); err != nil {
 		t.Fatal(err)
 	}
-	w.s3.fail = "AccessDenied"
+	w.s3.Fail("AccessDenied")
 	run, err := w.svc.RunNow(ctx, "manual")
 	if err != nil {
 		t.Fatal(err)

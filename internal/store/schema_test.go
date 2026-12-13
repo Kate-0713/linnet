@@ -104,7 +104,7 @@ func TestSchemaConventions(t *testing.T) {
 
 	t.Run("IDs are checked TEXT", func(t *testing.T) {
 		for _, c := range cols {
-			if c.name != "id" || c.table == "instance_settings" || c.table == "backup_schedule" { // singletons
+			if c.name != "id" || c.table == "instance_settings" || c.table == "backup_schedule" || c.table == "attachment_storage" { // singletons
 				continue
 			}
 			if c.typ != "TEXT" || !strings.Contains(c.sql, "CHECK (length(id) = 36)") {
@@ -129,8 +129,8 @@ func TestSchemaConventions(t *testing.T) {
 		}
 	})
 
-	if len(tables) != 43 {
-		t.Errorf("%d tables, want 43", len(tables))
+	if len(tables) != 44 {
+		t.Errorf("%d tables, want 44", len(tables))
 	}
 }
 

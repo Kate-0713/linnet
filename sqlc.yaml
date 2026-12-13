@@ -48,6 +48,8 @@ sql:
           - {column: mailboxes.authserv_id, go_type: string}
           - column: backup_schedule.id
             go_type: int64
+          - column: attachment_storage.id
+            go_type: int64
 
           # Nullable IDs.
           - {column: account_tokens.created_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -118,6 +120,8 @@ sql:
           - {column: mailboxes.active, go_type: bool}
           - {column: alert_sources.active, go_type: bool}
           - {column: instance_settings.release_check, go_type: bool}
+          - {column: attachment_storage.move_started_at, go_type: {type: time.Time, pointer: true}}
+          - {column: attachment_storage.move_finished_at, go_type: {type: time.Time, pointer: true}}
           - {column: backup_schedule.enabled, go_type: bool}
           - {column: backup_schedule.dir_enabled, go_type: bool}
           - {column: backup_schedule.dir_encrypt, go_type: bool}
@@ -310,5 +314,14 @@ sql:
       go:
         package: backupjobdb
         out: internal/backupjob/backupjobdb
+        emit_pointers_for_null_types: true
+        overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/storage/queries.sql
+    gen:
+      go:
+        package: storagedb
+        out: internal/storage/storagedb
         emit_pointers_for_null_types: true
         overrides: *overrides

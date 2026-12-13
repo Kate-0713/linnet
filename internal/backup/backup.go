@@ -49,6 +49,10 @@ type Manifest struct {
 	SchemaVersion int64     `json:"schema_version"`
 	CreatedAt     time.Time `json:"created_at"`
 	Attachments   int       `json:"attachments"`
+	// AttachmentStore is "s3" when attachments live in a bucket (ADR 31):
+	// then the archive holds the database only, and the bucket keeps the
+	// files (with its own versioning or replication).
+	AttachmentStore string `json:"attachment_store,omitempty"`
 }
 
 // Result reports what a backup or restore did.
@@ -79,6 +83,10 @@ func Create(ctx context.Context, dataDir, version string, w io.Writer) (Result, 
 	if err != nil {
 		return Result{}, fmt.Errorf("check snapshot: %w", err)
 	}
+	inBucket, err := attachmentsInBucket(ctx, snap)
+	if err != nil {
+		return Result{}, err
+	}
 	// Only the files the snapshot refers to. Files are written before
 	// their rows commit, so taking the snapshot first means every one of
 	// them was on disk when it was taken.
@@ -86,11 +94,17 @@ func Create(ctx context.Context, dataDir, version string, w io.Writer) (Result, 
 	if err != nil {
 		return Result{}, err
 	}
+	if inBucket {
+		ids = nil
+	}
 
 	res := Result{Manifest: Manifest{
 		Format: Format, LinnetVersion: version, SchemaVersion: schema,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 	}}
+	if inBucket {
+		res.AttachmentStore = "s3"
+	}
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 	if err := writeFile(tw, databaseName, snap); err != nil {
@@ -126,6 +140,23 @@ func Create(ctx context.Context, dataDir, version string, w io.Writer) (Result, 
 		return Result{}, fmt.Errorf("write archive: %w", err)
 	}
 	return res, nil
+}
+
+// attachmentsInBucket reports whether the snapshot keeps its attachments
+// in a bucket. Schemas from before ADR 31 have no such table: on disk.
+func attachmentsInBucket(ctx context.Context, db string) (bool, error) {
+	var backend string
+	err := store.QueryFile(ctx, db, func(d *sql.DB) error {
+		var n int
+		if err := d.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachment_storage'`).Scan(&n); err != nil || n == 0 {
+			return err
+		}
+		return d.QueryRowContext(ctx, `SELECT backend FROM attachment_storage WHERE id = 1`).Scan(&backend)
+	})
+	if err != nil {
+		return false, fmt.Errorf("attachment storage: %w", err)
+	}
+	return backend == "s3", nil
 }
 
 func attachmentIDs(ctx context.Context, db string) ([]uuid.UUID, error) {

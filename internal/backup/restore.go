@@ -86,10 +86,16 @@ func Restore(ctx context.Context, dataDir string, r io.Reader, opts Options) (Re
 	if err != nil {
 		return Result{}, err
 	}
+	if m.AttachmentStore == "s3" {
+		ids = nil // in the bucket, not the archive
+	}
 	for _, id := range ids {
 		if _, err := os.Stat(attachmentPath(stage, id)); err != nil {
 			res.Missing++
 		}
+	}
+	if err := os.MkdirAll(filepath.Join(stage, attachmentsName), 0o750); err != nil {
+		return res, err
 	}
 
 	// Set aside what's there, then move the new data in. The database's

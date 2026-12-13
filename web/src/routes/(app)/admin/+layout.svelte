@@ -20,6 +20,7 @@
 			{ href: '/admin/providers', label: 'Sign-in providers' },
 			{ href: '/admin/departments', label: 'Departments' },
 			{ href: '/admin/calendars', label: 'Business hours' },
+			{ href: '/admin/storage', label: 'Attachment storage' },
 			{ href: '/admin/backups', label: 'Backups' },
 			{ href: '/admin/general', label: 'General' }
 		]}

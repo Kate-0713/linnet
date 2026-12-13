@@ -23,7 +23,6 @@ import (
 
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/alerts"
-	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/backupjob"
 	"github.com/kate-0713/linnet/internal/departments"
@@ -39,6 +38,7 @@ import (
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
+	"github.com/kate-0713/linnet/internal/storage"
 	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/tickets"
@@ -111,12 +111,6 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	upd := update.New("v1.0.0", rel, t.TempDir(), nil, func() {}, log)
 	upd.Install = "container"
 	ts.SetTimezone(st.Location)
-	attDir := t.TempDir()
-	attStore, err := attachments.NewFS(attDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ts.SetStore(attStore)
 	ssoSvc, err := sso.NewService(pool, []byte("0123456789abcdef0123456789abcdef"), log)
 	if err != nil {
 		t.Fatal(err)
@@ -128,13 +122,23 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 		t.Fatal(err)
 	}
 	notifySvc := notify.NewService(pool, box, st.PrivateDestinations, now)
+	// Attachments go through the storage service, as in main (ADR 31).
+	dataDir := t.TempDir()
+	attDir := filepath.Join(dataDir, "attachments")
+	storageSvc := storage.New(pool, box, []byte("0123456789abcdef0123456789abcdef0123456789abcdef"), dataDir, log)
+	attStore, err := storageSvc.Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(storageSvc.Close)
+	ts.SetStore(attStore)
 	ts.SetSLA(slaSvc)
 	rec := recurring.NewService(pool, ts, store, now, log)
 	rec.SetDefaultTimezone(st.Location)
 	inb := inbound.NewService(pool, box, st.PrivateDestinations, inbound.Deps{Tickets: ts, Accounts: acc, Members: departments.NewService(pool, now), Perms: store}, now)
 	h := NewHandler(Deps{DB: pool, Inbound: inb, Alerts: alerts.NewService(pool, ts, now), Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
 		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, Tokens: tokens.NewService(pool, now), Idempotency: idempotency.NewService(pool, now), SecureCookies: tls, Log: log,
-		Release: rel, Updater: upd,
+		Release: rel, Updater: upd, Storage: storageSvc,
 		Backups: backupjob.NewService(pool, box, backupjob.Config{DataDir: filepath.Dir(pool.Path()), Version: "v1.0.0", SecretKey: []byte("0123456789abcdef0123456789abcdef0123456789abcdef"), Location: st.Location, Log: log}),
 		Metrics: reg, MetricsHandler: &metrics.Handler{Registry: reg, Queries: metricsdb.New(pool), DBSize: pool.Size, Check: st.MetricsCheck, Log: log}})
 	if extra != nil {

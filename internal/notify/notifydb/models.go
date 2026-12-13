@@ -79,6 +79,26 @@ type Attachment struct {
 	UpdatedAt    time.Time
 }
 
+type AttachmentStorage struct {
+	ID             int64
+	Backend        string
+	S3Endpoint     string
+	S3Region       string
+	S3Bucket       string
+	S3Prefix       string
+	S3AccessKey    string
+	S3SecretKey    []byte
+	MoveState      string
+	MoveTo         string
+	MoveDone       int64
+	MoveTotal      int64
+	MoveMissing    int64
+	MoveError      string
+	MoveStartedAt  *time.Time
+	MoveFinishedAt *time.Time
+	UpdatedAt      time.Time
+}
+
 type AuditLog struct {
 	ID            uuid.UUID
 	ActorID       uuid.NullUUID

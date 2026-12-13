@@ -20,8 +20,8 @@ import (
 // ErrTooLarge means a file exceeded the size limit.
 var ErrTooLarge = errors.New("attachments: file too large")
 
-// Store keeps attachment bytes, keyed by attachment ID. FS is the only
-// implementation for now; an S3-compatible one fits the same interface.
+// Store keeps attachment bytes, keyed by attachment ID: FS on the local
+// disk, S3 in a bucket (ADR 31), Switch while moving between them.
 type Store interface {
 	// Put writes r under key, refusing more than maxBytes. It returns the
 	// size and SHA-256. A failed Put leaves nothing behind.
@@ -34,6 +34,8 @@ type Store interface {
 	Walk(fn func(key uuid.UUID, mod time.Time) error) error
 	// PurgeTemp removes abandoned partial uploads older than age.
 	PurgeTemp(age time.Duration) (int, error)
+	// Has reports whether a file is stored.
+	Has(key uuid.UUID) (bool, error)
 }
 
 // FS stores files under a directory as <root>/<k[0:2]>/<k[2:4]>/<key>,
@@ -133,7 +135,19 @@ func (f *FS) Walk(fn func(key uuid.UUID, mod time.Time) error) error {
 
 // PurgeTemp removes temp files older than age, left by a crash mid-upload.
 func (f *FS) PurgeTemp(age time.Duration) (int, error) {
-	dir := filepath.Join(f.root, "tmp")
+	return purgeDir(filepath.Join(f.root, "tmp"), age)
+}
+
+// Has reports whether the file is stored.
+func (f *FS) Has(key uuid.UUID) (bool, error) {
+	_, err := os.Stat(f.path(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func purgeDir(dir string, age time.Duration) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, err

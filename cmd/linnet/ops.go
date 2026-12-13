@@ -98,6 +98,9 @@ func runBackup(ctx context.Context, args []string, lookup func(string) (string, 
 
 func logBackup(log *slog.Logger, dst string, res backup.Result) {
 	log.Info("backup written", "file", dst, "schema_version", res.SchemaVersion, "attachments", res.Attachments)
+	if res.AttachmentStore == "s3" {
+		log.Info("attachments are in the S3 bucket and aren't in the backup: the bucket's versioning keeps them")
+	}
 	if res.Missing > 0 {
 		log.Warn("attachments recorded in the database had no file and aren't in the backup", "count", res.Missing)
 	}
@@ -145,6 +148,9 @@ func runRestore(ctx context.Context, args []string, lookup func(string) (string,
 	}
 	log.Info("backup restored", "created_at", res.CreatedAt, "linnet_version", res.LinnetVersion,
 		"schema_version", res.SchemaVersion, "attachments", res.Attachments)
+	if res.AttachmentStore == "s3" {
+		log.Info("attachments are read from the S3 bucket set up in this backup: LINNET_SECRET_KEY must be the one they were encrypted with")
+	}
 	if res.Missing > 0 {
 		log.Warn("attachments recorded in the database have no file", "count", res.Missing)
 	}

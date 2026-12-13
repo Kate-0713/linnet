@@ -159,11 +159,13 @@ func (h *slaHandlers) remove(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type policyOrderRequest struct {
+	IDs []uuid.UUID `json:"ids"`
+}
+
 // PUT /api/v1/departments/{dept}/sla-policies/order  {ids: [...]}
 func (h *slaHandlers) reorder(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		IDs []uuid.UUID `json:"ids"`
-	}
+	var in policyOrderRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}

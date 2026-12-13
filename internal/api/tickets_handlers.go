@@ -49,10 +49,10 @@ type ticketJSON struct {
 	Title              string      `json:"title"`
 	DescriptionMD      string      `json:"description_md"`
 	DescriptionHTML    string      `json:"description_html"`
-	Status             string      `json:"status"`
-	Impact             string      `json:"impact"`
-	Urgency            string      `json:"urgency"`
-	Priority           string      `json:"priority"`
+	Status             string      `json:"status" enum:"new,open,waiting_requester,waiting_third_party,resolved,closed"`
+	Impact             string      `json:"impact" enum:"high,medium,low"`
+	Urgency            string      `json:"urgency" enum:"high,medium,low"`
+	Priority           string      `json:"priority" enum:"critical,high,medium,low,planning"`
 	PriorityOverridden bool        `json:"priority_overridden"`
 	DueAt              *time.Time  `json:"due_at"`
 	Requester          personJSON  `json:"requester"`
@@ -161,7 +161,7 @@ type messageJSON struct {
 	Author      personJSON       `json:"author"`
 	BodyMD      string           `json:"body_md"`
 	BodyHTML    string           `json:"body_html"`
-	Visibility  string           `json:"visibility"`
+	Visibility  string           `json:"visibility" enum:"public,internal"`
 	Attachments []attachmentJSON `json:"attachments"`
 	CreatedAt   time.Time        `json:"created_at"`
 }
@@ -209,20 +209,22 @@ func (h *ticketsHandlers) writeError(w http.ResponseWriter, err error, op string
 	}
 }
 
+type createTicketRequest struct {
+	Title       string      `json:"title"`
+	Description string      `json:"description_md,omitempty" doc:"Markdown"`
+	RequesterID *uuid.UUID  `json:"requester_id"`
+	AssigneeID  *uuid.UUID  `json:"assignee_id"`
+	Impact      string      `json:"impact,omitempty" enum:"high,medium,low" doc:"default medium"`
+	Urgency     string      `json:"urgency,omitempty" enum:"high,medium,low" doc:"default medium"`
+	Priority    *string     `json:"priority" enum:"critical,high,medium,low,planning" doc:"overrides the impact × urgency matrix; needs ticket.update"`
+	DueAt       *time.Time  `json:"due_at"`
+	CategoryID  *uuid.UUID  `json:"category_id"`
+	TagIDs      []uuid.UUID `json:"tag_ids"` // staff only
+}
+
 // POST /api/v1/departments/{dept}/tickets
 func (h *ticketsHandlers) create(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Title       string      `json:"title"`
-		Description string      `json:"description_md"`
-		RequesterID *uuid.UUID  `json:"requester_id"`
-		AssigneeID  *uuid.UUID  `json:"assignee_id"`
-		Impact      string      `json:"impact"`
-		Urgency     string      `json:"urgency"`
-		Priority    *string     `json:"priority"`
-		DueAt       *time.Time  `json:"due_at"`
-		CategoryID  *uuid.UUID  `json:"category_id"`
-		TagIDs      []uuid.UUID `json:"tag_ids"` // staff only
-	}
+	var in createTicketRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -373,13 +375,15 @@ func (h *ticketsHandlers) views(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+type createViewRequest struct {
+	Name   string `json:"name"`
+	Query  string `json:"query"`
+	Shared bool   `json:"shared"`
+}
+
 // POST /api/v1/departments/{dept}/views  {name, query, shared?}
 func (h *ticketsHandlers) createView(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Name   string `json:"name"`
-		Query  string `json:"query"`
-		Shared bool   `json:"shared"`
-	}
+	var in createViewRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -391,16 +395,18 @@ func (h *ticketsHandlers) createView(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toViewJSON(v))
 }
 
+type updateViewRequest struct {
+	Name  *string `json:"name"`
+	Query *string `json:"query"`
+}
+
 // PATCH /api/v1/departments/{dept}/views/{id}  {name?, query?}
 func (h *ticketsHandlers) updateView(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	var in struct {
-		Name  *string `json:"name"`
-		Query *string `json:"query"`
-	}
+	var in updateViewRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -442,6 +448,19 @@ func (h *ticketsHandlers) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toTicketJSON(t))
 }
 
+type updateTicketRequest struct {
+	Title       *string             `json:"title"`
+	Description *string             `json:"description_md"`
+	Status      *string             `json:"status" enum:"new,open,waiting_requester,waiting_third_party,resolved,closed"`
+	Impact      *string             `json:"impact" enum:"high,medium,low"`
+	Urgency     *string             `json:"urgency" enum:"high,medium,low"`
+	Priority    optional[string]    `json:"priority" enum:"critical,high,medium,low,planning" doc:"null returns to the impact × urgency matrix"`
+	DueAt       optional[time.Time] `json:"due_at"`
+	AssigneeID  optional[uuid.UUID] `json:"assignee_id"`
+	CategoryID  optional[uuid.UUID] `json:"category_id"`
+	TagIDs      *[]uuid.UUID        `json:"tag_ids"` // the full set
+}
+
 // PATCH /api/v1/departments/{dept}/tickets/{number}
 //
 // Send only the fields to change. due_at, assignee_id and category_id
@@ -452,18 +471,7 @@ func (h *ticketsHandlers) update(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in struct {
-		Title       *string             `json:"title"`
-		Description *string             `json:"description_md"`
-		Status      *string             `json:"status"`
-		Impact      *string             `json:"impact"`
-		Urgency     *string             `json:"urgency"`
-		Priority    optional[string]    `json:"priority"`
-		DueAt       optional[time.Time] `json:"due_at"`
-		AssigneeID  optional[uuid.UUID] `json:"assignee_id"`
-		CategoryID  optional[uuid.UUID] `json:"category_id"`
-		TagIDs      *[]uuid.UUID        `json:"tag_ids"` // the full set
-	}
+	var in updateTicketRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -565,10 +573,17 @@ func (h *ticketsHandlers) addMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setTicketETag(w, t)
-	writeJSON(w, http.StatusCreated, struct {
-		Message messageJSON `json:"message"`
-		Ticket  ticketJSON  `json:"ticket"`
-	}{toMessageJSON(m), toTicketJSON(t)})
+	writeJSON(w, http.StatusCreated, messageCreatedJSON{toMessageJSON(m), toTicketJSON(t)})
+}
+
+type ticketEventJSON struct {
+	ID         string         `json:"id"`
+	Type       string         `json:"type"`
+	Actor      *personJSON    `json:"actor"`
+	Visibility string         `json:"visibility" enum:"public,internal"`
+	Before     map[string]any `json:"before"`
+	After      map[string]any `json:"after"`
+	CreatedAt  time.Time      `json:"created_at"`
 }
 
 // GET /api/v1/departments/{dept}/tickets/{number}/events
@@ -589,18 +604,9 @@ func (h *ticketsHandlers) events(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "list events")
 		return
 	}
-	type eventJSON struct {
-		ID         string         `json:"id"`
-		Type       string         `json:"type"`
-		Actor      *personJSON    `json:"actor"`
-		Visibility string         `json:"visibility"`
-		Before     map[string]any `json:"before"`
-		After      map[string]any `json:"after"`
-		CreatedAt  time.Time      `json:"created_at"`
-	}
-	out := make([]eventJSON, len(evs))
+	out := make([]ticketEventJSON, len(evs))
 	for i, e := range evs {
-		out[i] = eventJSON{ID: e.ID.String(), Type: e.Type, Visibility: string(e.Visibility), Before: e.Before, After: e.After, CreatedAt: e.CreatedAt.UTC()}
+		out[i] = ticketEventJSON{ID: e.ID.String(), Type: e.Type, Visibility: string(e.Visibility), Before: e.Before, After: e.After, CreatedAt: e.CreatedAt.UTC()}
 		if e.Actor != nil {
 			p := toPersonJSON(*e.Actor)
 			out[i].Actor = &p

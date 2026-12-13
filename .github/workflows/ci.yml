@@ -40,6 +40,14 @@ jobs:
       # Fails if generated code is stale: run `make generate` and commit.
       - run: sqlc diff
 
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The committed document must be a valid OpenAPI 3.1 document. That
+      # it's current is checked by go test (TestOpenAPIDocumentIsCurrent).
+      - run: pipx run --spec openapi-spec-validator openapi-spec-validator api/openapi.json
+
   test:
     runs-on: ubuntu-latest
     steps:

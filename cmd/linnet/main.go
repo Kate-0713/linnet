@@ -7,6 +7,7 @@
 //	linnet migrate                    run migrations and exit
 //	linnet backup [FILE | -]          write a backup archive (safe while serving)
 //	linnet restore [--force] FILE | - restore a backup archive (Linnet must be stopped)
+//	linnet openapi                    print the API's OpenAPI 3.1 document
 //	linnet healthcheck                exit 0 if the local server is ready
 //	linnet version                    print the version and exit
 //
@@ -79,9 +80,11 @@ func run(args []string, log *slog.Logger) error {
 		return runRestore(ctx, args[1:], os.LookupEnv, os.Stdin, log)
 	case "healthcheck":
 		return runHealthcheck(ctx, os.LookupEnv)
+	case "openapi":
+		return runOpenAPI(os.Stdout)
 	case "serve", "migrate":
 	default:
-		return fmt.Errorf("unknown command %q (want serve, migrate, backup, restore, healthcheck or version)", cmd)
+		return fmt.Errorf("unknown command %q (want serve, migrate, backup, restore, healthcheck, openapi or version)", cmd)
 	}
 
 	cfg, err := config.FromEnv(os.LookupEnv)
@@ -192,6 +195,7 @@ func run(args []string, log *slog.Logger) error {
 		SLA:           slaSvc,
 		Notify:        notifySvc,
 		Tokens:        tokenSvc,
+		Version:       version,
 		Idempotency:   idemSvc,
 		SecureCookies: cfg.SecureCookies(),
 		Log:           log,

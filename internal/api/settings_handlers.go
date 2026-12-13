@@ -38,11 +38,13 @@ func (h *settingsHandlers) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, settingsJSON{Timezone: st.Timezone, UpdatedAt: st.UpdatedAt.UTC()})
 }
 
+type settingsRequest struct {
+	Timezone *string `json:"timezone"`
+}
+
 // PATCH /api/v1/settings  {timezone}   (system admins)
 func (h *settingsHandlers) update(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Timezone *string `json:"timezone"`
-	}
+	var in settingsRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -78,14 +80,16 @@ func (h *settingsHandlers) privateDestinations(w http.ResponseWriter, r *http.Re
 		writeProblem(w, http.StatusInternalServerError, "")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"private_destinations": prefixStrings(ps)})
+	writeJSON(w, http.StatusOK, privateDestinationsJSON{PrivateDestinations: prefixStrings(ps)})
+}
+
+type privateDestinationsRequest struct {
+	PrivateDestinations []string `json:"private_destinations"`
 }
 
 // PUT /api/v1/settings/private-destinations  {private_destinations: ["192.168.1.0/24"]}
 func (h *settingsHandlers) setPrivateDestinations(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		PrivateDestinations []string `json:"private_destinations"`
-	}
+	var in privateDestinationsRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -100,5 +104,5 @@ func (h *settingsHandlers) setPrivateDestinations(w http.ResponseWriter, r *http
 		writeProblem(w, http.StatusInternalServerError, "")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"private_destinations": prefixStrings(ps)})
+	writeJSON(w, http.StatusOK, privateDestinationsJSON{PrivateDestinations: prefixStrings(ps)})
 }

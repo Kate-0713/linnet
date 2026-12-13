@@ -63,17 +63,19 @@ func (h *emailHandlers) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toEmailSettingsJSON(e))
 }
 
+type emailSettingsRequest struct {
+	Host        *string `json:"host"`
+	Port        *int    `json:"port"`
+	Security    *string `json:"security"`
+	Username    *string `json:"username"`
+	Password    *string `json:"password"`
+	FromName    *string `json:"from_name"`
+	FromAddress *string `json:"from_address"`
+}
+
 // PATCH /api/v1/settings/email   (system admins; password "" removes it)
 func (h *emailHandlers) update(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Host        *string `json:"host"`
-		Port        *int    `json:"port"`
-		Security    *string `json:"security"`
-		Username    *string `json:"username"`
-		Password    *string `json:"password"`
-		FromName    *string `json:"from_name"`
-		FromAddress *string `json:"from_address"`
-	}
+	var in emailSettingsRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -95,19 +97,20 @@ func (h *emailHandlers) testResult(w http.ResponseWriter, to string, err error) 
 		h.writeError(w, err, "test email")
 		return
 	}
-	out := map[string]any{"ok": err == nil, "to": to}
+	out := deliveryTestJSON{OK: err == nil, To: to}
 	if err != nil {
-		out["error"] = err.Error()
-		out["permanent"] = outbox.IsPermanent(err)
+		out.Error, out.Permanent = err.Error(), outbox.IsPermanent(err)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+type testEmailRequest struct {
+	To string `json:"to"`
+}
+
 // POST /api/v1/settings/email/test  {to}   (system admins)
 func (h *emailHandlers) test(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		To string `json:"to"`
-	}
+	var in testEmailRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -149,13 +152,15 @@ func (h *emailHandlers) getDept(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+type departmentEmailRequest struct {
+	Enabled     *bool   `json:"enabled"`
+	FromName    *string `json:"from_name"`
+	FromAddress *string `json:"from_address"`
+}
+
 // PATCH /api/v1/departments/{dept}/email   (department admins)
 func (h *emailHandlers) updateDept(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Enabled     *bool   `json:"enabled"`
-		FromName    *string `json:"from_name"`
-		FromAddress *string `json:"from_address"`
-	}
+	var in departmentEmailRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}

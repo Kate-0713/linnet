@@ -44,15 +44,17 @@ func (h *authHandlers) writeMFAError(w http.ResponseWriter, err error, op string
 	}
 }
 
+type passwordConfirmRequest struct {
+	Password string `json:"password"`
+}
+
 // POST /api/v1/auth/mfa/totp  {password} -> {secret, otpauth_url}
 func (h *authHandlers) beginTOTP(w http.ResponseWriter, r *http.Request) {
 	sess, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
-	var in struct {
-		Password string `json:"password"`
-	}
+	var in passwordConfirmRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -61,7 +63,11 @@ func (h *authHandlers) beginTOTP(w http.ResponseWriter, r *http.Request) {
 		h.writeMFAError(w, err, "begin TOTP")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"secret": e.Secret, "otpauth_url": e.URL})
+	writeJSON(w, http.StatusOK, totpEnrolmentJSON{Secret: e.Secret, OtpauthURL: e.URL})
+}
+
+type totpCodeRequest struct {
+	Code string `json:"code"`
 }
 
 // POST /api/v1/auth/mfa/totp/confirm  {code} -> {recovery_codes}
@@ -70,9 +76,7 @@ func (h *authHandlers) confirmTOTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in struct {
-		Code string `json:"code"`
-	}
+	var in totpCodeRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -82,7 +86,11 @@ func (h *authHandlers) confirmTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("TOTP enabled", "user_id", sess.UserID)
-	writeJSON(w, http.StatusOK, map[string][]string{"recovery_codes": codes})
+	writeJSON(w, http.StatusOK, recoveryCodesJSON{RecoveryCodes: codes})
+}
+
+type disableTOTPRequest struct {
+	Code string `json:"code"`
 }
 
 // POST /api/v1/auth/mfa/totp/disable  {code}
@@ -91,9 +99,7 @@ func (h *authHandlers) disableTOTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in struct {
-		Code string `json:"code"`
-	}
+	var in disableTOTPRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -105,15 +111,17 @@ func (h *authHandlers) disableTOTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type recoveryCodesRequest struct {
+	Code string `json:"code"`
+}
+
 // POST /api/v1/auth/mfa/recovery-codes  {code} -> {recovery_codes}
 func (h *authHandlers) regenerateRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	sess, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
-	var in struct {
-		Code string `json:"code"`
-	}
+	var in recoveryCodesRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -122,5 +130,5 @@ func (h *authHandlers) regenerateRecoveryCodes(w http.ResponseWriter, r *http.Re
 		h.writeMFAError(w, err, "regenerate recovery codes")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string][]string{"recovery_codes": codes})
+	writeJSON(w, http.StatusOK, recoveryCodesJSON{RecoveryCodes: codes})
 }

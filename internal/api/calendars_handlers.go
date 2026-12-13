@@ -117,6 +117,12 @@ func (h *calendarsHandlers) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+type regionJSON struct {
+	ID       string        `json:"id"`
+	Name     string        `json:"name"`
+	Holidays []holidayJSON `json:"holidays"`
+}
+
 // GET /api/v1/calendars/regions: the built-in holiday sets, with this
 // year's and next year's dates.
 func (h *calendarsHandlers) regions(w http.ResponseWriter, r *http.Request) {
@@ -125,11 +131,6 @@ func (h *calendarsHandlers) regions(w http.ResponseWriter, r *http.Request) {
 	}
 	names := map[calendar.Region]string{
 		calendar.EnglandWales: "England and Wales", calendar.Scotland: "Scotland", calendar.NorthernIreland: "Northern Ireland",
-	}
-	type regionJSON struct {
-		ID       string        `json:"id"`
-		Name     string        `json:"name"`
-		Holidays []holidayJSON `json:"holidays"`
 	}
 	y := h.now().Year()
 	out := []regionJSON{}

@@ -331,6 +331,12 @@ func (h *recurringHandlers) deleteSchedule(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type schedulePreviewRequest struct {
+	RRule    string `json:"rrule"`
+	Timezone string `json:"timezone"`
+	StartsAt string `json:"starts_at"`
+}
+
 // POST /api/v1/departments/{dept}/schedules/preview
 //
 //	{rrule, starts_at, timezone?} → {upcoming: [...]}
@@ -338,11 +344,7 @@ func (h *recurringHandlers) deleteSchedule(w http.ResponseWriter, r *http.Reques
 // Shows what a rule means before saving it. POST because it is a
 // computation on a body, not a resource; nothing is stored.
 func (h *recurringHandlers) preview(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		RRule    string `json:"rrule"`
-		Timezone string `json:"timezone"`
-		StartsAt string `json:"starts_at"`
-	}
+	var in schedulePreviewRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -354,5 +356,5 @@ func (h *recurringHandlers) preview(w http.ResponseWriter, r *http.Request) {
 	if ts == nil {
 		ts = []time.Time{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"upcoming": ts})
+	writeJSON(w, http.StatusOK, schedulePreviewJSON{Upcoming: ts})
 }

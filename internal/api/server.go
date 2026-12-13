@@ -18,6 +18,7 @@ import (
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/notify"
+	"github.com/kate-0713/linnet/internal/openapi"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
 	"github.com/kate-0713/linnet/internal/settings"
@@ -46,6 +47,8 @@ type Deps struct {
 	SLA         *sla.Service
 	Notify      *notify.Service
 	Tokens      *tokens.Service
+	// Version is the release, for the OpenAPI document.
+	Version     string
 	Idempotency *idempotency.Service
 	// Web serves the UI at every non-API path. Nil: API only.
 	Web http.Handler
@@ -59,13 +62,12 @@ type Deps struct {
 // Layers, outermost first: security headers; cross-origin protection
 // (rejects unsafe cross-site browser requests by Sec-Fetch-Site/Origin);
 // session loading plus the per-session CSRF token check.
-func NewHandler(d Deps) http.Handler {
+func routesFor(d Deps) (*router, *Sessions) {
 	sessions := &Sessions{Auth: d.Auth, Secure: d.SecureCookies, Log: d.Log}
 	ah := &authHandlers{auth: d.Auth, rbac: d.RBAC, sessions: sessions, log: d.Log}
 	oh := &oidcHandlers{auth: d.Auth, sso: d.SSO, sessions: sessions, log: d.Log}
 	uh := &usersHandlers{acc: d.Accounts, rbac: d.RBAC, log: d.Log}
 	authz := &Authz{Resolver: d.RBAC, User: UserFromPrincipal, Log: d.Log}
-	admin := func(h http.HandlerFunc) http.Handler { return authz.Global(rbac.SystemAdmin, h) }
 	th := &ticketsHandlers{svc: d.Tickets, rbac: d.RBAC, log: d.Log}
 	dh := &departmentsHandlers{svc: d.Departments, rbac: d.RBAC, sla: d.SLA, log: d.Log}
 	ph := &providersHandlers{svc: d.SSO, log: d.Log}
@@ -78,167 +80,189 @@ func NewHandler(d Deps) http.Handler {
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
-	dept := func(p rbac.Permission, h http.HandlerFunc) http.Handler { return authz.Department(p, h) }
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.Handle("GET /readyz", readyz(d.DB, d.Log))
+	rt := &router{mux: mux, authz: authz}
+	archived := q("archived", "true: include archived ones")
 
-	mux.HandleFunc("GET /api/v1/setup", ah.setupStatus)
-	mux.HandleFunc("POST /api/v1/setup", ah.setup)
-	mux.HandleFunc("GET /api/v1/auth/session", ah.session)
-	mux.HandleFunc("POST /api/v1/auth/login", ah.login)
-	mux.HandleFunc("POST /api/v1/auth/login/mfa", ah.loginMFA)
-	mux.HandleFunc("POST /api/v1/auth/logout", ah.logout)
-	mux.HandleFunc("PATCH /api/v1/auth/preferences", ah.setPreferences)
-	mux.HandleFunc("GET /api/v1/auth/oidc/providers", oh.providers)
-	mux.HandleFunc("GET /api/v1/auth/oidc/{id}/start", oh.start)
-	mux.HandleFunc("GET /api/v1/auth/oidc/callback", oh.callback)
-	mux.HandleFunc("POST /api/v1/auth/mfa/totp", ah.beginTOTP)
-	mux.HandleFunc("POST /api/v1/auth/mfa/totp/confirm", ah.confirmTOTP)
-	mux.HandleFunc("POST /api/v1/auth/mfa/totp/disable", ah.disableTOTP)
-	mux.HandleFunc("POST /api/v1/auth/mfa/recovery-codes", ah.regenerateRecoveryCodes)
-	mux.HandleFunc("POST /api/v1/auth/links/inspect", uh.inspectLink)
-	mux.HandleFunc("POST /api/v1/auth/links/redeem", uh.redeemLink)
+	// Sign-in, setup and the account.
+	rt.public("GET /api/v1/setup", ah.setupStatus, op{Summary: "Whether first-run setup is needed", Resp: setupStatusJSON{}})
+	rt.public("POST /api/v1/setup", ah.setup, op{Summary: "Create the first admin and department", Description: "Needs the setup token from the server log. Signs the new admin in.", Body: setupRequest{}, Resp: sessionJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusForbidden, http.StatusConflict}})
+	rt.public("GET /api/v1/auth/session", ah.session, op{Summary: "The current session", Resp: sessionWithPermissionsJSON{}, Errors: []int{http.StatusUnauthorized}})
+	rt.public("POST /api/v1/auth/login", ah.login, op{Summary: "Sign in with a user name and password", Description: "Answers the session, or a challenge when two-factor is on: finish with /auth/login/mfa.", Body: loginRequest{}, Resp: sessionJSON{}, Errors: []int{http.StatusUnauthorized, http.StatusTooManyRequests}})
+	rt.public("POST /api/v1/auth/login/mfa", ah.loginMFA, op{Summary: "Finish signing in with a two-factor code", Body: loginMFARequest{}, Resp: sessionJSON{}, Errors: []int{http.StatusUnauthorized, http.StatusTooManyRequests}})
+	rt.signedIn("POST /api/v1/auth/logout", ah.logout, op{Summary: "Sign out"})
+	rt.signedIn("PATCH /api/v1/auth/preferences", ah.setPreferences, op{Summary: "Set your theme and mode", Body: preferencesRequest{}, Resp: prefsJSON{}})
+	rt.public("GET /api/v1/auth/oidc/providers", oh.providers, op{Summary: "Single sign-on providers to offer", Resp: listOf(oidcOptionJSON{})})
+	rt.public("GET /api/v1/auth/oidc/{id}/start", oh.start, op{Summary: "Start single sign-on (a browser redirect)", Query: []queryParam{q("return_to", "a Linnet path to land on afterwards")}, Resp: nil, Status: http.StatusFound})
+	rt.public("GET /api/v1/auth/oidc/callback", oh.callback, op{Summary: "Single sign-on callback (a browser redirect)", Status: http.StatusFound})
+	rt.signedIn("POST /api/v1/auth/mfa/totp", ah.beginTOTP, op{Summary: "Start setting up an authenticator app", Body: passwordConfirmRequest{}, Resp: totpEnrolmentJSON{}})
+	rt.signedIn("POST /api/v1/auth/mfa/totp/confirm", ah.confirmTOTP, op{Summary: "Confirm the authenticator app", Body: totpCodeRequest{}, Resp: recoveryCodesJSON{}})
+	rt.signedIn("POST /api/v1/auth/mfa/totp/disable", ah.disableTOTP, op{Summary: "Turn off two-factor", Body: disableTOTPRequest{}})
+	rt.signedIn("POST /api/v1/auth/mfa/recovery-codes", ah.regenerateRecoveryCodes, op{Summary: "Replace your recovery codes", Body: recoveryCodesRequest{}, Resp: recoveryCodesJSON{}})
+	rt.public("POST /api/v1/auth/links/inspect", uh.inspectLink, op{Summary: "Check an invite or password-reset link", Body: linkRequest{}, Resp: linkInfoJSON{}, Errors: []int{http.StatusNotFound}})
+	rt.public("POST /api/v1/auth/links/redeem", uh.redeemLink, op{Summary: "Set a password from an invite or reset link", Body: redeemLinkRequest{}, Errors: []int{http.StatusNotFound}})
 
 	// API tokens: your own, from a signed-in session only (a token can't
 	// make tokens). System admins can see and revoke anyone's.
-	mux.HandleFunc("GET /api/v1/tokens", tkh.list)
-	mux.HandleFunc("POST /api/v1/tokens", tkh.create)
-	mux.HandleFunc("DELETE /api/v1/tokens/{id}", tkh.revoke)
-	mux.Handle("GET /api/v1/users/{id}/tokens", admin(tkh.listUser))
-	mux.Handle("DELETE /api/v1/users/{id}/tokens/{token}", admin(tkh.revokeUser))
+	rt.signedIn("GET /api/v1/tokens", tkh.list, op{Summary: "Your API tokens", Resp: tokenListJSON{}})
+	rt.signedIn("POST /api/v1/tokens", tkh.create, op{Summary: "Make an API token", Description: "The token is in the response, once. expires_in_days: 1 to 365, or 0 for never (default 90).", Body: createTokenRequest{}, Resp: tokenJSON{}, Status: http.StatusCreated})
+	rt.signedIn("DELETE /api/v1/tokens/{id}", tkh.revoke, op{Summary: "Revoke one of your API tokens"})
+	rt.admin("GET /api/v1/users/{id}/tokens", tkh.listUser, op{Summary: "A user's API tokens", Resp: tokenListJSON{}})
+	rt.admin("DELETE /api/v1/users/{id}/tokens/{token}", tkh.revokeUser, op{Summary: "Revoke a user's API token"})
 
 	// Business calendars: instance-wide, run by system admins; anyone
 	// signed in may list them (department admins pick one).
-	mux.HandleFunc("GET /api/v1/calendars", calh.list)
-	mux.HandleFunc("GET /api/v1/calendars/regions", calh.regions)
-	mux.Handle("POST /api/v1/calendars", admin(calh.create))
-	mux.Handle("PATCH /api/v1/calendars/{id}", admin(calh.update))
-	mux.Handle("DELETE /api/v1/calendars/{id}", admin(calh.remove))
+	rt.signedIn("GET /api/v1/calendars", calh.list, op{Summary: "Business-hours calendars", Resp: listOf(calendarJSON{})})
+	rt.signedIn("GET /api/v1/calendars/regions", calh.regions, op{Summary: "Built-in holiday sets", Resp: listOf(regionJSON{})})
+	rt.admin("POST /api/v1/calendars", calh.create, op{Summary: "Make a calendar", Body: calendarRequest{}, Resp: calendarJSON{}, Status: http.StatusCreated})
+	rt.admin("PATCH /api/v1/calendars/{id}", calh.update, op{Summary: "Change a calendar", Body: calendarRequest{}, Resp: calendarJSON{}})
+	rt.admin("DELETE /api/v1/calendars/{id}", calh.remove, op{Summary: "Delete a calendar", Errors: []int{http.StatusConflict}})
 
 	// Departments. Creating, archiving and renaming are for system admins;
 	// department admins run members, categories, tags, mappings and settings.
-	mux.HandleFunc("GET /api/v1/departments", dh.list)
-	mux.Handle("POST /api/v1/departments", admin(dh.create))
-	mux.Handle("GET /api/v1/departments/{dept}", authz.DepartmentAny(http.HandlerFunc(dh.get)))
-	mux.Handle("PATCH /api/v1/departments/{dept}", dept(rbac.DeptAdmin, dh.update))
-	mux.Handle("POST /api/v1/departments/{dept}/archive", admin(dh.setArchived(true)))
-	mux.Handle("POST /api/v1/departments/{dept}/restore", admin(dh.setArchived(false)))
-	mux.Handle("GET /api/v1/departments/{dept}/members", dept(rbac.DeptAdmin, dh.members))
-	mux.Handle("POST /api/v1/departments/{dept}/members", dept(rbac.DeptAdmin, dh.addMember))
-	mux.Handle("PUT /api/v1/departments/{dept}/members/{user}", dept(rbac.DeptAdmin, dh.setMemberRole))
-	mux.Handle("DELETE /api/v1/departments/{dept}/members/{user}", dept(rbac.DeptAdmin, dh.removeMember))
-	mux.Handle("GET /api/v1/departments/{dept}/people", authz.DepartmentAny(http.HandlerFunc(dh.people)))
-	mux.Handle("GET /api/v1/departments/{dept}/categories", authz.DepartmentAny(http.HandlerFunc(dh.categories)))
-	mux.Handle("POST /api/v1/departments/{dept}/categories", dept(rbac.DeptAdmin, dh.createCategory))
-	mux.Handle("PATCH /api/v1/departments/{dept}/categories/{id}", dept(rbac.DeptAdmin, dh.updateCategory))
+	rt.signedIn("GET /api/v1/departments", dh.list, op{Summary: "Departments you can open", Description: "?archived=true (system admins) lists every department.", Query: []queryParam{archived}, Resp: listOf(departmentBriefJSON{})})
+	rt.admin("POST /api/v1/departments", dh.create, op{Summary: "Make a department", Body: createDepartmentRequest{}, Resp: departmentJSON{}, Status: http.StatusCreated})
+	rt.deptAny("GET /api/v1/departments/{dept}", dh.get, op{Summary: "A department, with your permissions in it", Resp: departmentJSON{}})
+	rt.dept(rbac.DeptAdmin, "PATCH /api/v1/departments/{dept}", dh.update, op{Summary: "Change a department's settings", Body: updateDepartmentRequest{}, Resp: departmentJSON{}})
+	rt.admin("POST /api/v1/departments/{dept}/archive", dh.setArchived(true), op{Summary: "Archive a department"})
+	rt.admin("POST /api/v1/departments/{dept}/restore", dh.setArchived(false), op{Summary: "Restore an archived department"})
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/members", dh.members, op{Summary: "Members, by user name", Paged: true, Resp: pageOf(memberJSON{})})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/members", dh.addMember, op{Summary: "Add a member", Body: addMemberRequest{}, Resp: memberJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusConflict}})
+	rt.dept(rbac.DeptAdmin, "PUT /api/v1/departments/{dept}/members/{user}", dh.setMemberRole, op{Summary: "Change a member's role", Body: memberRoleRequest{}, Resp: memberJSON{}})
+	rt.dept(rbac.DeptAdmin, "DELETE /api/v1/departments/{dept}/members/{user}", dh.removeMember, op{Summary: "Remove a member"})
+	rt.deptAny("GET /api/v1/departments/{dept}/people", dh.people, op{Summary: "People to pick as assignee or requester", Description: "Needs ticket.assign, ticket.update or recurring.manage.", Resp: listOf(personOptionJSON{})})
+	rt.deptAny("GET /api/v1/departments/{dept}/categories", dh.categories, op{Summary: "Categories", Query: []queryParam{archived}, Resp: listOf(categoryJSON{})})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/categories", dh.createCategory, op{Summary: "Make a category", Body: createCategoryRequest{}, Resp: categoryJSON{}, Status: http.StatusCreated})
+	rt.dept(rbac.DeptAdmin, "PATCH /api/v1/departments/{dept}/categories/{id}", dh.updateCategory, op{Summary: "Rename or archive a category", Body: updateCategoryRequest{}, Resp: categoryJSON{}})
 	// Tags are staff-only (internal), so even listing them needs
 	// ticket.read_internal.
-	mux.Handle("GET /api/v1/departments/{dept}/tags", dept(rbac.TicketReadInternal, dh.tags))
-	mux.Handle("POST /api/v1/departments/{dept}/tags", dept(rbac.DeptAdmin, dh.createTag))
-	mux.Handle("PATCH /api/v1/departments/{dept}/tags/{id}", dept(rbac.DeptAdmin, dh.updateTag))
+	rt.dept(rbac.TicketReadInternal, "GET /api/v1/departments/{dept}/tags", dh.tags, op{Summary: "Tags (staff only)", Query: []queryParam{archived}, Resp: listOf(tagJSON{})})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/tags", dh.createTag, op{Summary: "Make a tag", Body: createTagRequest{}, Resp: tagJSON{}, Status: http.StatusCreated})
+	rt.dept(rbac.DeptAdmin, "PATCH /api/v1/departments/{dept}/tags/{id}", dh.updateTag, op{Summary: "Change or archive a tag", Body: updateTagRequest{}, Resp: tagJSON{}})
 	// SLA policies: department admins (conditions can name tags, which
 	// are staff-only, so the list isn't for everyone).
-	mux.Handle("GET /api/v1/departments/{dept}/sla-policies", dept(rbac.DeptAdmin, slah.list))
-	mux.Handle("POST /api/v1/departments/{dept}/sla-policies", dept(rbac.DeptAdmin, slah.create))
-	mux.Handle("PUT /api/v1/departments/{dept}/sla-policies/order", dept(rbac.DeptAdmin, slah.reorder))
-	mux.Handle("PATCH /api/v1/departments/{dept}/sla-policies/{id}", dept(rbac.DeptAdmin, slah.update))
-	mux.Handle("DELETE /api/v1/departments/{dept}/sla-policies/{id}", dept(rbac.DeptAdmin, slah.remove))
-	// Webhooks: department admins (ADR 17).
-	mux.Handle("GET /api/v1/departments/{dept}/webhooks", dept(rbac.DeptAdmin, whh.list))
-	mux.Handle("POST /api/v1/departments/{dept}/webhooks", dept(rbac.DeptAdmin, whh.create))
-	mux.Handle("PATCH /api/v1/departments/{dept}/webhooks/{id}", dept(rbac.DeptAdmin, whh.update))
-	mux.Handle("DELETE /api/v1/departments/{dept}/webhooks/{id}", dept(rbac.DeptAdmin, whh.remove))
-	mux.Handle("POST /api/v1/departments/{dept}/webhooks/{id}/rotate-secret", dept(rbac.DeptAdmin, whh.rotate))
-	mux.Handle("POST /api/v1/departments/{dept}/webhooks/{id}/test", dept(rbac.DeptAdmin, whh.test))
-	mux.Handle("GET /api/v1/departments/{dept}/webhooks/{id}/deliveries", dept(rbac.DeptAdmin, whh.deliveries))
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/sla-policies", slah.list, op{Summary: "SLA policies, in the order they're tried", Resp: listOf(policyJSON{})})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/sla-policies", slah.create, op{Summary: "Make an SLA policy", Body: policyRequest{}, Resp: policyJSON{}, Status: http.StatusCreated})
+	rt.dept(rbac.DeptAdmin, "PUT /api/v1/departments/{dept}/sla-policies/order", slah.reorder, op{Summary: "Reorder SLA policies", Body: policyOrderRequest{}, Resp: listOf(policyJSON{})})
+	rt.dept(rbac.DeptAdmin, "PATCH /api/v1/departments/{dept}/sla-policies/{id}", slah.update, op{Summary: "Change an SLA policy", Body: policyRequest{}, Resp: policyJSON{}})
+	rt.dept(rbac.DeptAdmin, "DELETE /api/v1/departments/{dept}/sla-policies/{id}", slah.remove, op{Summary: "Delete an SLA policy", Description: "Only when no open ticket uses it.", Errors: []int{http.StatusConflict}})
+	// Webhooks and Matrix rooms: department admins (ADR 17, 18).
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/webhooks", whh.list, op{Summary: "Webhooks and Matrix rooms", Resp: webhookListJSON{}})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/webhooks", whh.create, op{Summary: "Add a webhook or Matrix room", Description: "A webhook's signing secret is in the response, once.", Body: webhookRequest{}, Resp: webhookJSON{}, Status: http.StatusCreated})
+	rt.dept(rbac.DeptAdmin, "PATCH /api/v1/departments/{dept}/webhooks/{id}", whh.update, op{Summary: "Change a webhook or Matrix room", Body: webhookRequest{}, Resp: webhookJSON{}})
+	rt.dept(rbac.DeptAdmin, "DELETE /api/v1/departments/{dept}/webhooks/{id}", whh.remove, op{Summary: "Delete a webhook or Matrix room"})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/webhooks/{id}/rotate-secret", whh.rotate, op{Summary: "Replace a webhook's signing secret", Resp: secretJSON{}})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/webhooks/{id}/test", whh.test, op{Summary: "Send a test event now", Resp: deliveryTestJSON{}})
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/webhooks/{id}/deliveries", whh.deliveries, op{Summary: "Recent deliveries (newest 50)", Resp: listOf(deliveryJSON{})})
 	// Requester email: on/off and From per department (ADR 19).
-	mux.Handle("GET /api/v1/departments/{dept}/email", dept(rbac.DeptAdmin, emh.getDept))
-	mux.Handle("PATCH /api/v1/departments/{dept}/email", dept(rbac.DeptAdmin, emh.updateDept))
-	mux.Handle("POST /api/v1/departments/{dept}/email/test", dept(rbac.DeptAdmin, emh.testDept))
-	mux.Handle("GET /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.mappings))
-	mux.Handle("POST /api/v1/departments/{dept}/group-mappings", dept(rbac.DeptAdmin, dh.createMapping))
-	mux.Handle("GET /api/v1/departments/{dept}/group-mappings/providers", dept(rbac.DeptAdmin, dh.mappingProviders))
-	mux.Handle("PUT /api/v1/departments/{dept}/group-mappings/order", dept(rbac.DeptAdmin, dh.reorderMappings))
-	mux.Handle("PUT /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.updateMapping))
-	mux.Handle("DELETE /api/v1/departments/{dept}/group-mappings/{id}", dept(rbac.DeptAdmin, dh.deleteMapping))
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/email", emh.getDept, op{Summary: "The department's requester email settings", Resp: deptEmailJSON{}})
+	rt.dept(rbac.DeptAdmin, "PATCH /api/v1/departments/{dept}/email", emh.updateDept, op{Summary: "Turn requester email on or off; set its From", Body: departmentEmailRequest{}, Resp: deptEmailJSON{}})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/email/test", emh.testDept, op{Summary: "Send a test email to yourself", Resp: deliveryTestJSON{}})
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/group-mappings", dh.mappings, op{Summary: "Directory group mappings", Resp: listOf(mappingJSON{})})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/group-mappings", dh.createMapping, op{Summary: "Map a directory group to a role", Body: groupMappingRequest{}, Resp: mappingJSON{}, Status: http.StatusCreated})
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/group-mappings/providers", dh.mappingProviders, op{Summary: "Sign-in providers groups can come from", Resp: listOf(mappingProviderJSON{})})
+	rt.dept(rbac.DeptAdmin, "PUT /api/v1/departments/{dept}/group-mappings/order", dh.reorderMappings, op{Summary: "Reorder group mappings", Body: reorderRequest{}})
+	rt.dept(rbac.DeptAdmin, "PUT /api/v1/departments/{dept}/group-mappings/{id}", dh.updateMapping, op{Summary: "Change a group mapping", Body: updateGroupMappingRequest{}, Resp: mappingJSON{}})
+	rt.dept(rbac.DeptAdmin, "DELETE /api/v1/departments/{dept}/group-mappings/{id}", dh.deleteMapping, op{Summary: "Delete a group mapping"})
 	sh := &settingsHandlers{svc: d.Settings, log: d.Log}
-	mux.HandleFunc("GET /api/v1/settings", sh.get)
-	mux.Handle("PATCH /api/v1/settings", admin(sh.update))
+	rt.signedIn("GET /api/v1/settings", sh.get, op{Summary: "Instance settings everyone needs (the time zone)", Resp: settingsJSON{}})
+	rt.admin("PATCH /api/v1/settings", sh.update, op{Summary: "Change instance settings", Body: settingsRequest{}, Resp: settingsJSON{}})
 	// Not in GET /settings: it describes the internal network.
-	mux.Handle("GET /api/v1/settings/private-destinations", admin(sh.privateDestinations))
-	mux.Handle("PUT /api/v1/settings/private-destinations", admin(sh.setPrivateDestinations))
+	rt.admin("GET /api/v1/settings/private-destinations", sh.privateDestinations, op{Summary: "Private networks webhooks may reach", Resp: privateDestinationsJSON{}})
+	rt.admin("PUT /api/v1/settings/private-destinations", sh.setPrivateDestinations, op{Summary: "Set the private networks webhooks may reach", Body: privateDestinationsRequest{}, Resp: privateDestinationsJSON{}})
 	// The SMTP server: system admins only, and the password never leaves.
-	mux.Handle("GET /api/v1/settings/email", admin(emh.get))
-	mux.Handle("PATCH /api/v1/settings/email", admin(emh.update))
-	mux.Handle("POST /api/v1/settings/email/test", admin(emh.test))
+	rt.admin("GET /api/v1/settings/email", emh.get, op{Summary: "The SMTP server", Resp: emailSettingsJSON{}})
+	rt.admin("PATCH /api/v1/settings/email", emh.update, op{Summary: "Change the SMTP server", Description: "password: \"\" removes it; it's never returned.", Body: emailSettingsRequest{}, Resp: emailSettingsJSON{}})
+	rt.admin("POST /api/v1/settings/email/test", emh.test, op{Summary: "Send a test email", Body: testEmailRequest{}, Resp: deliveryTestJSON{}})
 
-	// Identity providers.
-	mux.Handle("GET /api/v1/auth-providers", admin(ph.list))
-	mux.Handle("POST /api/v1/auth-providers", admin(ph.create))
-	mux.Handle("GET /api/v1/auth-providers/{id}", admin(ph.get))
-	mux.Handle("PATCH /api/v1/auth-providers/{id}", admin(ph.update))
-	mux.Handle("DELETE /api/v1/auth-providers/{id}", admin(ph.delete))
-	mux.Handle("POST /api/v1/auth-providers/{id}/test", admin(ph.test))
+	// Sign-in providers (LDAP, OIDC).
+	rt.admin("GET /api/v1/auth-providers", ph.list, op{Summary: "Sign-in providers", Resp: listOf(providerJSON{})})
+	rt.admin("POST /api/v1/auth-providers", ph.create, op{Summary: "Add a sign-in provider", Body: providerRequest{}, Resp: providerJSON{}, Status: http.StatusCreated})
+	rt.admin("GET /api/v1/auth-providers/{id}", ph.get, op{Summary: "A sign-in provider", Resp: providerJSON{}})
+	rt.admin("PATCH /api/v1/auth-providers/{id}", ph.update, op{Summary: "Change a sign-in provider", Description: "Secrets are write-only: null clears them.", Body: providerRequest{}, Resp: providerJSON{}})
+	rt.admin("DELETE /api/v1/auth-providers/{id}", ph.delete, op{Summary: "Delete a sign-in provider", Errors: []int{http.StatusConflict}})
+	rt.admin("POST /api/v1/auth-providers/{id}/test", ph.test, op{Summary: "Test a sign-in provider", Body: providerTestRequest{}, Resp: providerTestJSON{}})
 
 	rh := &rolesHandlers{rbac: d.RBAC, log: d.Log}
-	mux.HandleFunc("GET /api/v1/roles", rh.list)
-	mux.Handle("GET /api/v1/permissions", admin(rh.permissions))
-	mux.Handle("POST /api/v1/roles", admin(rh.create))
-	mux.Handle("PATCH /api/v1/roles/{id}", admin(rh.update))
-	mux.Handle("DELETE /api/v1/roles/{id}", admin(rh.delete))
-	mux.Handle("PUT /api/v1/users/{id}/global-roles/{role}", admin(rh.setGlobalRole(true)))
-	mux.Handle("DELETE /api/v1/users/{id}/global-roles/{role}", admin(rh.setGlobalRole(false)))
+	rt.signedIn("GET /api/v1/roles", rh.list, op{Summary: "Roles", Resp: listOf(roleJSON{})})
+	rt.admin("GET /api/v1/permissions", rh.permissions, op{Summary: "Every permission, for the role editor", Resp: listOf(permissionJSON{})})
+	rt.admin("POST /api/v1/roles", rh.create, op{Summary: "Make a role", Body: createRoleRequest{}, Resp: roleJSON{}, Status: http.StatusCreated})
+	rt.admin("PATCH /api/v1/roles/{id}", rh.update, op{Summary: "Change a role", Body: updateRoleRequest{}, Resp: roleJSON{}})
+	rt.admin("DELETE /api/v1/roles/{id}", rh.delete, op{Summary: "Delete a role", Errors: []int{http.StatusConflict}})
+	rt.admin("PUT /api/v1/users/{id}/global-roles/{role}", rh.setGlobalRole(true), op{Summary: "Give a user a global role"})
+	rt.admin("DELETE /api/v1/users/{id}/global-roles/{role}", rh.setGlobalRole(false), op{Summary: "Take a global role from a user"})
 
 	// Tickets.
-	mux.Handle("POST /api/v1/departments/{dept}/tickets", dept(rbac.TicketCreate, th.create))
-	mux.Handle("GET /api/v1/departments/{dept}/tickets", dept(rbac.TicketReadOwn, th.list))
-	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}", dept(rbac.TicketReadOwn, th.get))
-	mux.Handle("PATCH /api/v1/departments/{dept}/tickets/{number}", dept(rbac.TicketReadOwn, th.update))
-	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.messages))
-	mux.Handle("POST /api/v1/departments/{dept}/tickets/{number}/messages", dept(rbac.TicketReadOwn, th.addMessage))
-	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/attachments/{id}", dept(rbac.TicketReadOwn, th.attachment))
+	rt.dept(rbac.TicketCreate, "POST /api/v1/departments/{dept}/tickets", th.create, op{Summary: "Raise a ticket", Body: createTicketRequest{}, Resp: ticketJSON{}, Status: http.StatusCreated, ETag: true})
+	rt.dept(rbac.TicketReadOwn, "GET /api/v1/departments/{dept}/tickets", th.list, op{
+		Summary:     "Find tickets",
+		Description: "filter takes the query language of saved views, e.g. `status:open assignee:me tag:vip printer`. Requesters see only their own tickets.",
+		Paged:       true, Resp: pageOf(ticketJSON{}),
+		Query: []queryParam{
+			q("filter", "a query, as in saved views"), q("q", "the same as filter (the UI's search box)"),
+			q("view", "start from a saved view's query (ID)"), q("status", "comma-separated statuses"),
+			q("assignee", "a user ID, me or none"), q("requester", "a user ID or me"), q("category", "a category ID"),
+			{"sort", "the order", openapi.Schema{"type": "string", "enum": []string{"newest", "oldest", "updated", "priority", "relevance"}}},
+		},
+	})
+	rt.dept(rbac.TicketReadOwn, "GET /api/v1/departments/{dept}/tickets/{number}", th.get, op{Summary: "A ticket", Resp: ticketJSON{}, ETag: true})
+	rt.dept(rbac.TicketReadOwn, "PATCH /api/v1/departments/{dept}/tickets/{number}", th.update, op{Summary: "Change a ticket", Description: "Each field needs its permission (ticket.update, ticket.assign). Send If-Match to change it only if nobody else has.", Body: updateTicketRequest{}, Resp: ticketJSON{}, ETag: true, Errors: []int{http.StatusConflict}})
+	rt.dept(rbac.TicketReadOwn, "GET /api/v1/departments/{dept}/tickets/{number}/messages", th.messages, op{Summary: "A ticket's messages, oldest first", Description: "Internal notes only for those with ticket.read_internal.", Paged: true, Resp: pageOf(messageJSON{})})
+	rt.dept(rbac.TicketReadOwn, "POST /api/v1/departments/{dept}/tickets/{number}/messages", th.addMessage, op{Summary: "Reply, or add an internal note", Description: "JSON, or multipart/form-data with files (25 MiB each, 10 at most). A status change with a reply honours If-Match.", Body: messageRequest{}, Multipart: true, Resp: messageCreatedJSON{}, Status: http.StatusCreated, ETag: true, Errors: []int{http.StatusConflict, http.StatusRequestEntityTooLarge}})
+	rt.dept(rbac.TicketReadOwn, "GET /api/v1/departments/{dept}/tickets/{number}/attachments/{id}", th.attachment, op{Summary: "Download an attachment", Resp: openapi.Schema{"type": "string", "contentMediaType": "application/octet-stream"}, ContentType: "application/octet-stream"})
 
 	// Templates and recurring schedules: recurring.manage (Department admin).
-	rm := func(h http.HandlerFunc) http.Handler { return dept(rbac.RecurringManage, h) }
-	mux.Handle("GET /api/v1/departments/{dept}/templates", rm(rech.templates))
-	mux.Handle("POST /api/v1/departments/{dept}/templates", rm(rech.createTemplate))
-	mux.Handle("GET /api/v1/departments/{dept}/templates/{id}", rm(rech.template))
-	mux.Handle("PATCH /api/v1/departments/{dept}/templates/{id}", rm(rech.updateTemplate))
-	mux.Handle("DELETE /api/v1/departments/{dept}/templates/{id}", rm(rech.deleteTemplate))
-	mux.Handle("GET /api/v1/departments/{dept}/schedules", rm(rech.schedules))
-	mux.Handle("POST /api/v1/departments/{dept}/schedules", rm(rech.createSchedule))
-	mux.Handle("POST /api/v1/departments/{dept}/schedules/preview", rm(rech.preview))
-	mux.Handle("GET /api/v1/departments/{dept}/schedules/{id}", rm(rech.schedule))
-	mux.Handle("PATCH /api/v1/departments/{dept}/schedules/{id}", rm(rech.updateSchedule))
-	mux.Handle("DELETE /api/v1/departments/{dept}/schedules/{id}", rm(rech.deleteSchedule))
-	mux.Handle("GET /api/v1/departments/{dept}/tickets/{number}/events", dept(rbac.TicketReadOwn, th.events))
-	mux.Handle("GET /api/v1/departments/{dept}/views", dept(rbac.TicketReadOwn, th.views))
-	mux.Handle("POST /api/v1/departments/{dept}/views", dept(rbac.TicketReadOwn, th.createView))
-	mux.Handle("PATCH /api/v1/departments/{dept}/views/{id}", dept(rbac.TicketReadOwn, th.updateView))
-	mux.Handle("DELETE /api/v1/departments/{dept}/views/{id}", dept(rbac.TicketReadOwn, th.deleteView))
+	rm := func(pattern string, h http.HandlerFunc, o op) { rt.dept(rbac.RecurringManage, pattern, h, o) }
+	rm("GET /api/v1/departments/{dept}/templates", rech.templates, op{Summary: "Ticket templates", Resp: listOf(templateJSON{})})
+	rm("POST /api/v1/departments/{dept}/templates", rech.createTemplate, op{Summary: "Make a ticket template", Body: templateRequest{}, Resp: templateJSON{}, Status: http.StatusCreated})
+	rm("GET /api/v1/departments/{dept}/templates/{id}", rech.template, op{Summary: "A ticket template", Resp: templateJSON{}})
+	rm("PATCH /api/v1/departments/{dept}/templates/{id}", rech.updateTemplate, op{Summary: "Change a ticket template", Body: templateRequest{}, Resp: templateJSON{}})
+	rm("DELETE /api/v1/departments/{dept}/templates/{id}", rech.deleteTemplate, op{Summary: "Delete a ticket template", Errors: []int{http.StatusConflict}})
+	rm("GET /api/v1/departments/{dept}/schedules", rech.schedules, op{Summary: "Recurring schedules", Resp: listOf(scheduleJSON{})})
+	rm("POST /api/v1/departments/{dept}/schedules", rech.createSchedule, op{Summary: "Make a recurring schedule", Body: scheduleRequest{}, Resp: scheduleJSON{}, Status: http.StatusCreated})
+	rm("POST /api/v1/departments/{dept}/schedules/preview", rech.preview, op{Summary: "The next runs of a rule, without saving it", Body: schedulePreviewRequest{}, Resp: schedulePreviewJSON{}})
+	rm("GET /api/v1/departments/{dept}/schedules/{id}", rech.schedule, op{Summary: "A recurring schedule", Resp: scheduleJSON{}})
+	rm("PATCH /api/v1/departments/{dept}/schedules/{id}", rech.updateSchedule, op{Summary: "Change a recurring schedule", Body: scheduleRequest{}, Resp: scheduleJSON{}})
+	rm("DELETE /api/v1/departments/{dept}/schedules/{id}", rech.deleteSchedule, op{Summary: "Delete a recurring schedule"})
+	rt.dept(rbac.TicketReadOwn, "GET /api/v1/departments/{dept}/tickets/{number}/events", th.events, op{Summary: "A ticket's activity, oldest first", Paged: true, Resp: pageOf(ticketEventJSON{})})
+	rt.dept(rbac.TicketReadOwn, "GET /api/v1/departments/{dept}/views", th.views, op{Summary: "Saved views: yours and shared ones", Resp: listOf(viewJSON{})})
+	rt.dept(rbac.TicketReadOwn, "POST /api/v1/departments/{dept}/views", th.createView, op{Summary: "Save a view", Body: createViewRequest{}, Resp: viewJSON{}, Status: http.StatusCreated})
+	rt.dept(rbac.TicketReadOwn, "PATCH /api/v1/departments/{dept}/views/{id}", th.updateView, op{Summary: "Change a saved view", Body: updateViewRequest{}, Resp: viewJSON{}})
+	rt.dept(rbac.TicketReadOwn, "DELETE /api/v1/departments/{dept}/views/{id}", th.deleteView, op{Summary: "Delete a saved view"})
 
 	// User management: system admins only.
-	mux.Handle("GET /api/v1/users", admin(uh.list))
-	mux.Handle("POST /api/v1/users", admin(uh.invite))
-	mux.Handle("GET /api/v1/users/{id}", admin(uh.get))
-	mux.Handle("POST /api/v1/users/{id}/invite", admin(uh.linkAction(func(s *accounts.Service, r *http.Request, id uuid.UUID) (accounts.Link, error) {
+	rt.admin("GET /api/v1/users", uh.list, op{Summary: "Users", Query: []queryParam{q("q", "search user names, display names and email")}, Paged: true, Resp: pageOf(adminUserJSON{})})
+	rt.admin("POST /api/v1/users", uh.invite, op{Summary: "Invite a user", Description: "The invite link is in the response, once.", Body: inviteRequest{}, Resp: inviteJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusConflict}})
+	rt.admin("GET /api/v1/users/{id}", uh.get, op{Summary: "A user", Resp: adminUserJSON{}})
+	rt.admin("POST /api/v1/users/{id}/invite", uh.linkAction(func(s *accounts.Service, r *http.Request, id uuid.UUID) (accounts.Link, error) {
 		return s.ReissueInvite(r.Context(), actorFrom(r), id)
-	}, "reissue invite")))
-	mux.Handle("POST /api/v1/users/{id}/password-reset", admin(uh.linkAction(func(s *accounts.Service, r *http.Request, id uuid.UUID) (accounts.Link, error) {
+	}, "reissue invite"), op{Summary: "Issue a new invite link", Resp: linkResultJSON{}, Errors: []int{http.StatusConflict}})
+	rt.admin("POST /api/v1/users/{id}/password-reset", uh.linkAction(func(s *accounts.Service, r *http.Request, id uuid.UUID) (accounts.Link, error) {
 		return s.IssuePasswordReset(r.Context(), actorFrom(r), id)
-	}, "issue password reset")))
-	mux.Handle("POST /api/v1/users/{id}/mfa-reset", admin(uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
+	}, "issue password reset"), op{Summary: "Issue a password-reset link", Resp: linkResultJSON{}, Errors: []int{http.StatusConflict}})
+	rt.admin("POST /api/v1/users/{id}/mfa-reset", uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
 		return s.ResetMFA(r.Context(), actorFrom(r), id)
-	}, "reset MFA")))
-	mux.Handle("POST /api/v1/users/{id}/deactivate", admin(uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
+	}, "reset MFA"), op{Summary: "Turn off a user's two-factor"})
+	rt.admin("POST /api/v1/users/{id}/deactivate", uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
 		return s.Deactivate(r.Context(), actorFrom(r), id)
-	}, "deactivate user")))
-	mux.Handle("POST /api/v1/users/{id}/activate", admin(uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
+	}, "deactivate user"), op{Summary: "Deactivate a user", Description: "Ends their sessions and stops their API tokens.", Errors: []int{http.StatusConflict}})
+	rt.admin("POST /api/v1/users/{id}/activate", uh.action(func(s *accounts.Service, r *http.Request, id uuid.UUID) error {
 		return s.Activate(r.Context(), actorFrom(r), id)
-	}, "activate user")))
+	}, "activate user"), op{Summary: "Reactivate a user"})
 
+	// This document.
+	spec := newSpecHandler(rt, d.Version, d.Log)
+	rt.public("GET /api/v1/openapi.json", spec.ServeHTTP, op{Summary: "This API's OpenAPI 3.1 document", Resp: openapi.Schema{"type": "object"}})
+
+	return rt, sessions
+}
+
+func NewHandler(d Deps) http.Handler {
+	rt, sessions := routesFor(d)
+	mux := rt.mux
 	cop := http.NewCrossOriginProtection()
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeProblem(w, http.StatusForbidden, "cross-origin request rejected")

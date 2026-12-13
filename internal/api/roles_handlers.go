@@ -85,16 +85,17 @@ func (h *rolesHandlers) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+type permissionJSON struct {
+	Name    string   `json:"name"`
+	Scope   string   `json:"scope"`
+	Implies []string `json:"implies"`
+}
+
 // GET /api/v1/permissions   (system admins: the role editor)
 //
 // Every permission with its scope and the permissions it grants directly,
 // so the editor never needs its own copy of the rules.
 func (h *rolesHandlers) permissions(w http.ResponseWriter, _ *http.Request) {
-	type permissionJSON struct {
-		Name    string   `json:"name"`
-		Scope   string   `json:"scope"`
-		Implies []string `json:"implies"`
-	}
 	all := rbac.All()
 	out := make([]permissionJSON, len(all))
 	for i, p := range all {
@@ -108,16 +109,18 @@ func (h *rolesHandlers) permissions(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+type createRoleRequest struct {
+	Name        string   `json:"name"`
+	Scope       string   `json:"scope"`
+	Permissions []string `json:"permissions"`
+	RequireMFA  bool     `json:"require_mfa"`
+}
+
 // POST /api/v1/roles  {name, scope, permissions, require_mfa?}
 //
 // To clone a role, send its permissions under a new name.
 func (h *rolesHandlers) create(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Name        string   `json:"name"`
-		Scope       string   `json:"scope"`
-		Permissions []string `json:"permissions"`
-		RequireMFA  bool     `json:"require_mfa"`
-	}
+	var in createRoleRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -130,6 +133,12 @@ func (h *rolesHandlers) create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toRoleJSON(x))
 }
 
+type updateRoleRequest struct {
+	Name        *string   `json:"name"`
+	Permissions *[]string `json:"permissions"`
+	RequireMFA  *bool     `json:"require_mfa"`
+}
+
 // PATCH /api/v1/roles/{id}  {name?, permissions?, require_mfa?}
 //
 // System admin's name and permissions are locked; require_mfa can change
@@ -139,11 +148,7 @@ func (h *rolesHandlers) update(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in struct {
-		Name        *string   `json:"name"`
-		Permissions *[]string `json:"permissions"`
-		RequireMFA  *bool     `json:"require_mfa"`
-	}
+	var in updateRoleRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}

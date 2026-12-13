@@ -80,6 +80,13 @@ func pathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, b
 	return id, true
 }
 
+type departmentBriefJSON struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Slug         string `json:"slug"`
+	TicketPrefix string `json:"ticket_prefix"`
+}
+
 // GET /api/v1/departments[?archived=true]
 //
 // The departments the caller can open. ?archived=true (system admins only)
@@ -113,26 +120,22 @@ func (h *departmentsHandlers) list(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "")
 		return
 	}
-	type briefJSON struct {
-		ID           string `json:"id"`
-		Name         string `json:"name"`
-		Slug         string `json:"slug"`
-		TicketPrefix string `json:"ticket_prefix"`
-	}
-	out := make([]briefJSON, len(ds))
+	out := make([]departmentBriefJSON, len(ds))
 	for i, d := range ds {
-		out[i] = briefJSON{ID: d.ID.String(), Name: d.Name, Slug: d.Slug, TicketPrefix: d.TicketPrefix}
+		out[i] = departmentBriefJSON{ID: d.ID.String(), Name: d.Name, Slug: d.Slug, TicketPrefix: d.TicketPrefix}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+type createDepartmentRequest struct {
+	Name         string `json:"name"`
+	Slug         string `json:"slug"`
+	TicketPrefix string `json:"ticket_prefix"`
+}
+
 // POST /api/v1/departments  {name, slug, ticket_prefix}   (system admins)
 func (h *departmentsHandlers) create(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Name         string `json:"name"`
-		Slug         string `json:"slug"`
-		TicketPrefix string `json:"ticket_prefix"`
-	}
+	var in createDepartmentRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -165,18 +168,20 @@ func (h *departmentsHandlers) get(w http.ResponseWriter, r *http.Request) {
 	h.respondDepartment(w, r, d)
 }
 
+type updateDepartmentRequest struct {
+	Name          *string `json:"name"`
+	Slug          *string `json:"slug"`
+	TicketPrefix  *string `json:"ticket_prefix"`
+	AutoCloseDays *int    `json:"auto_close_days"`
+	// null: round the clock
+	BusinessCalendarID optional[uuid.UUID] `json:"business_calendar_id"`
+}
+
 // PATCH /api/v1/departments/{dept}  {name?, slug?, ticket_prefix?, auto_close_days?}
 //
 // Department admins may change auto_close_days; the rest needs a system admin.
 func (h *departmentsHandlers) update(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Name          *string `json:"name"`
-		Slug          *string `json:"slug"`
-		TicketPrefix  *string `json:"ticket_prefix"`
-		AutoCloseDays *int    `json:"auto_close_days"`
-		// null: round the clock
-		BusinessCalendarID optional[uuid.UUID] `json:"business_calendar_id"`
-	}
+	var in updateDepartmentRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -257,12 +262,14 @@ func (h *departmentsHandlers) members(w http.ResponseWriter, r *http.Request) {
 	writePage(w, out, next)
 }
 
+type addMemberRequest struct {
+	Username string    `json:"username"`
+	RoleID   uuid.UUID `json:"role_id"`
+}
+
 // POST /api/v1/departments/{dept}/members  {username, role_id}
 func (h *departmentsHandlers) addMember(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Username string    `json:"username"`
-		RoleID   uuid.UUID `json:"role_id"`
-	}
+	var in addMemberRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -274,15 +281,17 @@ func (h *departmentsHandlers) addMember(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusCreated, toMemberJSON(m))
 }
 
+type memberRoleRequest struct {
+	RoleID uuid.UUID `json:"role_id"`
+}
+
 // PUT /api/v1/departments/{dept}/members/{user}  {role_id}
 func (h *departmentsHandlers) setMemberRole(w http.ResponseWriter, r *http.Request) {
 	user, ok := pathUUID(w, r, "user")
 	if !ok {
 		return
 	}
-	var in struct {
-		RoleID uuid.UUID `json:"role_id"`
-	}
+	var in memberRoleRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -330,11 +339,13 @@ func (h *departmentsHandlers) categories(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+type createCategoryRequest struct {
+	Name string `json:"name"`
+}
+
 // POST /api/v1/departments/{dept}/categories  {name}
 func (h *departmentsHandlers) createCategory(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Name string `json:"name"`
-	}
+	var in createCategoryRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -346,16 +357,18 @@ func (h *departmentsHandlers) createCategory(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusCreated, categoryJSON{ID: x.ID.String(), Name: x.Name, Archived: x.Archived})
 }
 
+type updateCategoryRequest struct {
+	Name     *string `json:"name"`
+	Archived *bool   `json:"archived"`
+}
+
 // PATCH /api/v1/departments/{dept}/categories/{id}  {name?, archived?}
 func (h *departmentsHandlers) updateCategory(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	var in struct {
-		Name     *string `json:"name"`
-		Archived *bool   `json:"archived"`
-	}
+	var in updateCategoryRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -394,12 +407,14 @@ func (h *departmentsHandlers) tags(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+type createTagRequest struct {
+	Name   string `json:"name"`
+	Colour string `json:"colour"`
+}
+
 // POST /api/v1/departments/{dept}/tags  {name, colour?}
 func (h *departmentsHandlers) createTag(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Name   string `json:"name"`
-		Colour string `json:"colour"`
-	}
+	var in createTagRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -411,17 +426,19 @@ func (h *departmentsHandlers) createTag(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusCreated, toTagJSON(x))
 }
 
+type updateTagRequest struct {
+	Name     *string `json:"name"`
+	Colour   *string `json:"colour"`
+	Archived *bool   `json:"archived"`
+}
+
 // PATCH /api/v1/departments/{dept}/tags/{id}  {name?, colour?, archived?}
 func (h *departmentsHandlers) updateTag(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	var in struct {
-		Name     *string `json:"name"`
-		Colour   *string `json:"colour"`
-		Archived *bool   `json:"archived"`
-	}
+	var in updateTagRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -464,14 +481,16 @@ func (h *departmentsHandlers) mappings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+type groupMappingRequest struct {
+	ProviderID uuid.UUID `json:"provider_id"`
+	GroupName  string    `json:"group_name"`
+	RoleID     uuid.UUID `json:"role_id"`
+	Precedence int       `json:"precedence"`
+}
+
 // POST /api/v1/departments/{dept}/group-mappings  {provider_id, group_name, role_id, precedence}
 func (h *departmentsHandlers) createMapping(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ProviderID uuid.UUID `json:"provider_id"`
-		GroupName  string    `json:"group_name"`
-		RoleID     uuid.UUID `json:"role_id"`
-		Precedence int       `json:"precedence"`
-	}
+	var in groupMappingRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -485,17 +504,19 @@ func (h *departmentsHandlers) createMapping(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusCreated, toMappingJSON(m))
 }
 
+type updateGroupMappingRequest struct {
+	GroupName  string    `json:"group_name"`
+	RoleID     uuid.UUID `json:"role_id"`
+	Precedence int       `json:"precedence"`
+}
+
 // PUT /api/v1/departments/{dept}/group-mappings/{id}  {group_name, role_id, precedence}
 func (h *departmentsHandlers) updateMapping(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	var in struct {
-		GroupName  string    `json:"group_name"`
-		RoleID     uuid.UUID `json:"role_id"`
-		Precedence int       `json:"precedence"`
-	}
+	var in updateGroupMappingRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -505,6 +526,13 @@ func (h *departmentsHandlers) updateMapping(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, toMappingJSON(m))
+}
+
+type mappingProviderJSON struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Enabled bool   `json:"enabled"`
 }
 
 // GET /api/v1/departments/{dept}/group-mappings/providers
@@ -517,27 +545,23 @@ func (h *departmentsHandlers) mappingProviders(w http.ResponseWriter, r *http.Re
 		h.writeError(w, err, "list providers")
 		return
 	}
-	type providerJSON struct {
-		ID      string `json:"id"`
-		Name    string `json:"name"`
-		Kind    string `json:"kind"`
-		Enabled bool   `json:"enabled"`
-	}
-	out := make([]providerJSON, len(ps))
+	out := make([]mappingProviderJSON, len(ps))
 	for i, p := range ps {
-		out[i] = providerJSON{ID: p.ID.String(), Name: p.Name, Kind: p.Kind, Enabled: p.Enabled}
+		out[i] = mappingProviderJSON{ID: p.ID.String(), Name: p.Name, Kind: p.Kind, Enabled: p.Enabled}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+type reorderRequest struct {
+	ProviderID uuid.UUID   `json:"provider_id"`
+	IDs        []uuid.UUID `json:"ids"`
 }
 
 // PUT /api/v1/departments/{dept}/group-mappings/order  {provider_id, ids}
 //
 // Sets the order of one provider's mappings, highest precedence first.
 func (h *departmentsHandlers) reorderMappings(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ProviderID uuid.UUID   `json:"provider_id"`
-		IDs        []uuid.UUID `json:"ids"`
-	}
+	var in reorderRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -559,6 +583,13 @@ func (h *departmentsHandlers) deleteMapping(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type personOptionJSON struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Technician  bool   `json:"technician"`
 }
 
 // GET /api/v1/departments/{dept}/people → {items: [{id, username, display_name, technician}]}
@@ -589,16 +620,10 @@ func (h *departmentsHandlers) people(w http.ResponseWriter, r *http.Request) {
 	for _, role := range roles {
 		tech[role.ID] = rbac.NewSet(role.Permissions...).Has(rbac.TicketRead)
 	}
-	type personOut struct {
-		ID          string `json:"id"`
-		Username    string `json:"username"`
-		DisplayName string `json:"display_name"`
-		Technician  bool   `json:"technician"`
-	}
-	out := []personOut{}
+	out := []personOptionJSON{}
 	for _, m := range members {
 		if m.Active {
-			out = append(out, personOut{ID: m.UserID.String(), Username: m.Username, DisplayName: m.DisplayName, Technician: tech[m.RoleID]})
+			out = append(out, personOptionJSON{ID: m.UserID.String(), Username: m.Username, DisplayName: m.DisplayName, Technician: tech[m.RoleID]})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})

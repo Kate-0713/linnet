@@ -48,9 +48,9 @@ func toAttachmentsJSON(as []tickets.Attachment) []attachmentJSON {
 }
 
 type messageRequest struct {
-	Body       string  `json:"body_md"`
-	Visibility string  `json:"visibility"`
-	Status     *string `json:"status"`
+	Body       string  `json:"body_md" doc:"Markdown"`
+	Visibility string  `json:"visibility,omitempty" enum:"public,internal" doc:"default public; internal needs ticket.note"`
+	Status     *string `json:"status" enum:"new,open,waiting_requester,waiting_third_party,resolved,closed" doc:"change the status with a reply; needs ticket.update"`
 }
 
 func (in messageRequest) input() tickets.MessageInput {

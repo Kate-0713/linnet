@@ -201,13 +201,15 @@ func (h *usersHandlers) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out[0])
 }
 
+type inviteRequest struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Email       string `json:"email"`
+}
+
 // POST /api/v1/users  {username, display_name, email?} -> {user, link}
 func (h *usersHandlers) invite(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Username    string `json:"username"`
-		DisplayName string `json:"display_name"`
-		Email       string `json:"email"`
-	}
+	var in inviteRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -220,10 +222,7 @@ func (h *usersHandlers) invite(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", "/api/v1/users/"+u.ID.String())
 	noReplay(w) // the invite link signs someone in
-	writeJSON(w, http.StatusCreated, struct {
-		User adminUserJSON `json:"user"`
-		Link linkJSON      `json:"link"`
-	}{toAdminUserJSON(u), toLinkJSON(link)})
+	writeJSON(w, http.StatusCreated, inviteJSON{toAdminUserJSON(u), toLinkJSON(link)})
 }
 
 // linkAction handles POST /api/v1/users/{id}/invite and /password-reset.
@@ -239,9 +238,7 @@ func (h *usersHandlers) linkAction(issue func(*accounts.Service, *http.Request, 
 			return
 		}
 		noReplay(w)
-		writeJSON(w, http.StatusOK, struct {
-			Link linkJSON `json:"link"`
-		}{toLinkJSON(link)})
+		writeJSON(w, http.StatusOK, linkResultJSON{toLinkJSON(link)})
 	}
 }
 
@@ -260,14 +257,16 @@ func (h *usersHandlers) action(do func(*accounts.Service, *http.Request, uuid.UU
 	}
 }
 
+type linkRequest struct {
+	Token string `json:"token"`
+}
+
 // POST /api/v1/auth/links/inspect  {token} -> {kind, username, display_name, expires_at}
 //
 // Public: the set-password page calls it to greet the user before they
 // choose a password. The token comes in the body, never the URL.
 func (h *usersHandlers) inspectLink(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Token string `json:"token"`
-	}
+	var in linkRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -276,9 +275,14 @@ func (h *usersHandlers) inspectLink(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "inspect link")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"kind": info.Kind, "username": info.Username, "display_name": info.DisplayName, "expires_at": info.ExpiresAt.UTC(),
+	writeJSON(w, http.StatusOK, linkInfoJSON{
+		Kind: info.Kind, Username: info.Username, DisplayName: info.DisplayName, ExpiresAt: info.ExpiresAt.UTC(),
 	})
+}
+
+type redeemLinkRequest struct {
+	Token    string `json:"token"`
+	Password string `json:"password"`
 }
 
 // POST /api/v1/auth/links/redeem  {token, password}
@@ -286,10 +290,7 @@ func (h *usersHandlers) inspectLink(w http.ResponseWriter, r *http.Request) {
 // Public. Sets the password; the user then signs in normally (with MFA if
 // they have it).
 func (h *usersHandlers) redeemLink(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Token    string `json:"token"`
-		Password string `json:"password"`
-	}
+	var in redeemLinkRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}

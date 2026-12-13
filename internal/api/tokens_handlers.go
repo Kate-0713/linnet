@@ -27,7 +27,7 @@ type tokenJSON struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
-	Scopes     []string   `json:"scopes"`
+	Scopes     []string   `json:"scopes" enum:"tickets:read,tickets:write,recurring:write,departments:admin,admin"`
 	ExpiresAt  *time.Time `json:"expires_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	LastUsedIP string     `json:"last_used_ip,omitempty"`
@@ -74,7 +74,7 @@ func (h *tokensHandlers) listFor(w http.ResponseWriter, r *http.Request, user uu
 	for _, s := range rbac.TokenScopes() {
 		scopes = append(scopes, string(s))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "scopes": scopes})
+	writeJSON(w, http.StatusOK, tokenListJSON{Items: out, Scopes: scopes})
 }
 
 // GET /api/v1/tokens   (signed-in session: your own tokens)
@@ -86,17 +86,19 @@ func (h *tokensHandlers) list(w http.ResponseWriter, r *http.Request) {
 	h.listFor(w, r, sess.UserID)
 }
 
+type createTokenRequest struct {
+	Name          string   `json:"name"`
+	Scopes        []string `json:"scopes" enum:"tickets:read,tickets:write,recurring:write,departments:admin,admin"`
+	ExpiresInDays *int     `json:"expires_in_days" doc:"1 to 365, or 0 for never; default 90"`
+}
+
 // POST /api/v1/tokens  {name, scopes, expires_in_days}  (0: never)
 func (h *tokensHandlers) create(w http.ResponseWriter, r *http.Request) {
 	sess, ok := requireSession(w, r)
 	if !ok {
 		return
 	}
-	var in struct {
-		Name          string   `json:"name"`
-		Scopes        []string `json:"scopes"`
-		ExpiresInDays *int     `json:"expires_in_days"`
-	}
+	var in createTokenRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}

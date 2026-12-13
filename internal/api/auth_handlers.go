@@ -80,19 +80,18 @@ func (h *authHandlers) session(w http.ResponseWriter, r *http.Request) {
 	for _, p := range perms.List() {
 		global = append(global, string(p))
 	}
-	out := struct {
-		sessionJSON
-		GlobalPermissions []string `json:"global_permissions"`
-	}{toSessionJSON(sess), global}
+	out := sessionWithPermissionsJSON{toSessionJSON(sess), global}
 	writeJSON(w, http.StatusOK, out)
+}
+
+type loginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
 }
 
 // POST /api/v1/auth/login
 func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
+	var in loginRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -129,6 +128,11 @@ func (h *authHandlers) writeSignInError(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+type preferencesRequest struct {
+	Theme *string `json:"theme"`
+	Mode  *string `json:"mode"`
+}
+
 // PATCH /api/v1/auth/preferences  {theme?, mode?} → {theme, mode}
 //
 // The signed-in user's own appearance settings. Under /auth/ so a session
@@ -138,10 +142,7 @@ func (h *authHandlers) setPreferences(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in struct {
-		Theme *string `json:"theme"`
-		Mode  *string `json:"mode"`
-	}
+	var in preferencesRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -169,12 +170,14 @@ func (h *authHandlers) startSession(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusOK, toSessionJSON(sess))
 }
 
+type loginMFARequest struct {
+	MFAToken string `json:"mfa_token"`
+	Code     string `json:"code"`
+}
+
 // POST /api/v1/auth/login/mfa
 func (h *authHandlers) loginMFA(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		MFAToken string `json:"mfa_token"`
-		Code     string `json:"code"`
-	}
+	var in loginMFARequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -214,23 +217,25 @@ func (h *authHandlers) setupStatus(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"needed": needed})
+	writeJSON(w, http.StatusOK, setupStatusJSON{Needed: needed})
+}
+
+type setupRequest struct {
+	SetupToken  string `json:"setup_token"`
+	Username    string `json:"username"`
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name"`
+	Password    string `json:"password"`
+	Department  struct {
+		Name         string `json:"name"`
+		Slug         string `json:"slug"`
+		TicketPrefix string `json:"ticket_prefix"`
+	} `json:"department"`
 }
 
 // POST /api/v1/setup
 func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		SetupToken  string `json:"setup_token"`
-		Username    string `json:"username"`
-		Email       string `json:"email"`
-		DisplayName string `json:"display_name"`
-		Password    string `json:"password"`
-		Department  struct {
-			Name         string `json:"name"`
-			Slug         string `json:"slug"`
-			TicketPrefix string `json:"ticket_prefix"`
-		} `json:"department"`
-	}
+	var in setupRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}

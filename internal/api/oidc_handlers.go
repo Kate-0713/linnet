@@ -58,9 +58,9 @@ func (h *oidcHandlers) providers(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "")
 		return
 	}
-	items := make([]map[string]string, len(opts))
+	items := make([]oidcOptionJSON, len(opts))
 	for i, o := range opts {
-		items[i] = map[string]string{"id": o.ID.String(), "name": o.Name}
+		items[i] = oidcOptionJSON{ID: o.ID.String(), Name: o.Name}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

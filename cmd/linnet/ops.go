@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/kate-0713/linnet/internal/api"
 	"github.com/kate-0713/linnet/internal/backup"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/store"
@@ -165,4 +167,19 @@ func readyURL(listen string) (string, error) {
 		host = "::1"
 	}
 	return "http://" + net.JoinHostPort(host, port) + "/readyz", nil
+}
+
+// runOpenAPI prints the OpenAPI document, as served at /api/v1/openapi.json
+// (ADR 23). It needs no configuration or database.
+func runOpenAPI(out io.Writer) error {
+	d, err := api.Document(version)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(append(b, '\n'))
+	return err
 }

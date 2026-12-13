@@ -62,7 +62,7 @@ func (h *webhooksHandlers) list(w http.ResponseWriter, r *http.Request) {
 	for i, x := range ws {
 		out[i] = toWebhookJSON(x)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "event_types": notify.EventTypes})
+	writeJSON(w, http.StatusOK, webhookListJSON{Items: out, EventTypes: notify.EventTypes})
 }
 
 type webhookRequest struct {
@@ -142,7 +142,7 @@ func (h *webhooksHandlers) rotate(w http.ResponseWriter, r *http.Request) {
 	}
 	noReplay(w)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]string{"secret": secret})
+	writeJSON(w, http.StatusOK, secretJSON{Secret: secret})
 }
 
 // POST /api/v1/departments/{dept}/webhooks/{id}/test: sends now and
@@ -157,10 +157,9 @@ func (h *webhooksHandlers) test(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "test webhook")
 		return
 	}
-	out := map[string]any{"ok": err == nil, "status": status}
+	out := deliveryTestJSON{OK: err == nil, Status: status}
 	if err != nil {
-		out["error"] = err.Error()
-		out["permanent"] = outbox.IsPermanent(err)
+		out.Error, out.Permanent = err.Error(), outbox.IsPermanent(err)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

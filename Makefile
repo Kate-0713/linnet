@@ -4,7 +4,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build build-go web web-check e2e generate test test-short lint vuln run
+.PHONY: build build-go web web-check e2e generate openapi test test-short lint vuln run
 
 # The web UI is built first and embedded in the binary.
 build: web build-go
@@ -29,6 +29,10 @@ e2e: build
 
 generate:
 	sqlc generate
+
+# The committed OpenAPI document (ADR 23); a test fails when it's stale.
+openapi:
+	go run ./cmd/linnet openapi > api/openapi.json
 
 # Integration tests open a temporary SQLite database each; nothing to install.
 test:

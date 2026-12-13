@@ -175,6 +175,10 @@ func (h *providersHandlers) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type providerTestRequest struct {
+	Username string `json:"username"`
+}
+
 // POST /api/v1/auth-providers/{id}/test  {username?}
 //
 // LDAP: connects with the saved settings and optionally looks someone up
@@ -185,9 +189,7 @@ func (h *providersHandlers) test(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in struct {
-		Username string `json:"username"`
-	}
+	var in providerTestRequest
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
@@ -196,11 +198,11 @@ func (h *providersHandlers) test(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, "test provider")
 		return
 	}
-	out := map[string]any{"ok": res.OK, "error": nilIfEmpty(res.Error), "found": res.Found}
+	out := providerTestJSON{OK: res.OK, Error: nilIfEmpty(res.Error), Found: res.Found}
 	if res.Found {
-		out["user"] = map[string]any{
-			"dn": res.DN, "subject": res.Identity.Subject, "username": res.Identity.Username,
-			"display_name": res.Identity.DisplayName, "email": res.Identity.Email, "groups": res.Identity.Groups,
+		out.User = &providerTestUserJSON{
+			DN: res.DN, Subject: res.Identity.Subject, Username: res.Identity.Username,
+			DisplayName: res.Identity.DisplayName, Email: res.Identity.Email, Groups: res.Identity.Groups,
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

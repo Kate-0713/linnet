@@ -164,10 +164,81 @@ never by full URL, so they stay few.
 
 ## Upgrades
 
+Releases are on GitHub (<https://github.com/kate-0713/linnet/releases>):
+Linux binaries for amd64 and arm64, a `SHA256SUMS` file with its signature,
+SBOMs, and images at `ghcr.io/kate-0713/linnet:<version>`. Linnet checks for
+a new release once a day and shows system admins a banner when one is out.
+It never upgrades itself on its own. To turn the check off (it only asks GitHub which
+release is newest; nothing about your server is sent), use Administration,
+General, Updates.
+
 1. Take a backup.
-2. Replace the binary or image (`docker compose pull` or
-   `docker compose build`, then `docker compose up -d`).
+2. Replace the binary or image:
+   - Docker: set the new version in `compose.yaml`, then
+     `docker compose pull && docker compose up -d`.
+   - Binary: download it and `SHA256SUMS`, check it with
+     `sha256sum --ignore-missing -c SHA256SUMS`, replace the old binary,
+     and restart the service.
 3. Migrations run on start.
+
+### Updating from the app (native installs)
+
+When a newer release is out, Administration, General, Updates offers
+**Install vX and restart** to system admins. It only ever runs when an
+admin clicks it. It:
+
+1. downloads `SHA256SUMS` and checks its signature against the release key
+   built into Linnet;
+2. downloads the binary for this machine, checks it against `SHA256SUMS`,
+   and runs it once to check it reports the new version;
+3. writes a backup to `<data dir>/backups/pre-update-<old version>-<time>.tar.gz`
+   (the newest two are kept);
+4. keeps the current binary beside it as `linnet.previous`, and moves the
+   new one into its place;
+5. shuts down like a normal stop, then starts the new binary in the same
+   process. Migrations run, and everyone is back within seconds.
+
+If any check fails, nothing changes and the page says why.
+
+It needs the account Linnet runs as to be able to write the binary's
+directory. It's not offered in the container image (pull the new image),
+for Nix installs (update your configuration) or for development builds.
+
+To go back: stop Linnet, `mv linnet.previous linnet`, and start it.
+Rolling back one minor version is safe. Further back, restore the
+pre-update backup with the old binary.
+
+A systemd unit that allows this:
+
+```ini
+# /etc/systemd/system/linnet.service
+[Service]
+User=linnet
+EnvironmentFile=/etc/linnet.env
+ExecStart=/opt/linnet/linnet serve
+Restart=on-failure
+# The binary's directory is the linnet user's, so updates can replace it.
+# /opt/linnet: owner linnet, mode 0755. The data directory: owner linnet, 0700.
+ProtectSystem=strict
+ReadWritePaths=/opt/linnet /var/lib/linnet
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+If you'd rather the service account couldn't change its own binary, leave
+`/opt/linnet` owned by root. The page then says it can't update, and you
+upgrade by hand as above.
+
+To check an image's signature:
+
+```sh
+cosign verify ghcr.io/kate-0713/linnet:<version> \
+  --certificate-identity-regexp '^https://github.com/kate-0713/linnet/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 Schema changes are expand-then-contract, so going back one minor version
 is safe: run the previous binary or image against the same data. To go

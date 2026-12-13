@@ -10,6 +10,7 @@
 	import Logo from '#lib/ui/Logo.svelte';
 	import AccountMenu from '#lib/shell/AccountMenu.svelte';
 	import DepartmentSwitcher from '#lib/shell/DepartmentSwitcher.svelte';
+	import ReleaseBanner from '#lib/shell/ReleaseBanner.svelte';
 	import type { LayoutData } from './$types';
 
 	let { data, children }: { data: LayoutData; children: Snippet } = $props();
@@ -34,6 +35,9 @@
 		<div class="spacer"></div>
 		<AccountMenu />
 	</header>
+	{#if session.current?.global_permissions.includes('system.admin') && !session.current?.mfa_enrolment_required}
+		<ReleaseBanner />
+	{/if}
 	<div class="content">{@render children()}</div>
 </div>
 

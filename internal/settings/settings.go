@@ -232,3 +232,25 @@ func (s *Service) MetricsCheck(ctx context.Context, tok string) (ok, enabled boo
 	ok, err = s.CheckMetricsToken(ctx, tok)
 	return ok, true, err
 }
+
+// ReleaseCheck reports whether Linnet checks for new releases (ADR 28).
+func (s *Service) ReleaseCheck(ctx context.Context) (bool, error) {
+	return s.q.ReleaseCheck(ctx)
+}
+
+// SetReleaseCheck turns the daily release check on or off.
+func (s *Service) SetReleaseCheck(ctx context.Context, actor audit.Actor, on bool) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
+		if err := s.q.WithTx(tx).SetReleaseCheck(ctx, on); err != nil {
+			return fmt.Errorf("save release check: %w", err)
+		}
+		return audit.Record(ctx, tx, audit.Entry{Actor: actor, Action: "settings.release_check_changed", TargetType: "instance", Details: map[string]any{"enabled": on}})
+	})
+}
+
+// RecordUpdate audits an admin starting an in-app update (ADR 29).
+func (s *Service) RecordUpdate(ctx context.Context, actor audit.Actor, from, to string) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
+		return audit.Record(ctx, tx, audit.Entry{Actor: actor, Action: "system.update_started", TargetType: "instance", Details: map[string]any{"from": from, "to": to}})
+	})
+}

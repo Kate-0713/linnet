@@ -17,7 +17,7 @@ import (
 	"github.com/kate-0713/linnet/internal/rbac"
 )
 
-var update = flag.Bool("update", false, "rewrite api/openapi.json")
+var updateDoc = flag.Bool("update", false, "rewrite api/openapi.json")
 
 func renderDoc(t *testing.T) []byte {
 	t.Helper()
@@ -37,7 +37,7 @@ func renderDoc(t *testing.T) []byte {
 func TestOpenAPIDocumentIsCurrent(t *testing.T) {
 	got := renderDoc(t)
 	path := filepath.Join("..", "..", "api", "openapi.json")
-	if *update {
+	if *updateDoc {
 		if err := os.WriteFile(path, got, 0o644); err != nil { //nolint:gosec // a committed document
 			t.Fatal(err)
 		}

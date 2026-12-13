@@ -57,7 +57,7 @@ var placeholder = make([]byte, 32)
 
 // Reserve claims key for user. ok is false if the key exists: Get it.
 func (s *Service) Reserve(ctx context.Context, user uuid.UUID, key, method, path string) (bool, error) {
-	n, err := s.q.ReserveKey(ctx, idempotencydb.ReserveKeyParams{UserID: user, Key: key, Method: method, Path: path, RequestHash: placeholder})
+	n, err := s.q.ReserveKey(ctx, idempotencydb.ReserveKeyParams{UserID: user, Key: key, Method: method, Path: path, RequestHash: placeholder, CreatedAt: s.now()})
 	if err != nil {
 		return false, fmt.Errorf("reserve idempotency key: %w", err)
 	}

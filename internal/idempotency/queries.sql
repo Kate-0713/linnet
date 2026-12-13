@@ -2,8 +2,9 @@
 
 -- name: ReserveKey :execrows
 -- Claims a key for a first request. 0 rows: someone already has it.
-INSERT INTO idempotency_keys (user_id, key, method, path, request_hash)
-VALUES (@user_id, @key, @method, @path, @request_hash)
+-- created_at comes from the service's clock, the one expiry is judged by.
+INSERT INTO idempotency_keys (user_id, key, method, path, request_hash, created_at)
+VALUES (@user_id, @key, @method, @path, @request_hash, @created_at)
 ON CONFLICT (user_id, key) DO NOTHING;
 
 -- name: GetKey :one

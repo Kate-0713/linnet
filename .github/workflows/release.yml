@@ -1,0 +1,142 @@
+# SPDX-FileCopyrightText: 2026 Kate O'Grady
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Releases (ADR 28). Pushing a tag vX.Y.Z publishes:
+#   - linnet-linux-amd64 and linnet-linux-arm64, static binaries;
+#   - SHA256SUMS, and SHA256SUMS.sig signed with the release key that
+#     Linnet's in-app update checks (secret RELEASE_SIGNING_KEY);
+#   - SBOMs for the Go module and the web UI (CycloneDX);
+#   - ghcr.io/kate-0713/linnet:X.Y.Z, X.Y and latest for amd64 and arm64,
+#     signed with cosign (keyless, this workflow's identity), with SBOM and
+#     provenance attestations.
+# Pre-release tags (v1.2.0-rc.1) publish a GitHub pre-release and the
+# X.Y.Z-rc.N image tag only.
+
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -race -count=1 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build the UI
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Build the binaries
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          rm -rf internal/web/dist/_app
+          cp -r web/build/. internal/web/dist/
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION}" -o dist/linnet-linux-$arch ./cmd/linnet
+          done
+          [ "$(./dist/linnet-linux-amd64 version)" = "$VERSION" ]
+      - name: SBOMs
+        run: |
+          go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1 app -json -licenses \
+            -main cmd/linnet -output dist/linnet-go.cdx.json
+          (cd web && npx --yes @cyclonedx/cyclonedx-npm@4 --omit dev --output-file ../dist/linnet-web.cdx.json)
+      - name: Checksums and signature
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          cd dist
+          sha256sum linnet-linux-amd64 linnet-linux-arm64 linnet-go.cdx.json linnet-web.cdx.json > SHA256SUMS
+          go run ../cmd/linnet-release sign SHA256SUMS
+          go run ../cmd/linnet-release verify SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=""
+          case "$TAG" in *-*) pre="--prerelease" ;; esac
+          gh release create "$TAG" --verify-tag --generate-notes $pre dist/*
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless cosign signing
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tags
+        id: tags
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          v=${TAG#v}
+          tags="$image:$v"
+          case "$v" in
+            *-*) ;; # pre-release: its own tag only
+            *) tags="$tags,$image:${v%.*},$image:latest" ;;
+          esac
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: VERSION=${{ github.ref_name }}
+          sbom: true
+          provenance: mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
+      - uses: sigstore/cosign-installer@v4
+      - name: Sign
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ steps.tags.outputs.image }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"

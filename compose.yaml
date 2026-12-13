@@ -7,8 +7,9 @@
 
 services:
   linnet:
-    # Builds from this checkout. Once release images are published, use
-    # image: ghcr.io/kate-0713/linnet:<version> instead.
+    # Builds from this checkout. To run a published release instead, replace
+    # these two lines with image: ghcr.io/kate-0713/linnet:<version>
+    # (see OPERATIONS.md, Upgrades).
     build: .
     image: linnet:local
     restart: unless-stopped

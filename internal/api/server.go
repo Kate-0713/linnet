@@ -25,11 +25,13 @@ import (
 	"github.com/kate-0713/linnet/internal/openapi"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
+	"github.com/kate-0713/linnet/internal/release"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sla"
 	"github.com/kate-0713/linnet/internal/sso"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/tokens"
+	"github.com/kate-0713/linnet/internal/update"
 )
 
 // Pinger reports whether a dependency (the database) is reachable.
@@ -53,6 +55,8 @@ type Deps struct {
 	Tokens      *tokens.Service
 	Inbound     *inbound.Service
 	Alerts      *alerts.Service
+	Release     *release.Checker
+	Updater     *update.Updater
 	// Metrics, if set, counts requests and serves /metrics (ADR 27).
 	Metrics        *metrics.Registry
 	MetricsHandler http.Handler
@@ -196,6 +200,11 @@ func routesFor(d Deps) (*router, *Sessions) {
 	// Not in GET /settings: it describes the internal network.
 	rt.admin("GET /api/v1/settings/private-destinations", sh.privateDestinations, op{Summary: "Private networks webhooks and mailboxes may reach", Resp: privateDestinationsJSON{}})
 	rt.admin("PUT /api/v1/settings/private-destinations", sh.setPrivateDestinations, op{Summary: "Set the private networks webhooks and mailboxes may reach", Body: privateDestinationsRequest{}, Resp: privateDestinationsJSON{}})
+	rlh := &releaseHandlers{checker: d.Release, updater: d.Updater, settings: d.Settings, log: d.Log}
+	rt.admin("GET /api/v1/system/release", rlh.get, op{Summary: "This build's version and the newest release", Resp: releaseJSON{}})
+	rt.admin("POST /api/v1/system/release/check", rlh.check, op{Summary: "Check GitHub for a new release now", Resp: releaseJSON{}})
+	rt.admin("POST /api/v1/system/update", rlh.update, op{Summary: "Install the newest release and restart", Description: "Native installs only, and only when a signed-in admin asks: never automatic. Downloads the release, checks its signature and checksum, takes a backup into the data directory, keeps the current binary as <name>.previous, swaps in the new one and restarts. Follow it with GET /system/release.", Body: updateRequest{}, Resp: releaseJSON{}, Status: http.StatusAccepted, Errors: []int{http.StatusConflict}})
+	rt.admin("PUT /api/v1/settings/release-check", rlh.setCheck, op{Summary: "Turn the daily release check on or off", Body: releaseCheckRequest{}, Resp: releaseJSON{}})
 	rt.admin("GET /api/v1/settings/metrics", sh.metrics, op{Summary: "Whether Prometheus metrics are on", Resp: metricsSettingsJSON{}})
 	rt.admin("POST /api/v1/settings/metrics/token", sh.rotateMetricsToken, op{Summary: "Turn metrics on, or replace the scrape token", Description: "The old token stops working at once. The new one is in the response, once.", Resp: metricsTokenJSON{}})
 	rt.admin("DELETE /api/v1/settings/metrics/token", sh.disableMetrics, op{Summary: "Turn metrics off: /metrics answers 404"})

@@ -115,6 +115,7 @@ sql:
           - {column: departments.email_enabled, go_type: bool}
           - {column: mailboxes.active, go_type: bool}
           - {column: alert_sources.active, go_type: bool}
+          - {column: instance_settings.release_check, go_type: bool}
           - {column: alert_sources.last_received_at, go_type: {type: time.Time, pointer: true}}
           - {column: mailboxes.create_requesters, go_type: bool}
           - {column: mailboxes.require_auth, go_type: bool}

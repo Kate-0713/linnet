@@ -28,7 +28,9 @@ export async function startLinnet(port: number): Promise<Linnet> {
 			LINNET_BASE_URL: baseURL,
 			LINNET_LISTEN_ADDR: `127.0.0.1:${port}`,
 			LINNET_DATA_DIR: dataDir,
-			LINNET_SECRET_KEY: randomBytes(48).toString('base64')
+			LINNET_SECRET_KEY: randomBytes(48).toString('base64'),
+			// Never ask the real GitHub: nothing listens here, so checks fail fast.
+			LINNET_RELEASE_API: 'http://127.0.0.1:9'
 		},
 		stdio: ['ignore', 'ignore', 'pipe']
 	});

@@ -32,6 +32,7 @@ import (
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
+	"github.com/kate-0713/linnet/internal/release"
 	"github.com/kate-0713/linnet/internal/secretbox"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sla"
@@ -40,6 +41,7 @@ import (
 	"github.com/kate-0713/linnet/internal/testutil/storetest"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/tokens"
+	"github.com/kate-0713/linnet/internal/update"
 )
 
 const testPassword = "correct horse battery staple"
@@ -96,6 +98,16 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	ts := tickets.NewService(pool, store, now)
 	st := settings.NewService(pool)
 	reg := metrics.New("test")
+	// A stand-in for GitHub's releases API.
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"tag_name":"v1.1.0","html_url":"https://github.com/kate-0713/linnet/releases/tag/v1.1.0","published_at":"2026-12-01T00:00:00Z"}`)
+	}))
+	t.Cleanup(gh.Close)
+	rel := release.NewChecker("v1.0.0", st.ReleaseCheck, log)
+	rel.API = gh.URL
+	// In a container, as far as updates go: the API reports why not.
+	upd := update.New("v1.0.0", rel, t.TempDir(), nil, func() {}, log)
+	upd.Install = "container"
 	ts.SetTimezone(st.Location)
 	attDir := t.TempDir()
 	attStore, err := attachments.NewFS(attDir)
@@ -120,7 +132,7 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	inb := inbound.NewService(pool, box, st.PrivateDestinations, inbound.Deps{Tickets: ts, Accounts: acc, Members: departments.NewService(pool, now), Perms: store}, now)
 	h := NewHandler(Deps{DB: pool, Inbound: inb, Alerts: alerts.NewService(pool, ts, now), Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
 		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, Tokens: tokens.NewService(pool, now), Idempotency: idempotency.NewService(pool, now), SecureCookies: tls, Log: log,
-		Metrics: reg, MetricsHandler: &metrics.Handler{Registry: reg, Queries: metricsdb.New(pool), DBSize: pool.Size, Check: st.MetricsCheck, Log: log}})
+		Release: rel, Updater: upd, Metrics: reg, MetricsHandler: &metrics.Handler{Registry: reg, Queries: metricsdb.New(pool), DBSize: pool.Size, Check: st.MetricsCheck, Log: log}})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()

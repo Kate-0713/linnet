@@ -18,11 +18,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -35,6 +37,7 @@ import (
 	"github.com/kate-0713/linnet/internal/api"
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
+	"github.com/kate-0713/linnet/internal/backup"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
@@ -45,6 +48,7 @@ import (
 	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
+	"github.com/kate-0713/linnet/internal/release"
 	"github.com/kate-0713/linnet/internal/secretbox"
 	"github.com/kate-0713/linnet/internal/settings"
 	"github.com/kate-0713/linnet/internal/sla"
@@ -52,6 +56,7 @@ import (
 	"github.com/kate-0713/linnet/internal/store"
 	"github.com/kate-0713/linnet/internal/tickets"
 	"github.com/kate-0713/linnet/internal/tokens"
+	"github.com/kate-0713/linnet/internal/update"
 	"github.com/kate-0713/linnet/internal/web"
 )
 
@@ -60,7 +65,17 @@ var version = "dev"
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(os.Args[1:], log); err != nil {
+	err := run(os.Args[1:], log)
+	var re *restartError
+	if errors.As(err, &re) {
+		log.Info("restarting into the new version", "binary", re.exe)
+		// Same PID, arguments and environment: systemd and the like see
+		// one service that kept running.
+		err = syscall.Exec(re.exe, os.Args, os.Environ()) //nolint:gosec // our own binary, verified before install
+		log.Error("restart failed: start Linnet again (the previous binary is beside it, as .previous)", "err", err)
+		os.Exit(1)
+	}
+	if err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -138,6 +153,25 @@ func run(args []string, log *slog.Logger) error {
 	}
 
 	settingsSvc := settings.NewService(db)
+	// New releases (ADR 28): a daily check, unless an admin turns it off.
+	releaseChecker := release.NewChecker(version, settingsSvc.ReleaseCheck, log)
+	if api := os.Getenv("LINNET_RELEASE_API"); api != "" {
+		releaseChecker.API = api // tests, or a mirror of GitHub's releases API
+	}
+	// In-app updates (ADR 29): only when an admin asks. Restarting shuts
+	// the server down like a SIGTERM, then main runs the new binary.
+	restart := make(chan struct{})
+	var restartOnce sync.Once
+	updater := update.New(version, releaseChecker, cfg.DataDir,
+		func(ctx context.Context, w io.Writer) error {
+			_, err := backup.Create(ctx, cfg.DataDir, version, w)
+			return err
+		},
+		func() { restartOnce.Do(func() { close(restart) }) }, log)
+	if api := os.Getenv("LINNET_RELEASE_API"); api != "" {
+		updater.UseMirror(api)
+	}
+	go releaseChecker.Run(ctx)
 	// Prometheus metrics (ADR 27): off until an admin makes a scrape token.
 	metricsReg := metrics.New(version)
 	metricsHandler := &metrics.Handler{
@@ -209,6 +243,8 @@ func run(args []string, log *slog.Logger) error {
 		Departments:    depSvc,
 		Inbound:        inboundSvc,
 		Alerts:         alertsSvc,
+		Release:        releaseChecker,
+		Updater:        updater,
 		Settings:       settingsSvc,
 		Metrics:        metricsReg,
 		MetricsHandler: metricsHandler,
@@ -228,6 +264,7 @@ func run(args []string, log *slog.Logger) error {
 		errc <- srv.ListenAndServe()
 	}()
 
+	restarting := false
 	select {
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
@@ -235,6 +272,8 @@ func run(args []string, log *slog.Logger) error {
 		}
 		return nil
 	case <-ctx.Done():
+	case <-restart:
+		restarting = true
 	}
 
 	log.Info("shutting down")
@@ -247,8 +286,17 @@ func run(args []string, log *slog.Logger) error {
 	case <-outboxDone:
 	case <-shutdownCtx.Done():
 	}
+	if restarting && err == nil {
+		return &restartError{exe: updater.Exe}
+	}
 	return err
 }
+
+// restartError asks main to run the newly installed binary in this
+// process's place, once everything (the database, its lock) is closed.
+type restartError struct{ exe string }
+
+func (e *restartError) Error() string { return "restart into " + e.exe }
 
 // purgeExpired deletes expired sessions, MFA challenges, account links
 // and API tokens hourly.

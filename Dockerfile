@@ -35,7 +35,8 @@ COPY --from=build /out/linnet /linnet
 # copies this ownership and mode; a bind mount needs them set on the host.
 COPY --from=build --chown=65532:65532 --chmod=0700 /out/data /data
 ENV LINNET_DATA_DIR=/data \
-    LINNET_LISTEN_ADDR=:8080
+    LINNET_LISTEN_ADDR=:8080 \
+    LINNET_INSTALL=container
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD ["/linnet", "healthcheck"]

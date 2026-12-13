@@ -50,6 +50,17 @@ func (q *Queries) PrivateDestinations(ctx context.Context) (store.StringList, er
 	return private_destinations, err
 }
 
+const releaseCheck = `-- name: ReleaseCheck :one
+SELECT release_check FROM instance_settings WHERE id = 1
+`
+
+func (q *Queries) ReleaseCheck(ctx context.Context) (bool, error) {
+	row := q.db.QueryRowContext(ctx, releaseCheck)
+	var release_check bool
+	err := row.Scan(&release_check)
+	return release_check, err
+}
+
 const setMetricsTokenHash = `-- name: SetMetricsTokenHash :exec
 UPDATE instance_settings SET metrics_token_hash = ?1 WHERE id = 1
 `
@@ -65,6 +76,15 @@ UPDATE instance_settings SET private_destinations = ?1 WHERE id = 1
 
 func (q *Queries) SetPrivateDestinations(ctx context.Context, privateDestinations store.StringList) error {
 	_, err := q.db.ExecContext(ctx, setPrivateDestinations, privateDestinations)
+	return err
+}
+
+const setReleaseCheck = `-- name: SetReleaseCheck :exec
+UPDATE instance_settings SET release_check = ?1 WHERE id = 1
+`
+
+func (q *Queries) SetReleaseCheck(ctx context.Context, releaseCheck bool) error {
+	_, err := q.db.ExecContext(ctx, setReleaseCheck, releaseCheck)
 	return err
 }
 

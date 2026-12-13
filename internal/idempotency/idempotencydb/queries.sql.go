@@ -113,8 +113,8 @@ func (q *Queries) ReleaseKey(ctx context.Context, arg ReleaseKeyParams) error {
 
 const reserveKey = `-- name: ReserveKey :execrows
 
-INSERT INTO idempotency_keys (user_id, key, method, path, request_hash)
-VALUES (?1, ?2, ?3, ?4, ?5)
+INSERT INTO idempotency_keys (user_id, key, method, path, request_hash, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 ON CONFLICT (user_id, key) DO NOTHING
 `
 
@@ -124,10 +124,12 @@ type ReserveKeyParams struct {
 	Method      string
 	Path        string
 	RequestHash []byte
+	CreatedAt   time.Time
 }
 
 // Idempotency keys belong to a user: every query takes user_id.
 // Claims a key for a first request. 0 rows: someone already has it.
+// created_at comes from the service's clock, the one expiry is judged by.
 func (q *Queries) ReserveKey(ctx context.Context, arg ReserveKeyParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, reserveKey,
 		arg.UserID,
@@ -135,6 +137,7 @@ func (q *Queries) ReserveKey(ctx context.Context, arg ReserveKeyParams) (int64, 
 		arg.Method,
 		arg.Path,
 		arg.RequestHash,
+		arg.CreatedAt,
 	)
 	if err != nil {
 		return 0, err

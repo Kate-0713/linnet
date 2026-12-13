@@ -8,6 +8,7 @@
 	import PageHeader from '#lib/admin/PageHeader.svelte';
 	import EmailSettings from './EmailSettings.svelte';
 	import MetricsSettings from './MetricsSettings.svelte';
+	import UpdateSettings from './UpdateSettings.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -118,6 +119,8 @@
 <EmailSettings initial={data.email} />
 
 <MetricsSettings initial={data.metricsEnabled} />
+
+<UpdateSettings initial={data.release} />
 
 <style>
 	.general + .general {

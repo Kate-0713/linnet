@@ -206,6 +206,7 @@ type InstanceSetting struct {
 	EmailFromName       string
 	EmailFromAddress    string
 	MetricsTokenHash    []byte
+	ReleaseCheck        bool
 }
 
 type Mailbox struct {

@@ -2108,6 +2108,104 @@
         ],
         "type": "object"
       },
+      "Release": {
+        "properties": {
+          "can_update": {
+            "description": "an update is available and this install can install it",
+            "type": "boolean"
+          },
+          "check_enabled": {
+            "description": "whether Linnet asks GitHub daily",
+            "type": "boolean"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current": {
+            "description": "this build's version",
+            "type": "string"
+          },
+          "error": {
+            "description": "why the last check failed",
+            "type": "string"
+          },
+          "latest": {
+            "description": "the newest published release; empty until a check succeeds",
+            "type": "string"
+          },
+          "latest_url": {
+            "description": "its release notes",
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_build": {
+            "description": "false for development builds, which never compare as older",
+            "type": "boolean"
+          },
+          "update_available": {
+            "type": "boolean"
+          },
+          "update_blocker": {
+            "description": "why this install can't update itself (containers, Nix, development builds…)",
+            "type": "string"
+          },
+          "update_error": {
+            "type": "string"
+          },
+          "update_phase": {
+            "enum": [
+              "idle",
+              "downloading",
+              "backing_up",
+              "installing",
+              "restarting",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "update_to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "release_build",
+          "latest",
+          "latest_url",
+          "published_at",
+          "update_available",
+          "check_enabled",
+          "checked_at",
+          "error",
+          "can_update",
+          "update_blocker",
+          "update_phase",
+          "update_to",
+          "update_error"
+        ],
+        "type": "object"
+      },
+      "ReleaseCheckRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "ReorderRequest": {
         "properties": {
           "ids": {
@@ -3156,6 +3254,18 @@
           "group_name",
           "role_id",
           "precedence"
+        ],
+        "type": "object"
+      },
+      "UpdateRequest": {
+        "properties": {
+          "version": {
+            "description": "the release to install: must be the latest, as shown",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
         ],
         "type": "object"
       },
@@ -13025,6 +13135,78 @@
         ]
       }
     },
+    "/api/v1/settings/release-check": {
+      "put": {
+        "description": "Needs `system.admin`.",
+        "operationId": "putSettingsReleaseCheck",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Release"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Turn the daily release check on or off",
+        "tags": [
+          "Settings"
+        ]
+      }
+    },
     "/api/v1/setup": {
       "get": {
         "description": "No sign-in needed.",
@@ -13106,6 +13288,216 @@
         "summary": "Create the first admin and department",
         "tags": [
           "Sign-in and account"
+        ]
+      }
+    },
+    "/api/v1/system/release": {
+      "get": {
+        "description": "Needs `system.admin`.",
+        "operationId": "getSystemRelease",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Release"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "This build's version and the newest release",
+        "tags": [
+          "Other"
+        ]
+      }
+    },
+    "/api/v1/system/release/check": {
+      "post": {
+        "description": "Needs `system.admin`.",
+        "operationId": "postSystemReleaseCheck",
+        "parameters": [
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Release"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Check GitHub for a new release now",
+        "tags": [
+          "Other"
+        ]
+      }
+    },
+    "/api/v1/system/update": {
+      "post": {
+        "description": "Native installs only, and only when a signed-in admin asks: never automatic. Downloads the release, checks its signature and checksum, takes a backup into the data directory, keeps the current binary as \u003cname\u003e.previous, swaps in the new one and restarts. Follow it with GET /system/release.\n\nNeeds `system.admin`.",
+        "operationId": "postSystemUpdate",
+        "parameters": [
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Release"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Install the newest release and restart",
+        "tags": [
+          "Other"
         ]
       }
     },

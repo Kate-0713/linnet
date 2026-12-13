@@ -45,3 +45,18 @@ test('a system admin turns metrics on and off', async ({ page, baseURL }) => {
 	expect((await scrape(baseURL!, token)).status).toBe(404);
 	expect(errors).toEqual([]);
 });
+
+test('the updates section explains a development build and reports a failed check', async ({ page }) => {
+	await page.goto('/admin/general');
+	const section = page.getByRole('region', { name: 'Updates' });
+	await expect(section).toContainText("That's a development build");
+	await section.getByRole('button', { name: 'Check now' }).click();
+	await expect(section).toContainText("The last check failed: couldn't reach GitHub");
+	await section.getByRole('switch', { name: 'Check for new releases daily' }).click();
+	await page.reload();
+	await expect(
+		page
+			.getByRole('region', { name: 'Updates' })
+			.getByRole('switch', { name: 'Check for new releases daily' })
+	).toHaveAttribute('aria-checked', 'false');
+});

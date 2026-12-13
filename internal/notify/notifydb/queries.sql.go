@@ -13,6 +13,24 @@ import (
 	"github.com/kate-0713/linnet/internal/store"
 )
 
+const approverRecipient = `-- name: ApproverRecipient :one
+SELECT email, display_name FROM users WHERE id = ?1 AND active AND email IS NOT NULL
+`
+
+type ApproverRecipientRow struct {
+	Email       *string
+	DisplayName string
+}
+
+// An approver's address. Whether they may still approve is the changes
+// service's to say: they needn't be a member (a system admin isn't).
+func (q *Queries) ApproverRecipient(ctx context.Context, userID uuid.UUID) (ApproverRecipientRow, error) {
+	row := q.db.QueryRowContext(ctx, approverRecipient, userID)
+	var i ApproverRecipientRow
+	err := row.Scan(&i.Email, &i.DisplayName)
+	return i, err
+}
+
 const deleteWebhook = `-- name: DeleteWebhook :execrows
 DELETE FROM webhooks WHERE id = ?1 AND department_id = ?2
 `

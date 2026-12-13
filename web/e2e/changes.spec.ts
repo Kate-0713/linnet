@@ -1,17 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Kate O'Grady
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Change requests: a technician plans one and submits it for approval,
-// runs an emergency one, and a requester sees none of it.
+// Change requests: a technician plans one and submits it, an approver
+// rejects and then approves it, an emergency one is approved afterwards, and
+// a requester sees none of it.
 
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { requesterState, techState } from './global-setup.ts';
+import { adminState, requesterState, techState } from './global-setup.ts';
 import { watchErrors } from './util.ts';
 
 test.describe.configure({ mode: 'serial' });
 
 let rory: Page;
 let tess: Page;
+let ada: Page; // the system admin, who Tess asks to approve
 let change = '';
 let ticket = '';
 const pageErrors: [string, string[]][] = [];
@@ -25,9 +27,10 @@ async function open(browser: Browser, state: string, who: string) {
 test.beforeAll(async ({ browser }) => {
 	rory = await open(browser, requesterState, 'rory');
 	tess = await open(browser, techState, 'tess');
+	ada = await open(browser, adminState, 'admin');
 });
 test.afterAll(async () => {
-	for (const p of [rory, tess]) await p.context().close();
+	for (const p of [rory, tess, ada]) await p.context().close();
 });
 
 const button = (name: string) => tess.getByRole('button', { name, exact: true });
@@ -35,6 +38,7 @@ const dialog = () => tess.getByRole('alertdialog');
 const confirm = (name: string) => dialog().getByRole('button', { name, exact: true }).click();
 const region = (name: string) => tess.getByRole('region', { name, exact: true });
 const field = (name: string) => tess.getByLabel(name, { exact: true });
+const approver = () => dialog().getByRole('checkbox', { name: 'E2E Admin' });
 
 test('a technician drafts a change', async () => {
 	await tess.goto('/it/tickets/new');
@@ -99,12 +103,35 @@ test('a stale page can’t submit it', async () => {
 	await expect(tess.locator('h1')).toHaveText('Patch both domain controllers');
 });
 
-test('submitting it records the note', async () => {
+test('submitting it names the approvers and records the note', async () => {
 	await button('Submit for approval').click();
+	await approver().check();
 	await dialog().getByLabel('Note (optional)').fill('Ready for Saturday.');
 	await confirm('Submit for approval');
 	await expect(region('Details')).toContainText('Awaiting approval');
 	await expect(region('History')).toContainText('Ready for Saturday.');
+	await expect(region('Approval')).toContainText('E2E Admin · Waiting');
+	await expect(button('Approve')).toHaveCount(0);
+});
+
+test('a rejection sends it back, and the rejecter stays on it', async () => {
+	await ada.goto(change);
+	await ada.getByRole('button', { name: 'Reject', exact: true }).click();
+	const reject = ada.getByRole('alertdialog');
+	await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+	await expect(reject).toContainText('say why');
+	await reject.getByLabel('Why are you rejecting it?').fill('Say which DC goes first.');
+	await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+	await expect(ada.getByRole('region', { name: 'Details' })).toContainText('Draft');
+
+	await tess.goto(change);
+	await expect(tess.getByRole('status').filter({ hasText: 'Rejected by E2E Admin.' })).toBeVisible();
+	await expect(region('Approval')).toContainText('Say which DC goes first.');
+	await button('Submit for approval').click();
+	await expect(approver()).toBeChecked();
+	await expect(approver()).toBeDisabled();
+	await confirm('Submit for approval');
+	await expect(region('Details')).toContainText('Awaiting approval');
 });
 
 test('requesters see nothing of changes', async () => {
@@ -119,18 +146,29 @@ test('requesters see nothing of changes', async () => {
 	}
 });
 
-test('an emergency change starts without approval but can’t be reviewed', async () => {
+test('an emergency change starts without approval, and is approved afterwards', async () => {
 	await tess.goto('/it/changes/new');
 	await field('Title').fill('Block the attacking address');
 	await field('Type').selectOption('emergency');
 	await button('Save draft').click();
 	await button('Start emergency change').click();
+	await approver().check();
 	await confirm('Start emergency change');
 	await expect(region('Details')).toContainText('In progress');
 	await button('Mark completed').click();
 	await confirm('Mark completed');
 	await expect(region('Details')).toContainText('Completed');
 	await expect(button('Mark reviewed')).toHaveCount(0);
+	await expect(
+		tess.getByRole('status').filter({ hasText: 'waiting for retrospective approval' })
+	).toBeVisible();
+
+	await ada.goto('/it/changes?approval=mine');
+	await ada.getByRole('link', { name: 'Block the attacking address' }).click();
+	await ada.getByRole('button', { name: 'Approve', exact: true }).click();
+	await ada.getByRole('alertdialog').getByRole('button', { name: 'Approve', exact: true }).click();
+	await expect(ada.getByRole('region', { name: 'Approval' })).toContainText('E2E Admin · Approved');
+	await expect(ada.getByRole('button', { name: 'Mark reviewed', exact: true })).toBeVisible();
 });
 
 test('the list filters by status', async () => {
@@ -139,6 +177,15 @@ test('the list filters by status', async () => {
 	await expect(tess).toHaveURL(/status=awaiting_approval/);
 	await expect(tess.getByRole('link', { name: 'Patch both domain controllers' })).toBeVisible();
 	await expect(tess.getByRole('link', { name: 'Block the attacking address' })).toHaveCount(0);
+});
+
+test('approving a change schedules it', async () => {
+	await ada.goto('/it/changes?approval=needed');
+	await ada.getByRole('link', { name: 'Patch both domain controllers' }).click();
+	await ada.getByRole('button', { name: 'Approve', exact: true }).click();
+	await ada.getByRole('alertdialog').getByRole('button', { name: 'Approve', exact: true }).click();
+	await expect(ada.getByRole('region', { name: 'Details' })).toContainText('Scheduled');
+	await expect(ada.getByRole('region', { name: 'History' })).toContainText('which scheduled it');
 });
 
 test('no page errors along the way', async () => {

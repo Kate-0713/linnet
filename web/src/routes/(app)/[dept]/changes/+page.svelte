@@ -98,6 +98,15 @@
 			<option value="">Any risk</option>
 			{#each Object.entries(riskLabels) as [v, text] (v)}<option value={v}>{text}</option>{/each}
 		</select>
+		<select
+			aria-label="Approval"
+			value={data.filters.approval}
+			onchange={(e) => show({ approval: e.currentTarget.value })}
+		>
+			<option value="">Any approval state</option>
+			<option value="needed">Needs approval</option>
+			{#if can(dept, 'change.approve')}<option value="mine">Waiting for me</option>{/if}
+		</select>
 	</div>
 
 	{#if changes.length === 0}

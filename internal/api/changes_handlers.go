@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/changes"
 	"github.com/kate-0713/linnet/internal/markdown"
@@ -74,11 +76,32 @@ type changeJSON struct {
 	Editable           bool             `json:"editable" doc:"whether you can edit it now"`
 	NextStatuses       []string         `json:"next_statuses" doc:"where you can move it now"`
 	Files              []changeFileJSON `json:"files"`
+	FilesRemovable     bool             `json:"files_removable" doc:"false once work has started"`
+	Approvals          []approvalJSON   `json:"approvals" doc:"the listed approvers"`
+	Approved           bool             `json:"approved" doc:"every listed approver has approved"`
+	NeedsApprover      bool             `json:"needs_approver" doc:"nobody is listed, or someone waiting can no longer approve"`
+	CanDecide          bool             `json:"can_decide" doc:"whether you can approve or reject it now"`
+	CanSetApprovers    bool             `json:"can_set_approvers" doc:"whether you can change who approves it now"`
+}
+
+type approvalJSON struct {
+	Approver  authorJSON `json:"approver"`
+	Decision  string     `json:"decision" enum:"pending,approved,rejected"`
+	Comment   string     `json:"comment"`
+	DecidedAt *time.Time `json:"decided_at"`
+	Eligible  bool       `json:"eligible" doc:"false for a waiting approver who can no longer approve"`
+	Self      bool       `json:"self" doc:"the approver raised the change"`
+}
+
+type approverJSON struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	Required    bool   `json:"required" doc:"has rejected this change, so stays listed"`
 }
 
 type changeEventJSON struct {
 	ID        string          `json:"id"`
-	Type      string          `json:"type" enum:"created,updated,status,file_added,file_removed"`
+	Type      string          `json:"type" enum:"created,updated,status,file_added,file_removed,approvers,approved,rejected"`
 	Actor     authorJSON      `json:"actor"`
 	Before    json.RawMessage `json:"before"`
 	After     json.RawMessage `json:"after"`
@@ -111,7 +134,19 @@ func toChangeJSON(x changes.Change) changeJSON {
 		RaisedBy:  authorJSON{ID: x.RaisedBy.String(), DisplayName: x.RaisedByName},
 		StartedAt: utc(x.StartedAt), FinishedAt: utc(x.FinishedAt), ReviewedAt: utc(x.ReviewedAt),
 		Version: x.Version, PlanVersion: x.PlanVersion, CreatedAt: x.CreatedAt.UTC(), UpdatedAt: x.UpdatedAt.UTC(),
-		Editable: x.Editable, NextStatuses: []string{}, Files: []changeFileJSON{},
+		Editable: x.Editable, FilesRemovable: x.FilesRemovable, NextStatuses: []string{}, Files: []changeFileJSON{},
+		Approvals: []approvalJSON{}, Approved: x.Approved, NeedsApprover: x.NeedsApprover, CanDecide: x.CanDecide,
+		CanSetApprovers: x.CanSetApprovers,
+	}
+	for _, a := range x.Approvals {
+		decision := string(a.Decision)
+		if a.Decision == changes.Pending {
+			decision = "pending"
+		}
+		out.Approvals = append(out.Approvals, approvalJSON{
+			Approver: authorJSON{ID: a.UserID.String(), DisplayName: a.Name}, Decision: decision,
+			Comment: a.Comment, DecidedAt: utc(a.DecidedAt), Eligible: a.Eligible, Self: a.Self,
+		})
 	}
 	out.PlannedStart, out.PlannedEnd = plannedBounds(x.Planned)
 	if x.StartedBy.Valid {
@@ -141,7 +176,9 @@ func (h *changesHandlers) writeError(w http.ResponseWriter, err error, op string
 	case errors.Is(err, changes.ErrForbidden):
 		writeProblem(w, http.StatusForbidden, "")
 	case errors.Is(err, changes.ErrStale):
-		writeProblem(w, http.StatusPreconditionFailed, "the change was updated since you loaded it (If-Match); reload it and try again")
+		writeProblem(w, http.StatusPreconditionFailed, "the change was updated since you loaded it; reload it and try again")
+	case errors.Is(err, changes.ErrDecided):
+		writeProblem(w, http.StatusConflict, "you have already decided on this plan")
 	case errors.Is(err, changes.ErrLocked):
 		writeProblem(w, http.StatusConflict, "the change can no longer be edited")
 	case errors.Is(err, changes.ErrTransition):
@@ -185,6 +222,7 @@ func (h *changesHandlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	f := changes.Filter{Text: query.Get("q"), Type: changes.Type(query.Get("type")), Risk: changes.Risk(query.Get("risk")), Page: p}
+	f.Approval = changes.ApprovalFilter(query.Get("approval"))
 	if len(f.Text) > maxSearchLen {
 		writeProblem(w, http.StatusBadRequest, "q is too long")
 		return
@@ -327,6 +365,8 @@ func (h *changesHandlers) update(w http.ResponseWriter, r *http.Request) {
 type changeStatusRequest struct {
 	Status string `json:"status" enum:"draft,awaiting_approval,in_progress,completed,failed,rolled_back,reviewed"`
 	Note   string `json:"note,omitempty" doc:"kept in the change's trail"`
+	// Named when submitting a normal change or starting an emergency one.
+	Approvers []uuid.UUID `json:"approvers,omitempty" doc:"user IDs; needed to submit a normal change or start an emergency one"`
 }
 
 // POST /api/v1/departments/{dept}/changes/{change}/status
@@ -339,9 +379,73 @@ func (h *changesHandlers) status(w http.ResponseWriter, r *http.Request) {
 	if decodeJSON(w, r, &in) != nil {
 		return
 	}
-	x, err := h.svc.Transition(r.Context(), changeCaller(r), actorFrom(r), n, changes.Status(in.Status), in.Note,
-		changes.IfMatch(ifMatch(r)))
+	x, err := h.svc.Transition(r.Context(), changeCaller(r), actorFrom(r), n,
+		changes.Move{To: changes.Status(in.Status), Note: in.Note, Approvers: in.Approvers}, changes.IfMatch(ifMatch(r)))
 	h.change(w, http.StatusOK, x, err, "move change")
+}
+
+type changeDecisionRequest struct {
+	Decision    string `json:"decision" enum:"approve,reject"`
+	Comment     string `json:"comment,omitempty" doc:"required to reject"`
+	PlanVersion int64  `json:"plan_version" doc:"the plan_version you read"`
+}
+
+// POST /api/v1/departments/{dept}/changes/{change}/decision
+//
+// Needs change.approve, which no token scope grants: a person decides.
+func (h *changesHandlers) decide(w http.ResponseWriter, r *http.Request) {
+	n, ok := pathChange(w, r, "change")
+	if !ok {
+		return
+	}
+	var in changeDecisionRequest
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	if in.Decision != "approve" && in.Decision != "reject" {
+		writeValidation(w, validate.FieldErrors{"decision": "choose approve or reject"})
+		return
+	}
+	x, err := h.svc.Decide(r.Context(), changeCaller(r), actorFrom(r), n, changes.Decision{
+		Approve: in.Decision == "approve", Comment: in.Comment, PlanVersion: in.PlanVersion,
+	})
+	h.change(w, http.StatusOK, x, err, "decide change")
+}
+
+// GET /api/v1/departments/{dept}/changes/{change}/approvers
+func (h *changesHandlers) candidates(w http.ResponseWriter, r *http.Request) {
+	n, ok := pathChange(w, r, "change")
+	if !ok {
+		return
+	}
+	people, err := h.svc.Candidates(r.Context(), changeCaller(r), n)
+	if err != nil {
+		h.writeError(w, err, "approver candidates")
+		return
+	}
+	out := make([]approverJSON, len(people))
+	for i, p := range people {
+		out[i] = approverJSON{ID: p.ID.String(), DisplayName: p.Name, Required: p.Required}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+type changeApproversRequest struct {
+	Approvers []uuid.UUID `json:"approvers" doc:"user IDs: the whole list"`
+}
+
+// PUT /api/v1/departments/{dept}/changes/{change}/approvers
+func (h *changesHandlers) setApprovers(w http.ResponseWriter, r *http.Request) {
+	n, ok := pathChange(w, r, "change")
+	if !ok {
+		return
+	}
+	var in changeApproversRequest
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	x, err := h.svc.SetApprovers(r.Context(), changeCaller(r), n, in.Approvers, changes.IfMatch(ifMatch(r)))
+	h.change(w, http.StatusOK, x, err, "set approvers")
 }
 
 // GET /api/v1/departments/{dept}/changes/{change}/events

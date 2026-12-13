@@ -181,8 +181,8 @@
 			<span>
 				<strong>Internal</strong>
 				<span class="help">
-					Staff systems only: also receives private notes, tags and SLA events. Use it only for a destination
-					requesters can't read.
+					Staff systems only: also receives private notes, tags, SLA and change events. Use it only for a
+					destination requesters can't read.
 				</span>
 			</span>
 		</label>

@@ -40,11 +40,15 @@ var ErrNotFound = errors.New("notify: not found")
 var EventTypes = []string{
 	"ticket.created", "ticket.updated", "ticket.assigned", "ticket.message_added",
 	"sla.warning", "sla.breached", "kb.published", "kb.updated",
+	"change.awaiting_approval", "change.approved", "change.rejected",
 }
 
 // internalOnly are event types that are always internal, so a public
 // webhook would never receive them.
-var internalOnly = []string{"sla.warning", "sla.breached"}
+var internalOnly = []string{
+	"sla.warning", "sla.breached",
+	"change.awaiting_approval", "change.approved", "change.rejected",
+}
 
 // MaxWebhooks bounds a department's webhooks.
 const MaxWebhooks = 20
@@ -63,6 +67,8 @@ type Service struct {
 	allow AllowList
 	now   func() time.Time
 	base  *url.URL // Linnet's public URL, for links in Matrix messages
+	// approvals gates email to change approvers.
+	approvals Approvals
 }
 
 // SetBaseURL sets Linnet's public URL, used for ticket links.
@@ -179,7 +185,7 @@ func (s *Service) check(ctx context.Context, w *Webhook) error {
 			break
 		}
 		if slices.Contains(internalOnly, e) && !w.Internal {
-			f.Add("events", "SLA events are internal: only an internal webhook can receive them")
+			f.Add("events", "SLA and change events are internal: only an internal webhook can receive them")
 			break
 		}
 	}

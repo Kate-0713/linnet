@@ -67,7 +67,7 @@ func (s *Service) AddFile(ctx context.Context, c Caller, number int64, name stri
 	if err != nil {
 		return File{}, err
 	}
-	_, err = s.mutate(ctx, c, number, nil, func(_ *sql.Tx, q *changesdb.Queries, _ changesdb.GetChangeRow, x *changesdb.Change) (bool, error) {
+	_, err = s.mutate(ctx, c, number, nil, func(tx *sql.Tx, q *changesdb.Queries, _ changesdb.GetChangeRow, x *changesdb.Change) (bool, error) {
 		if err := check(ctx, q, x); err != nil {
 			return false, err
 		}
@@ -78,7 +78,15 @@ func (s *Service) AddFile(ctx context.Context, c Caller, number int64, name stri
 			return false, fmt.Errorf("insert file: %w", err)
 		}
 		before, after := map[string]any{}, map[string]any{"file_id": u.ID, "filename": u.Filename}
-		planChanged(x, before, after)
+		again, err := planChanged(ctx, q, x, before, after)
+		if err != nil {
+			return false, err
+		}
+		if again {
+			if err := s.ask(ctx, tx, q, c, *x, nil); err != nil {
+				return false, err
+			}
+		}
 		return true, event(ctx, q, c, x.ID, "file_added", before, after)
 	})
 	if err != nil {
@@ -92,8 +100,8 @@ func (s *Service) RemoveFile(ctx context.Context, c Caller, number int64, file u
 	if s.store == nil {
 		return ErrNoStore
 	}
-	_, err := s.mutate(ctx, c, number, nil, func(_ *sql.Tx, q *changesdb.Queries, _ changesdb.GetChangeRow, x *changesdb.Change) (bool, error) {
-		if !editable(Type(x.Type), Status(x.Status)) {
+	_, err := s.mutate(ctx, c, number, nil, func(tx *sql.Tx, q *changesdb.Queries, _ changesdb.GetChangeRow, x *changesdb.Change) (bool, error) {
+		if !removable(Status(x.Status)) {
 			return false, ErrLocked
 		}
 		f, err := q.GetFile(ctx, changesdb.GetFileParams{ID: file, ChangeID: nullID(x.ID), DepartmentID: c.DepartmentID})
@@ -107,7 +115,15 @@ func (s *Service) RemoveFile(ctx context.Context, c Caller, number int64, file u
 			return false, fmt.Errorf("delete file: %w", err)
 		}
 		before, after := map[string]any{"file_id": file, "filename": f.Filename}, map[string]any{}
-		planChanged(x, before, after)
+		again, err := planChanged(ctx, q, x, before, after)
+		if err != nil {
+			return false, err
+		}
+		if again {
+			if err := s.ask(ctx, tx, q, c, *x, nil); err != nil {
+				return false, err
+			}
+		}
 		return true, event(ctx, q, c, x.ID, "file_removed", before, after)
 	})
 	if err != nil {

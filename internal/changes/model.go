@@ -85,8 +85,11 @@ var statuses = []Status{Draft, AwaitingApproval, Scheduled, InProgress, Complete
 
 func (s Status) finished() bool { return s == Completed || s == Failed || s == RolledBack }
 
+// removable reports whether files can be taken off: only before the work.
+func removable(s Status) bool { return s == Draft || s == AwaitingApproval || s == Scheduled }
+
 // next lists where a status can be moved by hand. Nothing leads to
-// Scheduled: only approval does (v3 step 5), or a template (step 6).
+// Scheduled: only approval does, or a template (step 6).
 func next(t Type, s Status) []Status {
 	switch s {
 	case Draft:
@@ -164,6 +167,19 @@ type Change struct {
 	Editable bool
 	Next     []Status
 	Files    []File
+	// FilesRemovable is false once work has started: files can then only be
+	// added, so nothing an approver should see can disappear.
+	FilesRemovable bool
+	// Approvals are the listed approvers; Approved means all have.
+	Approvals []Approval
+	Approved  bool
+	// NeedsApprover means the list is empty or someone waiting on it can no
+	// longer approve.
+	NeedsApprover bool
+	// CanDecide is whether this caller can approve or reject it now.
+	CanDecide bool
+	// CanSetApprovers is whether this caller can change who is listed now.
+	CanSetApprovers bool
 }
 
 // Key is how people quote a change: IT-C12.
@@ -172,14 +188,14 @@ func Key(prefix string, number int64) string {
 }
 
 // allowed narrows next to what the caller may do.
-func (c Caller) allowed(t Type, s Status, raisedBy uuid.UUID) []Status {
+func (c Caller) allowed(t Type, s Status, raisedBy uuid.UUID, approved bool) []Status {
 	if !c.owns(raisedBy) {
 		return nil
 	}
 	return slices.DeleteFunc(next(t, s), func(to Status) bool {
 		// Review is a second look, for those who manage changes. An
-		// emergency change also needs its approval first (step 5).
-		return to == Reviewed && (!c.Perms.Has(rbac.ChangeManage) || t == Emergency)
+		// emergency change also needs its approval first.
+		return to == Reviewed && (!c.Perms.Has(rbac.ChangeManage) || (t == Emergency && !approved))
 	})
 }
 

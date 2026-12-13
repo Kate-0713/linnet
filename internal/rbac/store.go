@@ -83,6 +83,28 @@ func (s *Store) PermissionsFor(ctx context.Context, userID, departmentID uuid.UU
 	return NewSet(dept...).Union(global), nil
 }
 
+// MemberPermissionsFor resolves what a user's role in one department grants,
+// leaving global roles out. A non-member, an inactive user or an archived
+// department gets nothing.
+func (s *Store) MemberPermissionsFor(ctx context.Context, userID, departmentID uuid.UUID) (Set, error) {
+	row, err := s.q.GetPermissionInputs(ctx, rbacdb.GetPermissionInputsParams{
+		UserID:       userID,
+		DepartmentID: departmentID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Set{}, ErrNotFound
+	}
+	if err != nil {
+		return Set{}, fmt.Errorf("resolve member permissions: %w", err)
+	}
+	if !row.UserActive || row.DepartmentArchived {
+		return Set{}, nil
+	}
+	return NewSet(slices.DeleteFunc(row.DepartmentPermissions, func(p string) bool {
+		return Permission(p).Scope() != ScopeDepartment
+	})...), nil
+}
+
 // GlobalPermissionsFor resolves a user's instance-wide permissions from
 // their global roles. An inactive user gets nothing.
 func (s *Store) GlobalPermissionsFor(ctx context.Context, userID uuid.UUID) (Set, error) {

@@ -91,7 +91,7 @@ func domainOf(addr string) string {
 
 // emailView is what the templates show.
 type emailView struct {
-	Kind       string // reply, resolved, closed, test
+	Kind       string // reply, resolved, closed, approval, emergency, test
 	Dept       string
 	Key, Title string
 	Actor      string
@@ -101,6 +101,8 @@ type emailView struct {
 	Link       string
 	CloseDays  int64
 	Replyable  bool // the department reads replies (email-to-ticket)
+	ChangeType string
+	Risk       string
 }
 
 var htmlMail = template.Must(template.New("mail").Parse(`<!DOCTYPE html>
@@ -114,11 +116,17 @@ var htmlMail = template.Must(template.New("mail").Parse(`<!DOCTYPE html>
 <p>If it isn't fixed, reply on the ticket to reopen it. Otherwise it closes by itself after {{.CloseDays}} day{{if ne .CloseDays 1}}s{{end}}.</p>
 {{- else if eq .Kind "closed"}}
 <p>Your ticket <strong>{{.Key}}</strong>: {{.Title}} is now closed.</p>
+{{- else if eq .Kind "approval"}}
+<p><strong>{{.Key}}</strong>: {{.Title}} needs your approval ({{.ChangeType}} change, {{.Risk}} risk; from {{.Actor}}).</p>
+<p>Open it in Linnet to read the plan, then approve or reject it.</p>
+{{- else if eq .Kind "emergency"}}
+<p><strong>{{.Actor}}</strong> started an emergency change, <strong>{{.Key}}</strong>: {{.Title}} ({{.Risk}} risk).</p>
+<p>You're listed to approve it afterwards. You'll be asked once the work is finished.</p>
 {{- else}}
 <p>This is a test email from Linnet. If you can read it, email to requesters works.</p>
 {{- end}}
 {{- if .Link}}<p><a href="{{.Link}}">Open {{.Key}} in Linnet</a></p>{{end}}
-<p style="color: #777; font-size: 13px">{{.Dept}}. {{if .Replyable}}Reply to this email to add to the ticket, or use the link above.{{else}}This message was sent automatically; to reply, use the link above.{{end}}</p>
+<p style="color: #777; font-size: 13px">{{.Dept}}. {{if or (eq .Kind "approval") (eq .Kind "emergency")}}This message was sent automatically.{{else if .Replyable}}Reply to this email to add to the ticket, or use the link above.{{else}}This message was sent automatically; to reply, use the link above.{{end}}</p>
 </body></html>
 `))
 
@@ -144,13 +152,19 @@ func textMail(v emailView) string {
 		fmt.Fprintf(&b, ".\n\nIf it isn't fixed, reply on the ticket to reopen it. Otherwise it closes by itself after %d %s.\n", v.CloseDays, days)
 	case "closed":
 		fmt.Fprintf(&b, "Your ticket %s: %s is now closed.\n", v.Key, v.Title)
+	case "approval":
+		fmt.Fprintf(&b, "%s: %s needs your approval (%s change, %s risk; from %s).\n\nOpen it in Linnet to read the plan, then approve or reject it.\n", v.Key, v.Title, v.ChangeType, v.Risk, v.Actor)
+	case "emergency":
+		fmt.Fprintf(&b, "%s started an emergency change, %s: %s (%s risk).\n\nYou're listed to approve it afterwards. You'll be asked once the work is finished.\n", v.Actor, v.Key, v.Title, v.Risk)
 	default:
 		b.WriteString("This is a test email from Linnet. If you can read it, email to requesters works.\n")
 	}
 	if v.Link != "" {
 		fmt.Fprintf(&b, "\nOpen %s in Linnet: %s\n", v.Key, v.Link)
 	}
-	if v.Replyable {
+	if v.Kind == "approval" || v.Kind == "emergency" {
+		fmt.Fprintf(&b, "\n-- \n%s. This message was sent automatically.\n", v.Dept)
+	} else if v.Replyable {
 		fmt.Fprintf(&b, "\n-- \n%s. Reply to this email to add to the ticket, or use the link above.\n", v.Dept)
 	} else {
 		fmt.Fprintf(&b, "\n-- \n%s. This message was sent automatically; to reply, use the link above.\n", v.Dept)
@@ -166,6 +180,10 @@ func subjectFor(v emailView) string {
 		return fmt.Sprintf("[%s] Closed: %s", v.Key, v.Title)
 	case "reply":
 		return fmt.Sprintf("[%s] %s", v.Key, v.Title)
+	case "approval":
+		return fmt.Sprintf("[%s] Approval needed: %s", v.Key, v.Title)
+	case "emergency":
+		return fmt.Sprintf("[%s] Emergency change started: %s", v.Key, v.Title)
 	default:
 		return "Linnet test email"
 	}

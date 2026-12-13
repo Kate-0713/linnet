@@ -90,3 +90,59 @@ WHERE id = @id AND change_id = @change_id AND department_id = @department_id;
 -- name: DeleteFile :execrows
 DELETE FROM attachments
 WHERE id = @id AND change_id = @change_id AND department_id = @department_id;
+
+-- name: ListApprovals :many
+SELECT a.approver_id, u.display_name AS approver_name, a.decision, a.comment, a.plan_version, a.decided_at
+FROM change_approvals a
+JOIN users u ON u.id = a.approver_id
+WHERE a.change_id = @change_id AND a.department_id = @department_id
+ORDER BY u.display_name, a.approver_id;
+
+-- name: InsertApproval :exec
+INSERT INTO change_approvals (change_id, department_id, approver_id)
+VALUES (@change_id, @department_id, @approver_id);
+
+-- name: DeleteApproval :exec
+DELETE FROM change_approvals
+WHERE change_id = @change_id AND department_id = @department_id AND approver_id = @approver_id;
+
+-- name: SetDecision :execrows
+UPDATE change_approvals
+SET decision = @decision, comment = @comment, plan_version = @plan_version, decided_at = @decided_at
+WHERE change_id = @change_id AND department_id = @department_id AND approver_id = @approver_id
+  AND decision IS NULL;
+
+-- name: ResetDecisions :execrows
+UPDATE change_approvals
+SET decision = NULL, comment = '', plan_version = NULL, decided_at = NULL
+WHERE change_id = @change_id AND department_id = @department_id AND decision IS NOT NULL;
+
+-- name: ListApproverCandidates :many
+-- Everyone who could possibly approve here: members, and holders of a
+-- global role. The service checks each one's permissions.
+SELECT u.id, u.display_name
+FROM users u
+WHERE u.active = 1
+  AND (EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.department_id = @department_id)
+       OR EXISTS (SELECT 1 FROM user_global_roles g WHERE g.user_id = u.id))
+ORDER BY u.display_name, u.id;
+
+-- name: ListRejecters :many
+-- Everyone who has ever rejected a change: they stay on it (ADR 38).
+SELECT DISTINCT e.actor_id, u.display_name
+FROM change_events e
+JOIN users u ON u.id = e.actor_id
+WHERE e.change_id = @change_id AND e.department_id = @department_id AND e.type = 'rejected'
+ORDER BY u.display_name, e.actor_id;
+
+-- name: GetApprovalNotice :one
+-- Where one approver stands, to decide whether to still email them.
+SELECT c.type, c.status, c.raised_by, a.decision
+FROM change_approvals a
+JOIN changes c ON c.id = a.change_id AND c.department_id = a.department_id
+WHERE a.change_id = @change_id AND a.department_id = @department_id AND a.approver_id = @approver_id;
+
+-- name: GetActor :one
+SELECT u.display_name, d.ticket_prefix
+FROM users u, departments d
+WHERE u.id = @user_id AND d.id = @department_id;

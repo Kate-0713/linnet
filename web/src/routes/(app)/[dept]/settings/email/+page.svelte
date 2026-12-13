@@ -79,7 +79,7 @@
 
 <PageHeader
 	title="Email"
-	description="Email requesters about their tickets, and turn incoming mail into tickets."
+	description="Email requesters about their tickets and approvers about changes, and turn incoming mail into tickets."
 />
 
 <form class="card padded email" onsubmit={save} aria-labelledby="outgoing-title">

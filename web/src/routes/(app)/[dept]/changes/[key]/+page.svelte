@@ -3,16 +3,21 @@
 <script lang="ts">
 	import { invalidate } from '$app/navigation';
 	import { api, ApiError, ifMatch } from '#lib/api.ts';
+	import ApproverPicker from '#lib/changes/ApproverPicker.svelte';
 	import {
+		approvalLabel,
+		approvalNotice,
 		changePath,
 		changeStatusLabels,
 		eventText,
 		fieldMessages,
+		initialApprovers,
 		moveDescription,
 		moveLabel,
 		riskLabels,
 		typeLabels,
 		windowText,
+		type Approver,
 		type ChangeEvent,
 		type ChangeFile,
 		type ChangeStatus
@@ -43,6 +48,13 @@
 		{ label: 'Rollback plan', text: c.rollback_md, html: c.rollback_html }
 	]);
 
+	const notice = $derived(approvalNotice(c));
+	// A draft only shows approvals that say why it came back.
+	const showApprovals = $derived(
+		c.can_set_approvers ||
+			(c.approvals.length > 0 && (c.status !== 'draft' || c.approvals.some((a) => a.decision !== 'pending')))
+	);
+
 	let error = $state('');
 	const message = (e: unknown) =>
 		e instanceof ApiError ? fieldMessages(e.fields) || e.detail || e.message : String(e);
@@ -60,21 +72,26 @@
 		await refresh();
 	}
 
-	// One dialog for status moves (with a note) and removing a file.
+	// One dialog for status moves, approval and removing a file.
 	type Ask = {
 		title: string;
 		description: string;
 		confirmLabel: string;
 		danger?: boolean;
-		withNote?: boolean;
+		/** A box to type in, under this label. */
+		textLabel?: string;
+		/** Offer these people as approvers. */
+		people?: Approver[];
 		run: () => Promise<unknown>;
 	};
 	let ask = $state<Ask | null>(null);
 	let asking = $state(false);
 	let note = $state('');
+	let chosen = $state<string[]>([]);
 	function confirmThen(next: Ask) {
 		error = '';
 		note = '';
+		chosen = next.people ? initialApprovers(next.people, c.approvals) : [];
 		ask = next;
 		asking = true;
 	}
@@ -91,19 +108,74 @@
 		}
 	}
 
-	const move = (to: ChangeStatus) => {
-		// The version the person was looking at. Held here, so confirming again
-		// after a refusal can't approve text they haven't read.
+	/** Fetches who can be asked, then opens a dialog that offers them. */
+	async function withPeople(open: (people: Approver[]) => void) {
+		error = '';
+		try {
+			open((await api<{ items: Approver[] }>('GET', `${path}/approvers`)).items);
+		} catch (e) {
+			error = message(e);
+		}
+	}
+
+	// In each of these, the version is the one the person was looking at. It's
+	// held here, so confirming again after a refusal can't act on text they
+	// haven't read.
+	function move(to: ChangeStatus) {
 		const version = c.version;
+		const from = c.status;
+		const open = (people?: Approver[]) =>
+			confirmThen({
+				title: `${moveLabel(from, to)}?`,
+				description: moveDescription(from, to),
+				confirmLabel: moveLabel(from, to),
+				danger: to === 'failed' || to === 'rolled_back' || (from === 'draft' && to === 'in_progress'),
+				textLabel: 'Note (optional)',
+				people,
+				run: () =>
+					api(
+						'POST',
+						`${path}/status`,
+						{ status: to, note, approvers: people ? chosen : undefined },
+						undefined,
+						ifMatch(version)
+					)
+			});
+		// Submitting, or starting an emergency change, names the approvers.
+		if (to === 'awaiting_approval' || (from === 'draft' && to === 'in_progress')) withPeople(open);
+		else open();
+	}
+
+	function decide(decision: 'approve' | 'reject') {
+		const plan_version = c.plan_version;
+		const approving = decision === 'approve';
+		const own = c.raised_by.id === session.current?.user.id;
 		confirmThen({
-			title: `${moveLabel(c.status, to)}?`,
-			description: moveDescription(c.status, to),
-			confirmLabel: moveLabel(c.status, to),
-			danger: to === 'failed' || to === 'rolled_back' || (c.status === 'draft' && to === 'in_progress'),
-			withNote: true,
-			run: () => api('POST', `${path}/status`, { status: to, note }, undefined, ifMatch(version))
+			title: approving ? 'Approve this change?' : 'Reject this change?',
+			description: approving
+				? `You’re approving the plan as it is now.${own ? ' You raised it: you can approve it because nobody else in the department can.' : ''}`
+				: c.type === 'emergency'
+					? 'It can’t be marked reviewed until the write-up is updated and approved.'
+					: 'It goes back to draft to be reworked.',
+			confirmLabel: approving ? 'Approve' : 'Reject',
+			danger: !approving,
+			textLabel: approving ? 'Comment (optional)' : 'Why are you rejecting it?',
+			run: () => api('POST', `${path}/decision`, { decision, comment: note, plan_version })
 		});
-	};
+	}
+
+	function changeApprovers() {
+		const version = c.version;
+		withPeople((people) =>
+			confirmThen({
+				title: 'Change approvers',
+				description: 'Anyone you keep holds on to their decision.',
+				confirmLabel: 'Save approvers',
+				people,
+				run: () => api('PUT', `${path}/approvers`, { approvers: chosen }, undefined, ifMatch(version))
+			})
+		);
+	}
 
 	let fileInput = $state<HTMLInputElement>();
 	let uploading = $state(false);
@@ -189,6 +261,10 @@
 		<h1>{c.title}</h1>
 		<div class="actions">
 			{#if c.editable}<a class="link-button" href="{base}/{c.key}/edit">Edit</a>{/if}
+			{#if c.can_decide}
+				<Button variant="primary" onclick={() => decide('approve')}>Approve</Button>
+				<Button onclick={() => decide('reject')}>Reject</Button>
+			{/if}
 			{#each c.next_statuses as to (to)}
 				<Button
 					variant={to === 'awaiting_approval' || to === 'completed' || to === 'reviewed'
@@ -203,14 +279,7 @@
 	</div>
 
 	{#if error}<Alert>{error}</Alert>{/if}
-	{#if c.status === 'awaiting_approval'}
-		<Alert tone="info">Waiting for approval. Approving changes isn’t available yet.</Alert>
-	{:else if c.type === 'emergency' && c.started_at}
-		<Alert tone="warn">
-			Emergency change: started without approval. It can’t be marked reviewed until it has retrospective
-			approval, which isn’t available yet.
-		</Alert>
-	{/if}
+	{#if notice}<Alert tone={notice.tone}>{notice.text}</Alert>{/if}
 
 	<div class="columns">
 		<div class="main">
@@ -221,6 +290,30 @@
 				</section>
 			{/each}
 
+			{#if showApprovals}
+				<section class="card" aria-label="Approval">
+					<h2>Approval</h2>
+					{#if c.approvals.length}
+						<ul>
+							{#each c.approvals as a (a.approver.id)}
+								<li>
+									<strong>{a.approver.display_name}</strong>
+									{#if a.self}<span class="muted">(raised it)</span>{/if}
+									· {approvalLabel(a)}
+									{#if a.decided_at}
+										<span class="muted" title={dateTime(a.decided_at)}>· {relative(a.decided_at)}</span>
+									{/if}
+									{#if a.comment}<p class="note">{a.comment}</p>{/if}
+								</li>
+							{/each}
+						</ul>
+					{:else}
+						<p class="muted">Nobody yet.</p>
+					{/if}
+					{#if c.can_set_approvers}<div><Button onclick={changeApprovers}>Change approvers</Button></div>{/if}
+				</section>
+			{/if}
+
 			<section class="card" aria-label="History">
 				<h2>History</h2>
 				<ol>
@@ -229,7 +322,8 @@
 							<strong>{e.actor.display_name}</strong>
 							{eventText(e)}
 							<span class="muted" title={dateTime(e.created_at)}>· {relative(e.created_at)}</span>
-							{#if e.type === 'status' && e.after?.note}<p class="note">{e.after.note}</p>{/if}
+							{#if e.after?.note}<p class="note">{e.after.note}</p>{/if}
+							{#if e.after?.comment}<p class="note">{e.after.comment}</p>{/if}
 						</li>
 					{/each}
 				</ol>
@@ -276,7 +370,7 @@
 							<li>
 								<a href="/api/v1{path}/files/{f.id}" download={f.filename}>{f.filename}</a>
 								<span class="muted">{formatSize(f.size)}</span>
-								{#if c.editable}
+								{#if c.files_removable}
 									<Button variant="ghost" onclick={() => removeFile(f)} aria-label="Remove {f.filename}">
 										Remove
 									</Button>
@@ -348,9 +442,12 @@
 		danger={ask.danger}
 		onconfirm={confirmed}
 	>
-		{#if ask.withNote}
+		{#if ask.people}
+			<ApproverPicker people={ask.people} bind:chosen raiser={c.raised_by.id} />
+		{/if}
+		{#if ask.textLabel}
 			<label class="dialog-note">
-				Note (optional)
+				{ask.textLabel}
 				<textarea bind:value={note} rows="3" maxlength="2000"></textarea>
 			</label>
 		{/if}

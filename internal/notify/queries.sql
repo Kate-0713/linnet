@@ -85,3 +85,8 @@ SELECT email FROM users WHERE id = @id AND active;
 -- name: DepartmentMailbox :one
 -- The address replies go to when email-to-ticket is on (ADR 25).
 SELECT address FROM mailboxes WHERE department_id = @department_id AND active;
+
+-- name: ApproverRecipient :one
+-- An approver's address. Whether they may still approve is the changes
+-- service's to say: they needn't be a member (a system admin isn't).
+SELECT email, display_name FROM users WHERE id = @user_id AND active AND email IS NOT NULL;

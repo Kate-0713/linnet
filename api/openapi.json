@@ -319,6 +319,68 @@
         ],
         "type": "object"
       },
+      "Approval": {
+        "properties": {
+          "approver": {
+            "$ref": "#/components/schemas/Author"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decision": {
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
+            "type": "string"
+          },
+          "eligible": {
+            "description": "false for a waiting approver who can no longer approve",
+            "type": "boolean"
+          },
+          "self": {
+            "description": "the approver raised the change",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "approver",
+          "decision",
+          "comment",
+          "decided_at",
+          "eligible",
+          "self"
+        ],
+        "type": "object"
+      },
+      "Approver": {
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "required": {
+            "description": "has rejected this change, so stays listed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "required"
+        ],
+        "type": "object"
+      },
       "Article": {
         "properties": {
           "archived": {
@@ -865,6 +927,25 @@
       },
       "Change": {
         "properties": {
+          "approvals": {
+            "description": "the listed approvers",
+            "items": {
+              "$ref": "#/components/schemas/Approval"
+            },
+            "type": "array"
+          },
+          "approved": {
+            "description": "every listed approver has approved",
+            "type": "boolean"
+          },
+          "can_decide": {
+            "description": "whether you can approve or reject it now",
+            "type": "boolean"
+          },
+          "can_set_approvers": {
+            "description": "whether you can change who approves it now",
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -878,6 +959,10 @@
               "$ref": "#/components/schemas/ChangeFile"
             },
             "type": "array"
+          },
+          "files_removable": {
+            "description": "false once work has started",
+            "type": "boolean"
           },
           "finished_at": {
             "format": "date-time",
@@ -895,6 +980,10 @@
           "key": {
             "description": "e.g. IT-C12",
             "type": "string"
+          },
+          "needs_approver": {
+            "description": "nobody is listed, or someone waiting can no longer approve",
+            "type": "boolean"
           },
           "next_statuses": {
             "description": "where you can move it now",
@@ -1021,7 +1110,50 @@
           "updated_at",
           "editable",
           "next_statuses",
-          "files"
+          "files",
+          "files_removable",
+          "approvals",
+          "approved",
+          "needs_approver",
+          "can_decide",
+          "can_set_approvers"
+        ],
+        "type": "object"
+      },
+      "ChangeApproversRequest": {
+        "properties": {
+          "approvers": {
+            "description": "user IDs: the whole list",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ChangeDecisionRequest": {
+        "properties": {
+          "comment": {
+            "description": "required to reject",
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "approve",
+              "reject"
+            ],
+            "type": "string"
+          },
+          "plan_version": {
+            "description": "the plan_version you read",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decision",
+          "plan_version"
         ],
         "type": "object"
       },
@@ -1045,7 +1177,10 @@
               "updated",
               "status",
               "file_added",
-              "file_removed"
+              "file_removed",
+              "approvers",
+              "approved",
+              "rejected"
             ],
             "type": "string"
           }
@@ -1085,6 +1220,14 @@
       },
       "ChangeStatusRequest": {
         "properties": {
+          "approvers": {
+            "description": "user IDs; needed to submit a normal change or start an emergency one",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
           "note": {
             "description": "kept in the change's trail",
             "type": "string"
@@ -7916,6 +8059,14 @@
             }
           },
           {
+            "description": "needed: awaiting approval, or an emergency change without it; mine: waiting for your decision",
+            "in": "query",
+            "name": "approval",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Items per page, 1 to 200 (default 50).",
             "in": "query",
             "name": "limit",
@@ -8373,6 +8524,389 @@
           }
         ],
         "summary": "Edit a change",
+        "tags": [
+          "Changes"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/changes/{change}/approvers": {
+      "get": {
+        "description": "For those who can change it. The raiser is listed only when nobody else can approve.\n\nNeeds `change.read` in the department.",
+        "operationId": "getDepartmentsChangesByChangeApprovers",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Change number in the department (IT-C12 is 12)",
+            "in": "path",
+            "name": "change",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/Approver"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "changes:read",
+              "changes:write"
+            ]
+          }
+        ],
+        "summary": "Who can be named as an approver",
+        "tags": [
+          "Changes"
+        ]
+      },
+      "put": {
+        "description": "While it waits. Those staying keep their decision, and anyone who has rejected it stays.\n\nNeeds `change.read` in the department.",
+        "operationId": "putDepartmentsChangesByChangeApprovers",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Change number in the department (IT-C12 is 12)",
+            "in": "path",
+            "name": "change",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only if the record is still at this version, e.g. \"v12\" from its ETag; otherwise 412.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeApproversRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Change"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The ticket's version, e.g. \"v12\".",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "If-Match didn't match: the ticket changed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "changes:read",
+              "changes:write"
+            ]
+          }
+        ],
+        "summary": "Change the listed approvers",
+        "tags": [
+          "Changes"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/changes/{change}/decision": {
+      "post": {
+        "description": "For listed approvers. 412 if the plan has changed since plan_version. API tokens can't.\n\nNeeds `change.approve` in the department.",
+        "operationId": "postDepartmentsChangesByChangeDecision",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Change number in the department (IT-C12 is 12)",
+            "in": "path",
+            "name": "change",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only if the record is still at this version, e.g. \"v12\" from its ETag; otherwise 412.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Change"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The ticket's version, e.g. \"v12\".",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "If-Match didn't match: the ticket changed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Approve or reject a change",
         "tags": [
           "Changes"
         ]

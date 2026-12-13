@@ -36,8 +36,23 @@ type Filter struct {
 	Statuses []Status
 	Type     Type
 	Risk     Risk
+	Approval ApprovalFilter
 	Page     page.Request
 }
+
+// ApprovalFilter narrows a list to changes still wanting approval.
+type ApprovalFilter string
+
+const (
+	// ApprovalNeeded is every change awaiting approval, and every emergency
+	// change started that hasn't got it yet.
+	ApprovalNeeded ApprovalFilter = "needed"
+	// ApprovalMine is those the caller is listed on and can decide now.
+	ApprovalMine ApprovalFilter = "mine"
+)
+
+// approvalRows selects a listed change's approvals, within its department.
+const approvalRows = "SELECT 1 FROM change_approvals a WHERE a.change_id = c.id AND a.department_id = c.department_id"
 
 const listKind = "changes"
 
@@ -96,6 +111,22 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Summary, stri
 			}
 		}
 		where = append(where, match)
+	}
+	switch f.Approval {
+	case "":
+	case ApprovalNeeded:
+		where = append(where, "(c.status = 'awaiting_approval' OR (c.type = 'emergency'"+
+			" AND c.status IN ('in_progress', 'completed', 'failed', 'rolled_back')"+
+			" AND (NOT EXISTS ("+approvalRows+")"+
+			" OR EXISTS ("+approvalRows+" AND a.decision IS NOT 'approved'))))")
+	case ApprovalMine:
+		if !c.Perms.Has(rbac.ChangeApprove) {
+			return []Summary{}, "", nil
+		}
+		where = append(where, "EXISTS ("+approvalRows+" AND a.decision IS NULL AND a.approver_id = "+arg(c.UserID)+")",
+			"(c.status = 'awaiting_approval' OR (c.type = 'emergency' AND c.status IN ('completed', 'failed', 'rolled_back')))")
+	default:
+		return nil, "", validate.FieldErrors{"approval": "unknown approval filter"}
 	}
 	if f.Page.Cursor != "" {
 		var at cursor

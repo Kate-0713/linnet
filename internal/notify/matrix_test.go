@@ -50,6 +50,14 @@ func TestRender(t *testing.T) {
 			"Missed its first response target: IT-7 Printer <b>jammed</b> @room (Critical) " + link},
 		{"warning", "sla.warning", map[string]any{"ticket": ticket, "timer": map[string]any{"kind": "resolution"}},
 			"Close to its resolution target: IT-7 Printer <b>jammed</b> @room " + link},
+		{"approval", "change.awaiting_approval", map[string]any{"change": map[string]any{"key": "IT-7", "title": "Printer <b>jammed</b> @room", "status": "awaiting_approval"}, "actor": tess},
+			"Approval needed: IT-7 Printer <b>jammed</b> @room from Tess " + link},
+		{"emergency", "change.awaiting_approval", map[string]any{"change": map[string]any{"key": "IT-7", "title": "Printer <b>jammed</b> @room", "status": "in_progress"}, "actor": tess},
+			"Emergency change started: IT-7 Printer <b>jammed</b> @room by Tess " + link},
+		{"approved", "change.approved", map[string]any{"change": map[string]any{"key": "IT-7", "title": "Printer <b>jammed</b> @room"}, "actor": tess},
+			"Change approved: IT-7 Printer <b>jammed</b> @room by Tess " + link},
+		{"rejected", "change.rejected", map[string]any{"change": map[string]any{"key": "IT-7", "title": "Printer <b>jammed</b> @room"}, "actor": tess},
+			"Change rejected: IT-7 Printer <b>jammed</b> @room by Tess " + link},
 	} {
 		m, err := render(envelope(t, tc.typ, tc.data), link)
 		if err != nil {

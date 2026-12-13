@@ -7,7 +7,7 @@ import { openStatuses, type ChangeSummary } from '#lib/changes.ts';
 import { can } from '#lib/departments.ts';
 import type { PageLoad } from './$types';
 
-// The list is driven by the address: ?q=, ?status=, ?type= and ?risk=.
+// The list is driven by the address: ?q=, ?status=, ?type=, ?risk= and ?approval=.
 export const load: PageLoad = async ({ url, parent }) => {
 	const { department } = await parent();
 	if (!can(department, 'change.read')) error(404, 'Not found');
@@ -15,7 +15,8 @@ export const load: PageLoad = async ({ url, parent }) => {
 		q: url.searchParams.get('q') ?? '',
 		status: url.searchParams.get('status') ?? '',
 		type: url.searchParams.get('type') ?? '',
-		risk: url.searchParams.get('risk') ?? ''
+		risk: url.searchParams.get('risk') ?? '',
+		approval: url.searchParams.get('approval') ?? ''
 	};
 	const query = new URLSearchParams({
 		...filters,

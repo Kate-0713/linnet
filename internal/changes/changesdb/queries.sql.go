@@ -30,6 +30,22 @@ func (q *Queries) CountLinks(ctx context.Context, arg CountLinksParams) (int64, 
 	return count, err
 }
 
+const deleteApproval = `-- name: DeleteApproval :exec
+DELETE FROM change_approvals
+WHERE change_id = ?1 AND department_id = ?2 AND approver_id = ?3
+`
+
+type DeleteApprovalParams struct {
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+func (q *Queries) DeleteApproval(ctx context.Context, arg DeleteApprovalParams) error {
+	_, err := q.db.ExecContext(ctx, deleteApproval, arg.ChangeID, arg.DepartmentID, arg.ApproverID)
+	return err
+}
+
 const deleteFile = `-- name: DeleteFile :execrows
 DELETE FROM attachments
 WHERE id = ?1 AND change_id = ?2 AND department_id = ?3
@@ -66,6 +82,62 @@ func (q *Queries) DeleteLink(ctx context.Context, arg DeleteLinkParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const getActor = `-- name: GetActor :one
+SELECT u.display_name, d.ticket_prefix
+FROM users u, departments d
+WHERE u.id = ?1 AND d.id = ?2
+`
+
+type GetActorParams struct {
+	UserID       uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type GetActorRow struct {
+	DisplayName  string
+	TicketPrefix string
+}
+
+func (q *Queries) GetActor(ctx context.Context, arg GetActorParams) (GetActorRow, error) {
+	row := q.db.QueryRowContext(ctx, getActor, arg.UserID, arg.DepartmentID)
+	var i GetActorRow
+	err := row.Scan(&i.DisplayName, &i.TicketPrefix)
+	return i, err
+}
+
+const getApprovalNotice = `-- name: GetApprovalNotice :one
+SELECT c.type, c.status, c.raised_by, a.decision
+FROM change_approvals a
+JOIN changes c ON c.id = a.change_id AND c.department_id = a.department_id
+WHERE a.change_id = ?1 AND a.department_id = ?2 AND a.approver_id = ?3
+`
+
+type GetApprovalNoticeParams struct {
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+type GetApprovalNoticeRow struct {
+	Type     string
+	Status   string
+	RaisedBy uuid.UUID
+	Decision *string
+}
+
+// Where one approver stands, to decide whether to still email them.
+func (q *Queries) GetApprovalNotice(ctx context.Context, arg GetApprovalNoticeParams) (GetApprovalNoticeRow, error) {
+	row := q.db.QueryRowContext(ctx, getApprovalNotice, arg.ChangeID, arg.DepartmentID, arg.ApproverID)
+	var i GetApprovalNoticeRow
+	err := row.Scan(
+		&i.Type,
+		&i.Status,
+		&i.RaisedBy,
+		&i.Decision,
+	)
+	return i, err
 }
 
 const getChange = `-- name: GetChange :one
@@ -154,6 +226,22 @@ func (q *Queries) GetFile(ctx context.Context, arg GetFileParams) (GetFileRow, e
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const insertApproval = `-- name: InsertApproval :exec
+INSERT INTO change_approvals (change_id, department_id, approver_id)
+VALUES (?1, ?2, ?3)
+`
+
+type InsertApprovalParams struct {
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+func (q *Queries) InsertApproval(ctx context.Context, arg InsertApprovalParams) error {
+	_, err := q.db.ExecContext(ctx, insertApproval, arg.ChangeID, arg.DepartmentID, arg.ApproverID)
+	return err
 }
 
 const insertChange = `-- name: InsertChange :exec
@@ -296,6 +384,97 @@ func (q *Queries) LinkTicket(ctx context.Context, arg LinkTicketParams) (uuid.UU
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const listApprovals = `-- name: ListApprovals :many
+SELECT a.approver_id, u.display_name AS approver_name, a.decision, a.comment, a.plan_version, a.decided_at
+FROM change_approvals a
+JOIN users u ON u.id = a.approver_id
+WHERE a.change_id = ?1 AND a.department_id = ?2
+ORDER BY u.display_name, a.approver_id
+`
+
+type ListApprovalsParams struct {
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type ListApprovalsRow struct {
+	ApproverID   uuid.UUID
+	ApproverName string
+	Decision     *string
+	Comment      string
+	PlanVersion  *int64
+	DecidedAt    *time.Time
+}
+
+func (q *Queries) ListApprovals(ctx context.Context, arg ListApprovalsParams) ([]ListApprovalsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listApprovals, arg.ChangeID, arg.DepartmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApprovalsRow
+	for rows.Next() {
+		var i ListApprovalsRow
+		if err := rows.Scan(
+			&i.ApproverID,
+			&i.ApproverName,
+			&i.Decision,
+			&i.Comment,
+			&i.PlanVersion,
+			&i.DecidedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listApproverCandidates = `-- name: ListApproverCandidates :many
+SELECT u.id, u.display_name
+FROM users u
+WHERE u.active = 1
+  AND (EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.department_id = ?1)
+       OR EXISTS (SELECT 1 FROM user_global_roles g WHERE g.user_id = u.id))
+ORDER BY u.display_name, u.id
+`
+
+type ListApproverCandidatesRow struct {
+	ID          uuid.UUID
+	DisplayName string
+}
+
+// Everyone who could possibly approve here: members, and holders of a
+// global role. The service checks each one's permissions.
+func (q *Queries) ListApproverCandidates(ctx context.Context, departmentID uuid.UUID) ([]ListApproverCandidatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listApproverCandidates, departmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApproverCandidatesRow
+	for rows.Next() {
+		var i ListApproverCandidatesRow
+		if err := rows.Scan(&i.ID, &i.DisplayName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listEvents = `-- name: ListEvents :many
@@ -462,6 +641,48 @@ func (q *Queries) ListLinks(ctx context.Context, arg ListLinksParams) ([]ListLin
 	return items, nil
 }
 
+const listRejecters = `-- name: ListRejecters :many
+SELECT DISTINCT e.actor_id, u.display_name
+FROM change_events e
+JOIN users u ON u.id = e.actor_id
+WHERE e.change_id = ?1 AND e.department_id = ?2 AND e.type = 'rejected'
+ORDER BY u.display_name, e.actor_id
+`
+
+type ListRejectersParams struct {
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type ListRejectersRow struct {
+	ActorID     uuid.UUID
+	DisplayName string
+}
+
+// Everyone who has ever rejected a change: they stay on it (ADR 38).
+func (q *Queries) ListRejecters(ctx context.Context, arg ListRejectersParams) ([]ListRejectersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRejecters, arg.ChangeID, arg.DepartmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRejectersRow
+	for rows.Next() {
+		var i ListRejectersRow
+		if err := rows.Scan(&i.ActorID, &i.DisplayName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nextChangeNumber = `-- name: NextChangeNumber :one
 
 
@@ -478,6 +699,58 @@ func (q *Queries) NextChangeNumber(ctx context.Context, departmentID uuid.UUID) 
 	var last_number int64
 	err := row.Scan(&last_number)
 	return last_number, err
+}
+
+const resetDecisions = `-- name: ResetDecisions :execrows
+UPDATE change_approvals
+SET decision = NULL, comment = '', plan_version = NULL, decided_at = NULL
+WHERE change_id = ?1 AND department_id = ?2 AND decision IS NOT NULL
+`
+
+type ResetDecisionsParams struct {
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) ResetDecisions(ctx context.Context, arg ResetDecisionsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resetDecisions, arg.ChangeID, arg.DepartmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setDecision = `-- name: SetDecision :execrows
+UPDATE change_approvals
+SET decision = ?1, comment = ?2, plan_version = ?3, decided_at = ?4
+WHERE change_id = ?5 AND department_id = ?6 AND approver_id = ?7
+  AND decision IS NULL
+`
+
+type SetDecisionParams struct {
+	Decision     *string
+	Comment      string
+	PlanVersion  *int64
+	DecidedAt    *time.Time
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+}
+
+func (q *Queries) SetDecision(ctx context.Context, arg SetDecisionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setDecision,
+		arg.Decision,
+		arg.Comment,
+		arg.PlanVersion,
+		arg.DecidedAt,
+		arg.ChangeID,
+		arg.DepartmentID,
+		arg.ApproverID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateChange = `-- name: UpdateChange :exec

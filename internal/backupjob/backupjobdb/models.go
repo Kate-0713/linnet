@@ -201,6 +201,18 @@ type Change struct {
 	UpdatedAt        time.Time
 }
 
+type ChangeApproval struct {
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+	ApproverID   uuid.UUID
+	Decision     *string
+	Comment      string
+	PlanVersion  *int64
+	DecidedAt    *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 type ChangeCounter struct {
 	DepartmentID uuid.UUID
 	LastNumber   int64

@@ -3,14 +3,18 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	approvalNotice,
 	changeNumber,
 	createBody,
 	emptyForm,
 	eventText,
 	fieldMessages,
+	initialApprovers,
 	moveLabel,
 	patchBody,
 	windowText,
+	type Approval,
+	type Change,
 	type ChangeEvent
 } from './changes.ts';
 
@@ -99,8 +103,102 @@ describe('eventText', () => {
 			{ filename: 'a.txt', status: 'scheduled' },
 			{ status: 'awaiting_approval' },
 			'removed the file a.txt, which sent it back for approval'
+		],
+		['approvers', { approver_ids: [] }, { approver_ids: ['a'] }, 'chose who approves it'],
+		['approvers', { approver_ids: ['a'] }, { approver_ids: ['b'] }, 'updated who approves it'],
+		['approved', {}, { plan_version: 1 }, 'approved it'],
+		[
+			'approved',
+			{ status: 'awaiting_approval' },
+			{ status: 'scheduled', self_approval: true },
+			'approved it (their own change), which scheduled it'
+		],
+		[
+			'rejected',
+			{ status: 'awaiting_approval' },
+			{ status: 'draft', comment: 'no' },
+			'rejected it, which sent it back to draft'
 		]
 	] as const)('%s', (type, before, after, want) => {
 		expect(event(type, before, after)).toBe(want);
+	});
+});
+
+const approval = (id: string, decision: Approval['decision'], eligible = true): Approval => ({
+	approver: { id, display_name: id },
+	decision,
+	comment: '',
+	decided_at: null,
+	eligible,
+	self: false
+});
+
+describe('initialApprovers', () => {
+	const person = (id: string, required = false) => ({ id, display_name: id, required });
+
+	it('ticks those listed and those who must stay', () => {
+		const people = [person('a'), person('b', true), person('c')];
+		expect(initialApprovers(people, [approval('c', 'pending'), approval('gone', 'pending')])).toEqual([
+			'b',
+			'c'
+		]);
+	});
+	it('ticks the only person there is', () => {
+		expect(initialApprovers([person('a')], [])).toEqual(['a']);
+	});
+	it('otherwise leaves the choice open', () => {
+		expect(initialApprovers([person('a'), person('b')], [])).toEqual([]);
+	});
+});
+
+describe('approvalNotice', () => {
+	const change = (over: Partial<Change>) =>
+		({
+			type: 'normal',
+			status: 'awaiting_approval',
+			started_at: null,
+			approvals: [approval('cleo', 'approved'), approval('dan', 'pending')],
+			approved: false,
+			needs_approver: false,
+			can_set_approvers: false,
+			...over
+		}) as Change;
+	const emergency = { type: 'emergency', started_at: '2027-01-09T09:00:00Z' } as const;
+
+	it.each([
+		['waiting', {}, 'info', '1 of 2 approved'],
+		['nobody asked', { needs_approver: true, approvals: [] }, 'warn', 'Nobody has been asked'],
+		[
+			'stuck, for the raiser',
+			{ needs_approver: true, can_set_approvers: true },
+			'warn',
+			'Change the approvers.'
+		],
+		[
+			'sent back',
+			{ status: 'draft', approvals: [approval('cleo', 'rejected')] },
+			'warn',
+			'Rejected by cleo.'
+		],
+		['running', { ...emergency, status: 'in_progress' }, 'warn', 'once it’s finished'],
+		['finished', { ...emergency, status: 'completed' }, 'warn', '1 of 2 so far'],
+		[
+			'refused afterwards',
+			{ ...emergency, status: 'failed', approvals: [approval('cleo', 'rejected')] },
+			'warn',
+			'write-up is updated'
+		]
+	] as const)('%s', (_, over, tone, text) => {
+		const got = approvalNotice(change(over as Partial<Change>));
+		expect(got?.tone).toBe(tone);
+		expect(got?.text).toContain(text);
+	});
+
+	it.each([
+		['scheduled', { status: 'scheduled', approved: true }],
+		['a fresh draft', { status: 'draft', approvals: [] }],
+		['an approved emergency', { ...emergency, status: 'completed', approved: true }]
+	] as const)('says nothing about %s', (_, over) => {
+		expect(approvalNotice(change(over as Partial<Change>))).toBeNull();
 	});
 });

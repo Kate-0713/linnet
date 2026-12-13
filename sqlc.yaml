@@ -100,6 +100,7 @@ sql:
           - {column: changes.started_at, go_type: {type: time.Time, pointer: true}}
           - {column: changes.finished_at, go_type: {type: time.Time, pointer: true}}
           - {column: changes.reviewed_at, go_type: {type: time.Time, pointer: true}}
+          - {column: change_approvals.decided_at, go_type: {type: time.Time, pointer: true}}
           - {column: categories.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: tags.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: departments.archived_at, go_type: {type: time.Time, pointer: true}}

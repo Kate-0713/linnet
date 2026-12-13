@@ -206,7 +206,7 @@ func run(args []string, log *slog.Logger) error {
 	ticketSvc.SetStore(attStore)
 	kbSvc := kb.NewService(db, nil)
 	kbSvc.SetStore(attStore)
-	changesSvc := changes.NewService(db, nil)
+	changesSvc := changes.NewService(db, rbacStore, nil)
 	changesSvc.SetStore(attStore)
 	tokenSvc := tokens.NewService(db, nil)
 	idemSvc := idempotency.NewService(db, nil)
@@ -226,7 +226,8 @@ func run(args []string, log *slog.Logger) error {
 	notifySvc := notify.NewService(db, box, settingsSvc.PrivateDestinations, nil)
 	notifySvc.SetBaseURL(cfg.BaseURL)
 	dispatcher := outbox.NewDispatcher(db, outbox.Config{}, log)
-	for _, s := range append(notifySvc.Sinks(), notifySvc.EmailSink()) {
+	notifySvc.SetApprovals(changesSvc)
+	for _, s := range append(notifySvc.Sinks(), notifySvc.EmailSink(), notifySvc.ApprovalEmailSink()) {
 		dispatcher.Register(s)
 	}
 	// Email to tickets (ADR 25): reads each department's mailbox every minute.

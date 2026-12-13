@@ -136,7 +136,7 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	ts.SetStore(attStore)
 	kbs := kb.NewService(pool, now)
 	kbs.SetStore(attStore)
-	chs := changes.NewService(pool, now)
+	chs := changes.NewService(pool, store, now)
 	chs.SetStore(attStore)
 	ts.SetSLA(slaSvc)
 	rec := recurring.NewService(pool, ts, store, now, log)

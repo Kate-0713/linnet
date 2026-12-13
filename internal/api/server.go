@@ -327,12 +327,15 @@ func routesFor(d Deps) (*router, *Sessions) {
 	conflict := []int{http.StatusConflict}
 	rt.dept(rbac.ChangeRead, "GET "+changesPath, chh.list, op{
 		Summary: "Change requests, newest first", Paged: true, Resp: pageOf(changeSummaryJSON{}),
-		Query: []queryParam{q("q", "a number (C12) or words in the title"), q("status", "one or more statuses, comma-separated"), q("type", "standard, normal or emergency"), q("risk", "low, medium or high")},
+		Query: []queryParam{q("q", "a number (C12) or words in the title"), q("status", "one or more statuses, comma-separated"), q("type", "standard, normal or emergency"), q("risk", "low, medium or high"), q("approval", "needed: awaiting approval, or an emergency change without it; mine: waiting for your decision")},
 	})
 	rt.dept(rbac.ChangeCreate, "POST "+changesPath, chh.create, op{Summary: "Raise a change (a draft)", Body: createChangeRequest{}, Resp: changeJSON{}, Status: http.StatusCreated, ETag: true})
 	rt.dept(rbac.ChangeRead, "GET "+changePath, chh.get, op{Summary: "A change", Resp: changeJSON{}, ETag: true})
 	rt.dept(rbac.ChangeRead, "PATCH "+changePath, chh.update, op{Summary: "Edit a change", Description: "Editing the type, risk, window or a plan raises plan_version and sends a scheduled change back for approval.", Body: updateChangeRequest{}, Resp: changeJSON{}, ETag: true, Errors: conflict})
 	rt.dept(rbac.ChangeRead, "POST "+changePath+"/status", chh.status, op{Summary: "Move a change to another status", Description: "Only to one of next_statuses. Nothing can be moved to scheduled: approval does that.", Body: changeStatusRequest{}, Resp: changeJSON{}, ETag: true, Errors: conflict})
+	rt.dept(rbac.ChangeRead, "GET "+changePath+"/approvers", chh.candidates, op{Summary: "Who can be named as an approver", Description: "For those who can change it. The raiser is listed only when nobody else can approve.", Resp: listOf(approverJSON{})})
+	rt.dept(rbac.ChangeRead, "PUT "+changePath+"/approvers", chh.setApprovers, op{Summary: "Change the listed approvers", Description: "While it waits. Those staying keep their decision, and anyone who has rejected it stays.", Body: changeApproversRequest{}, Resp: changeJSON{}, ETag: true, Errors: conflict})
+	rt.dept(rbac.ChangeApprove, "POST "+changePath+"/decision", chh.decide, op{Summary: "Approve or reject a change", Description: "For listed approvers. 412 if the plan has changed since plan_version. API tokens can't.", Body: changeDecisionRequest{}, Resp: changeJSON{}, ETag: true, Errors: []int{http.StatusConflict, http.StatusPreconditionFailed}})
 	rt.dept(rbac.ChangeRead, "GET "+changePath+"/events", chh.events, op{Summary: "A change's trail, oldest first", Paged: true, Resp: pageOf(changeEventJSON{})})
 	rt.dept(rbac.ChangeRead, "GET "+changePath+"/tickets", chh.tickets, op{Summary: "The tickets on a change", Description: "Only those the caller can open.", Resp: listOf(changeTicketJSON{})})
 	rt.dept(rbac.ChangeRead, "POST "+changePath+"/tickets", chh.linkTicket, op{Summary: "Link a ticket to a change", Description: "Does nothing if it's already there. 50 at most.", Body: linkTicketRequest{}, Errors: conflict})

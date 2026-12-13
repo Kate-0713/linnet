@@ -127,3 +127,32 @@ func TestFileLimitsAndLocks(t *testing.T) {
 		t.Errorf("remove once started: %v", err)
 	}
 }
+
+// Once work starts on an emergency change, files are only added: nothing an
+// approver should see can disappear.
+func TestEmergencyFilesAreAddOnly(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.files()
+	x := w.create("Outage", changes.Emergency)
+	early, err := w.addFile(w.tech, x.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []changes.Status{changes.InProgress, changes.Completed} {
+		w.must(w.move(w.tech, x.Number, to))
+		if err := w.svc.RemoveFile(ctx, w.tech, x.Number, early.ID); !errors.Is(err, changes.ErrLocked) {
+			t.Errorf("remove while %s: %v", to, err)
+		}
+		if err := w.svc.RemoveFile(ctx, w.admin, x.Number, early.ID); !errors.Is(err, changes.ErrLocked) {
+			t.Errorf("admin remove while %s: %v", to, err)
+		}
+		if _, err := w.addFile(w.tech, x.Number); err != nil {
+			t.Errorf("add while %s: %v", to, err)
+		}
+		got := w.must(w.svc.Get(ctx, w.tech, x.Number))
+		if got.FilesRemovable || !got.Editable {
+			t.Errorf("while %s: removable %v, editable %v", to, got.FilesRemovable, got.Editable)
+		}
+	}
+}

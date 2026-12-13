@@ -35,18 +35,37 @@ type world struct {
 	// An admin in HR.
 	outsider changes.Caller
 	actor    audit.Actor
+	perms    resolver
+	seen     int // outbox events already checked
+}
+
+// resolver stands in for the RBAC store: who holds what, by user and
+// department; department uuid.Nil is their global roles. Removing a user's
+// entry is deactivating them.
+type resolver map[[2]uuid.UUID]rbac.Set
+
+func (r resolver) PermissionsFor(_ context.Context, user, dept uuid.UUID) (rbac.Set, error) {
+	return r[[2]uuid.UUID{user, dept}].Union(r[[2]uuid.UUID{user, uuid.Nil}]), nil
+}
+
+func (r resolver) MemberPermissionsFor(_ context.Context, user, dept uuid.UUID) (rbac.Set, error) {
+	return r[[2]uuid.UUID{user, dept}], nil
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	db := storetest.New(t)
-	w := &world{t: t, db: db, svc: changes.NewService(db, nil)}
+	w := &world{t: t, db: db, perms: resolver{}}
+	w.svc = changes.NewService(db, w.perms, nil)
 	it, hr := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	w.exec(`INSERT INTO departments (id, name, slug, ticket_prefix) VALUES (?, 'IT', 'it', 'IT'), (?, 'HR', 'hr', 'HR')`, it, hr)
 	caller := func(name string, dept uuid.UUID, perms ...rbac.Permission) changes.Caller {
 		id := uuid.Must(uuid.NewV7())
 		w.exec(`INSERT INTO users (id, username, display_name) VALUES (?, ?, ?)`, id, name, name)
-		return changes.Caller{UserID: id, DepartmentID: dept, Perms: rbac.NewSet(perms...)}
+		set := rbac.NewSet(perms...)
+		w.perms[[2]uuid.UUID{id, dept}] = set
+		w.join(id, dept)
+		return changes.Caller{UserID: id, DepartmentID: dept, Perms: set}
 	}
 	tech := []rbac.Permission{rbac.ChangeRead, rbac.ChangeCreate, rbac.TicketRead, rbac.TicketReadOwn}
 	admin := append(slices.Clone(tech), rbac.ChangeManage, rbac.ChangeApprove)
@@ -59,6 +78,14 @@ func newWorld(t *testing.T) *world {
 	w.outsider = caller("hana", hr, admin...)
 	w.actor = audit.Actor{UserID: w.tech.UserID, Username: "tess"}
 	return w
+}
+
+// join makes a user a member, which is how the service finds approvers.
+// What they may do comes from w.perms.
+func (w *world) join(user, dept uuid.UUID) {
+	w.t.Helper()
+	w.exec(`INSERT INTO roles (id, name, scope) VALUES (?, ?, 'department')`, user, user)
+	w.exec(`INSERT INTO memberships (user_id, department_id, role_id) VALUES (?, ?, ?)`, user, dept, user)
 }
 
 func (w *world) exec(q string, args ...any) {
@@ -97,7 +124,18 @@ func (w *world) create(title string, t changes.Type) changes.Change {
 }
 
 func (w *world) move(c changes.Caller, n int64, to changes.Status) (changes.Change, error) {
-	return w.svc.Transition(ctx, c, w.actor, n, to, "", nil)
+	return w.svc.Transition(ctx, c, w.actor, n, w.toward(n, to), nil)
+}
+
+// toward is a move to a status, naming the Change approver when the move
+// submits or starts an emergency change.
+func (w *world) toward(n int64, to changes.Status) changes.Move {
+	m := changes.Move{To: to}
+	x, err := w.svc.Get(ctx, w.auditor, n)
+	if err == nil && (to == changes.AwaitingApproval || (to == changes.InProgress && x.Type == changes.Emergency)) {
+		m.Approvers = []uuid.UUID{w.approver.UserID}
+	}
+	return m
 }
 
 func (w *world) must(x changes.Change, err error) changes.Change {
@@ -249,7 +287,7 @@ func TestLifecycle(t *testing.T) {
 	if !got.StartedBy.Valid || got.StartedBy.UUID != w.tech.UserID || got.StartedAt == nil || got.Editable {
 		t.Errorf("started = %+v", got)
 	}
-	got = w.must(w.svc.Transition(ctx, w.tech, w.actor, x.Number, changes.Failed, " disk full ", nil))
+	got = w.must(w.svc.Transition(ctx, w.tech, w.actor, x.Number, changes.Move{To: changes.Failed, Note: " disk full "}, nil))
 	if got.FinishedAt == nil || len(got.Next) != 0 {
 		t.Errorf("finished = %+v", got)
 	}
@@ -373,7 +411,7 @@ func TestStaleVersion(t *testing.T) {
 	if _, err := w.svc.Update(ctx, w.admin, x.Number, set(content("Patch 3", changes.Normal)), old); !errors.Is(err, changes.ErrStale) {
 		t.Errorf("update: %v", err)
 	}
-	if _, err := w.svc.Transition(ctx, w.tech, w.actor, x.Number, changes.AwaitingApproval, "", old); !errors.Is(err, changes.ErrStale) {
+	if _, err := w.svc.Transition(ctx, w.tech, w.actor, x.Number, w.toward(x.Number, changes.AwaitingApproval), old); !errors.Is(err, changes.ErrStale) {
 		t.Errorf("transition: %v", err)
 	}
 }

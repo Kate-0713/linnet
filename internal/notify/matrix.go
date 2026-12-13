@@ -173,6 +173,9 @@ func render(raw []byte, link string) (message, error) {
 	if strings.HasPrefix(p.Type, "kb.") {
 		return renderArticle(p, link)
 	}
+	if strings.HasPrefix(p.Type, "change.") {
+		return renderChange(raw, link)
+	}
 	t := p.Data.Ticket
 	if t.Key == "" {
 		return message{}, outbox.Permanent(fmt.Errorf("payload: no ticket in %s", p.Type))
@@ -255,6 +258,39 @@ func renderArticle(p payload, link string) (message, error) {
 	return message{Plain: plain, HTML: html.EscapeString(lead) + " " + name + html.EscapeString(tail)}, nil
 }
 
+// renderChange is the notice for a change approval event.
+func renderChange(raw []byte, link string) (message, error) {
+	p, err := parseChangePayload(raw)
+	if err != nil {
+		return message{}, err
+	}
+	c := p.Data.Change
+	if c.Key == "" {
+		return message{}, outbox.Permanent(fmt.Errorf("payload: no change in %s", p.Type))
+	}
+	lead, tail := p.Type, " by "+p.Data.Actor.DisplayName
+	switch p.Type {
+	case awaitingApproval:
+		lead, tail = "Approval needed:", " from "+p.Data.Actor.DisplayName
+		if p.emergencyStarted() {
+			lead, tail = "Emergency change started:", " by "+p.Data.Actor.DisplayName
+		}
+	case "change.approved":
+		lead = "Change approved:"
+	case "change.rejected":
+		lead = "Change rejected:"
+	}
+	title := clip(c.Title, 200)
+	plain := fmt.Sprintf("%s %s %s%s", lead, c.Key, title, tail)
+	key := html.EscapeString(c.Key)
+	if link != "" {
+		plain += " " + link
+		key = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(link), key)
+	}
+	h := fmt.Sprintf("%s <b>%s</b> %s%s", html.EscapeString(lead), key, html.EscapeString(title), html.EscapeString(tail))
+	return message{Plain: plain, HTML: h}, nil
+}
+
 // changes summarises a ticket.updated event's changes.
 func changes(p payload) string {
 	t := p.Data.Ticket
@@ -323,6 +359,17 @@ func (s *Service) articleLink(ctx context.Context, dept uuid.UUID, id string) (s
 	return s.base.JoinPath(slug, "kb", id).String(), nil
 }
 
+func (s *Service) changeLink(ctx context.Context, dept uuid.UUID, key string) (string, error) {
+	if s.base == nil || key == "" {
+		return "", nil
+	}
+	slug, err := s.q.DepartmentSlug(ctx, dept)
+	if err != nil {
+		return "", err
+	}
+	return s.base.JoinPath(slug, "changes", key).String(), nil
+}
+
 // deliverMatrix renders an event and sends it.
 func (s *Service) deliverMatrix(ctx context.Context, w notifydb.Webhook, e outbox.Event) error {
 	var probe struct {
@@ -333,6 +380,9 @@ func (s *Service) deliverMatrix(ctx context.Context, w notifydb.Webhook, e outbo
 			Article struct {
 				ID string `json:"id"`
 			} `json:"article"`
+			Change struct {
+				Key string `json:"key"`
+			} `json:"change"`
 		} `json:"data"`
 	}
 	_ = json.Unmarshal(e.Payload, &probe)
@@ -342,6 +392,11 @@ func (s *Service) deliverMatrix(ctx context.Context, w notifydb.Webhook, e outbo
 	}
 	if id := probe.Data.Article.ID; id != "" {
 		if link, err = s.articleLink(ctx, e.DepartmentID, id); err != nil {
+			return err
+		}
+	}
+	if key := probe.Data.Change.Key; key != "" {
+		if link, err = s.changeLink(ctx, e.DepartmentID, key); err != nil {
 			return err
 		}
 	}

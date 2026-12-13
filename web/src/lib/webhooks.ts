@@ -39,11 +39,14 @@ export const eventLabels: Record<string, string> = {
 	'sla.warning': 'SLA nearly due',
 	'sla.breached': 'SLA breached',
 	'kb.published': 'Article published',
-	'kb.updated': 'Article updated'
+	'kb.updated': 'Article updated',
+	'change.awaiting_approval': 'Change needs approval',
+	'change.approved': 'Change approved',
+	'change.rejected': 'Change rejected'
 };
 
 /** Events only an internal webhook may receive. */
-export const isInternalOnly = (e: string) => e.startsWith('sla.');
+export const isInternalOnly = (e: string) => e.startsWith('sla.') || e.startsWith('change.');
 
 /** The URL without its query string, which may hold a token. */
 export function displayURL(raw: string): string {

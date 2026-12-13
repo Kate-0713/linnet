@@ -148,6 +148,47 @@ func TestPermissionsFor(t *testing.T) {
 	}
 }
 
+// Global roles don't count towards what a department role grants.
+func TestMemberPermissionsFor(t *testing.T) {
+	t.Parallel()
+	pool := migrated(t)
+	ctx := context.Background()
+	store := rbac.NewStore(pool)
+	if err := store.EnsureBuiltinRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	it, old := newID(), newID()
+	exec(t, pool, `INSERT INTO departments (id, name, slug, ticket_prefix, archived_at) VALUES
+		(?1, 'IT', 'it', 'IT', NULL), (?2, 'Old', 'old', 'OLD', strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'))`, it, old)
+	member, admin, gone := newID(), newID(), newID()
+	exec(t, pool, `INSERT INTO users (id, username, display_name) VALUES (?1, ?1, 'u'), (?2, ?2, 'u')`, member, admin)
+	exec(t, pool, `INSERT INTO users (id, username, display_name, active) VALUES (?1, ?1, 'gone', false)`, gone)
+	approver := roleID(t, pool, rbac.RoleChangeApprover)
+	for _, m := range [][2]uuid.UUID{{member, it}, {member, old}, {gone, it}} {
+		exec(t, pool, `INSERT INTO memberships (user_id, department_id, role_id) VALUES (?1, ?2, ?3)`, m[0], m[1], approver)
+	}
+	exec(t, pool, `INSERT INTO user_global_roles (user_id, role_id) VALUES (?1, ?2)`, admin, roleID(t, pool, rbac.RoleSystemAdmin))
+
+	for name, tt := range map[string]struct {
+		user, dept uuid.UUID
+		approves   bool
+	}{
+		"member":              {member, it, true},
+		"global role only":    {admin, it, false},
+		"deactivated":         {gone, it, false},
+		"archived department": {member, old, false},
+	} {
+		got, err := store.MemberPermissionsFor(ctx, tt.user, tt.dept)
+		if err != nil || got.Has(rbac.ChangeApprove) != tt.approves {
+			t.Errorf("%s: %v, %v", name, got.List(), err)
+		}
+	}
+	// The same admin still holds it through their global role.
+	if got, err := store.PermissionsFor(ctx, admin, it); err != nil || !got.Has(rbac.ChangeApprove) {
+		t.Errorf("admin: %v, %v", got.List(), err)
+	}
+}
+
 func TestEnsureBuiltinRoles(t *testing.T) {
 	t.Parallel()
 	pool := migrated(t)

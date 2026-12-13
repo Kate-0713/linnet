@@ -19,6 +19,7 @@ import (
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/audit"
 	"github.com/kate-0713/linnet/internal/changes/changesdb"
+	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/page"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/validate"
@@ -34,16 +35,19 @@ type DB interface {
 type Service struct {
 	db    DB
 	q     *changesdb.Queries
+	perms PermissionResolver
 	store attachments.Store
 	now   func() time.Time
+	// outbox takes approval events (ADR 38).
+	outbox *outbox.Publisher
 }
 
 // NewService returns a Service; now may be nil.
-func NewService(db DB, now func() time.Time) *Service {
+func NewService(db DB, perms PermissionResolver, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{db: db, q: changesdb.New(db), now: now}
+	return &Service{db: db, perms: perms, q: changesdb.New(db), now: now, outbox: outbox.NewPublisher(now)}
 }
 
 // Content is what a change says.
@@ -144,8 +148,9 @@ func view(c Caller, r changesdb.GetChangeRow) Change {
 		StartedBy: x.StartedBy, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ReviewedAt: x.ReviewedAt,
 		StartedByName: r.StartedByName,
 		Version:       x.Version, PlanVersion: x.PlanVersion, CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt,
-		Editable: c.owns(x.RaisedBy) && editable(t, s),
-		Next:     c.allowed(t, s, x.RaisedBy),
+		Editable:       c.owns(x.RaisedBy) && editable(t, s),
+		FilesRemovable: c.owns(x.RaisedBy) && removable(s),
+		Next:           c.allowed(t, s, x.RaisedBy, false),
 	}
 }
 
@@ -159,6 +164,9 @@ func (s *Service) Get(ctx context.Context, c Caller, number int64) (Change, erro
 	files, err := s.q.ListFiles(ctx, changesdb.ListFilesParams{ChangeID: nullID(out.ID), DepartmentID: c.DepartmentID})
 	if err != nil {
 		return Change{}, fmt.Errorf("list files: %w", err)
+	}
+	if err := s.approvals(ctx, c, &out); err != nil {
+		return Change{}, err
 	}
 	out.Files = make([]File, len(files))
 	for i, f := range files {
@@ -225,21 +233,26 @@ func (s *Service) mutate(ctx context.Context, c Caller, number int64, match IfMa
 		if err != nil || !dirty {
 			return err
 		}
-		if err := q.UpdateChange(ctx, changesdb.UpdateChangeParams{
-			ID: x.ID, DepartmentID: c.DepartmentID, Title: x.Title, Type: x.Type, Risk: x.Risk, Status: x.Status,
-			ImplementationMd: x.ImplementationMd, RollbackMd: x.RollbackMd,
-			PlannedStartAt: x.PlannedStartAt, PlannedEndAt: x.PlannedEndAt,
-			StartedBy: x.StartedBy, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ReviewedAt: x.ReviewedAt,
-			PlanVersion: x.PlanVersion,
-		}); err != nil {
-			return fmt.Errorf("update change: %w", err)
-		}
-		return nil
+		return update(ctx, q, c, x)
 	})
 	if err != nil {
 		return Change{}, err
 	}
 	return s.Get(ctx, c, number)
+}
+
+// update writes a change's row, which also moves its version on.
+func update(ctx context.Context, q *changesdb.Queries, c Caller, x changesdb.Change) error {
+	if err := q.UpdateChange(ctx, changesdb.UpdateChangeParams{
+		ID: x.ID, DepartmentID: c.DepartmentID, Title: x.Title, Type: x.Type, Risk: x.Risk, Status: x.Status,
+		ImplementationMd: x.ImplementationMd, RollbackMd: x.RollbackMd,
+		PlannedStartAt: x.PlannedStartAt, PlannedEndAt: x.PlannedEndAt,
+		StartedBy: x.StartedBy, StartedAt: x.StartedAt, FinishedAt: x.FinishedAt, ReviewedAt: x.ReviewedAt,
+		PlanVersion: x.PlanVersion,
+	}); err != nil {
+		return fmt.Errorf("update change: %w", err)
+	}
+	return nil
 }
 
 func sameTime(a, b *time.Time) bool {
@@ -250,13 +263,24 @@ func sameTime(a, b *time.Time) bool {
 }
 
 // planChanged records that what an approver would be approving has
-// changed: a new plan version, and a scheduled change goes back to wait.
-func planChanged(x *changesdb.Change, before, after map[string]any) {
+// changed: a new plan version, no decisions on it yet, and a scheduled
+// change goes back to wait. again reports that approvers who were asked, or
+// had answered, must be asked again.
+func planChanged(ctx context.Context, q *changesdb.Queries, x *changesdb.Change, before, after map[string]any) (again bool, err error) {
 	x.PlanVersion++
+	n, err := q.ResetDecisions(ctx, changesdb.ResetDecisionsParams{ChangeID: x.ID, DepartmentID: x.DepartmentID})
+	if err != nil {
+		return false, fmt.Errorf("reset approvals: %w", err)
+	}
+	if n > 0 {
+		after["approvals_reset"] = true
+	}
 	if Status(x.Status) == Scheduled {
 		x.Status = string(AwaitingApproval)
 		before["status"], after["status"] = Scheduled, AwaitingApproval
+		return true, nil
 	}
+	return n > 0, nil
 }
 
 func content(x *changesdb.Change) Content {
@@ -276,7 +300,7 @@ func content(x *changesdb.Change) Content {
 // plans raises PlanVersion, and sends a scheduled change back for
 // approval.
 func (s *Service) Update(ctx context.Context, c Caller, number int64, edit func(*Content) error, match IfMatch) (Change, error) {
-	return s.mutate(ctx, c, number, match, func(_ *sql.Tx, q *changesdb.Queries, _ changesdb.GetChangeRow, x *changesdb.Change) (bool, error) {
+	return s.mutate(ctx, c, number, match, func(tx *sql.Tx, q *changesdb.Queries, _ changesdb.GetChangeRow, x *changesdb.Change) (bool, error) {
 		t, status := Type(x.Type), Status(x.Status)
 		if !editable(t, status) {
 			return false, ErrLocked
@@ -313,11 +337,20 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, edit func(
 		x.Title, x.Type, x.Risk = d.Title, string(d.Type), string(d.Risk)
 		x.ImplementationMd, x.RollbackMd = d.Implementation, d.Rollback
 		x.PlannedStartAt, x.PlannedEndAt = start, end
+		again := false
 		if len(after) > beforePlan {
-			planChanged(x, before, after)
+			var err error
+			if again, err = planChanged(ctx, q, x, before, after); err != nil {
+				return false, err
+			}
 		}
 		if Status(x.Status) == AwaitingApproval {
 			if err := ready(x.ImplementationMd, x.RollbackMd, start != nil); err != nil {
+				return false, err
+			}
+		}
+		if again {
+			if err := s.ask(ctx, tx, q, c, *x, nil); err != nil {
 				return false, err
 			}
 		}
@@ -325,9 +358,17 @@ func (s *Service) Update(ctx context.Context, c Caller, number int64, edit func(
 	})
 }
 
-// Transition moves a change to another status. note is kept in the trail.
-func (s *Service) Transition(ctx context.Context, c Caller, actor audit.Actor, number int64, to Status, note string, match IfMatch) (Change, error) {
-	note = strings.TrimSpace(note)
+// Move is a change of status. Approvers are needed to submit a normal
+// change or start an emergency one, and refused otherwise.
+type Move struct {
+	To        Status
+	Note      string // kept in the trail
+	Approvers []uuid.UUID
+}
+
+// Transition moves a change to another status.
+func (s *Service) Transition(ctx context.Context, c Caller, actor audit.Actor, number int64, m Move, match IfMatch) (Change, error) {
+	to, note := m.To, strings.TrimSpace(m.Note)
 	if utf8.RuneCountInString(note) > MaxNoteLen {
 		return Change{}, validate.FieldErrors{"note": "at most 2000 characters"}
 	}
@@ -341,7 +382,13 @@ func (s *Service) Transition(ctx context.Context, c Caller, actor audit.Actor, n
 				return false, ErrForbidden
 			}
 			if t == Emergency {
-				return false, ErrNeedsApproval
+				rows, err := q.ListApprovals(ctx, changesdb.ListApprovalsParams{ChangeID: x.ID, DepartmentID: c.DepartmentID})
+				if err != nil {
+					return false, fmt.Errorf("list approvals: %w", err)
+				}
+				if !approved(rows) {
+					return false, ErrNeedsApproval
+				}
 			}
 		}
 		now := s.now().UTC().Round(time.Microsecond)
@@ -357,6 +404,26 @@ func (s *Service) Transition(ctx context.Context, c Caller, actor audit.Actor, n
 		case to == Reviewed:
 			x.ReviewedAt = &now
 		}
+		// Submitting a normal change, or starting an emergency one, names who
+		// approves it. Withdrawing one clears their decisions.
+		submitting := to == AwaitingApproval || (t == Emergency && to == InProgress)
+		switch {
+		case submitting:
+			list, err := s.checkApprovers(ctx, q, *x, m.Approvers)
+			if err != nil {
+				return false, err
+			}
+			if _, err := s.listApprovers(ctx, q, c, x, list, true); err != nil {
+				return false, err
+			}
+		case len(m.Approvers) > 0:
+			return false, validate.FieldErrors{"approvers": "approvers are named when submitting"}
+		}
+		if to == Draft {
+			if _, err := q.ResetDecisions(ctx, changesdb.ResetDecisionsParams{ChangeID: x.ID, DepartmentID: c.DepartmentID}); err != nil {
+				return false, fmt.Errorf("reset approvals: %w", err)
+			}
+		}
 		x.Status = string(to)
 		after := map[string]any{"status": to}
 		if note != "" {
@@ -364,6 +431,13 @@ func (s *Service) Transition(ctx context.Context, c Caller, actor audit.Actor, n
 		}
 		if err := event(ctx, q, c, x.ID, "status", map[string]any{"status": from}, after); err != nil {
 			return false, err
+		}
+		// Submitted, or an emergency change started (approvers hear at once)
+		// or finished (now they can decide).
+		if submitting || (t == Emergency && to.finished()) {
+			if err := s.ask(ctx, tx, q, c, *x, nil); err != nil {
+				return false, err
+			}
 		}
 		// Carrying out a change nobody has approved goes in the audit log.
 		if t == Emergency && to == InProgress {
@@ -380,8 +454,9 @@ func (s *Service) Transition(ctx context.Context, c Caller, actor audit.Actor, n
 
 // Event is one line of a change's audit trail.
 type Event struct {
-	ID        uuid.UUID
-	Type      string // created, updated, status, file_added or file_removed
+	ID   uuid.UUID
+	Type string // created, updated, status, file_added, file_removed, approvers,
+	// approved or rejected
 	ActorID   uuid.UUID
 	ActorName string
 	Before    json.RawMessage

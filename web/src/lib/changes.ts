@@ -70,14 +70,98 @@ export type Change = ChangeSummary & {
 	created_at: string;
 	/** Whether the viewer can edit the plan and files now. */
 	editable: boolean;
+	/** False once work has started: files can then only be added. */
+	files_removable: boolean;
 	/** Where the viewer can move it now. */
 	next_statuses: ChangeStatus[];
 	files: ChangeFile[];
+	/** Who has been asked to approve it (ADR 38). */
+	approvals: Approval[];
+	/** Every one of them has approved the plan as it is. */
+	approved: boolean;
+	/** Nobody is listed, or someone waiting can no longer approve. */
+	needs_approver: boolean;
+	can_decide: boolean;
+	can_set_approvers: boolean;
 };
+
+export type Approval = {
+	approver: Person;
+	decision: 'pending' | 'approved' | 'rejected';
+	comment: string;
+	decided_at: string | null;
+	eligible: boolean;
+	self: boolean;
+};
+
+/** Someone who can be asked to approve a change. */
+export type Approver = Person & {
+	/** They have rejected it, so they stay listed. */
+	required: boolean;
+};
+
+export const maxApprovers = 10;
+
+/**
+ * Who starts ticked in the picker: those already listed and those who have
+ * to stay, or the only person there is.
+ */
+export function initialApprovers(people: Approver[], approvals: Approval[]): string[] {
+	const listed = new Set(approvals.map((a) => a.approver.id));
+	const chosen = people.filter((p) => p.required || listed.has(p.id)).map((p) => p.id);
+	if (chosen.length) return chosen;
+	return people.length === 1 ? [people[0].id] : [];
+}
+
+export function approvalLabel(a: Approval): string {
+	if (a.decision === 'approved') return 'Approved';
+	if (a.decision === 'rejected') return 'Rejected';
+	return a.eligible ? 'Waiting' : 'Can no longer approve';
+}
+
+export type Notice = { tone: 'info' | 'warn'; text: string };
+
+/** What a change's page says about where its approval stands. */
+export function approvalNotice(c: Change): Notice | null {
+	const done = c.approvals.filter((a) => a.decision === 'approved').length;
+	const rejecters = c.approvals.filter((a) => a.decision === 'rejected').map((a) => a.approver.display_name);
+	const rejected = `Rejected by ${rejecters.join(', ')}.`;
+	if (c.needs_approver) {
+		const why = c.approvals.length
+			? 'Someone it’s waiting on can no longer approve it.'
+			: 'Nobody has been asked to approve this change.';
+		const fix = c.can_set_approvers
+			? 'Change the approvers.'
+			: 'Whoever raised it, or a change manager, can change the approvers.';
+		return { tone: 'warn', text: `${why} ${fix}` };
+	}
+	if (c.status === 'awaiting_approval')
+		return { tone: 'info', text: `Waiting for approval: ${done} of ${c.approvals.length} approved.` };
+	if (c.status === 'draft')
+		return rejecters.length
+			? { tone: 'warn', text: `${rejected} Make changes, then submit it again.` }
+			: null;
+	if (c.type !== 'emergency' || !c.started_at || c.approved) return null;
+	if (c.status === 'in_progress')
+		return {
+			tone: 'warn',
+			text: 'Emergency change: started without approval. Approvers can decide once it’s finished.'
+		};
+	if (rejecters.length)
+		return {
+			tone: 'warn',
+			text: `${rejected} It can’t be marked reviewed until the write-up is updated and approved.`
+		};
+	return {
+		tone: 'warn',
+		text: `Emergency change: waiting for retrospective approval, ${done} of ${c.approvals.length} so far. It can’t be marked reviewed without it.`
+	};
+}
 
 export type ChangeEvent = {
 	id: string;
-	type: 'created' | 'updated' | 'status' | 'file_added' | 'file_removed';
+	type:
+		'created' | 'updated' | 'status' | 'file_added' | 'file_removed' | 'approvers' | 'approved' | 'rejected';
 	actor: Person;
 	before: Record<string, unknown> | null;
 	after: Record<string, unknown> | null;
@@ -120,7 +204,8 @@ export function moveLabel(from: ChangeStatus, to: ChangeStatus): string {
 
 /** What that move means, for the confirmation. */
 export function moveDescription(from: ChangeStatus, to: ChangeStatus): string {
-	if (to === 'awaiting_approval') return 'It needs both plans and a planned window.';
+	if (to === 'awaiting_approval')
+		return 'It needs both plans and a planned window, and everyone you choose has to approve it.';
 	if (to === 'in_progress' && from === 'draft')
 		return 'Work starts without approval. Your name is recorded, it goes in the audit log, and it needs approval afterwards.';
 	if (to === 'draft') return 'It leaves the approval queue so you can rework it.';
@@ -201,8 +286,13 @@ const fieldNames: Record<string, string> = {
 	implementation_md: 'implementation plan',
 	rollback_md: 'rollback plan',
 	planned_start: 'planned start',
-	planned_end: 'planned end'
+	planned_end: 'planned end',
+	approvers: 'approvers',
+	comment: 'comment'
 };
+
+// The fields an edit to a change can record.
+const edited = ['title', 'type', 'risk', 'implementation_md', 'rollback_md', 'planned_start', 'planned_end'];
 
 /** Field errors as one readable message, for where no field can show them. */
 export function fieldMessages(fields: Record<string, string>): string {
@@ -229,8 +319,18 @@ export function eventText(e: ChangeEvent): string {
 			return `added the file ${after.filename}${sentBack(after)}`;
 		case 'file_removed':
 			return `removed the file ${before.filename}${sentBack(after)}`;
+		case 'approvers':
+			return (before.approver_ids as unknown[] | undefined)?.length
+				? 'updated who approves it'
+				: 'chose who approves it';
+		case 'approved':
+			return `approved it${after.self_approval ? ' (their own change)' : ''}${
+				after.status === 'scheduled' ? ', which scheduled it' : ''
+			}`;
+		case 'rejected':
+			return `rejected it${after.status === 'draft' ? ', which sent it back to draft' : ''}`;
 		default: {
-			const fields = Object.keys(after).filter((k) => k in fieldNames);
+			const fields = Object.keys(after).filter((k) => edited.includes(k));
 			const parts = fields.map((k) => {
 				if (k === 'risk')
 					return `risk from ${label(riskLabels, before[k])} to ${label(riskLabels, after[k])}`;

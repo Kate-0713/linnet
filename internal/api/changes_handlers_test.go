@@ -55,6 +55,16 @@ func (w changeWorld) create(t *testing.T, title string) string {
 	return fmt.Sprintf("%s/%v", w.changes, x["number"])
 }
 
+// userID is the id of a signed-in member.
+func (w changeWorld) userID(t *testing.T, username string) string {
+	t.Helper()
+	var id string
+	if err := w.admin.pool.QueryRowContext(t.Context(), `SELECT id FROM users WHERE username = ?`, username).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func ifMatchHeader(h *harness, etag string) map[string]string {
 	hdr := h.withCSRF()
 	hdr["If-Match"] = etag
@@ -99,7 +109,11 @@ func TestChangesOverHTTP(t *testing.T) {
 
 	move := func(h *harness, to string, want int) map[string]any {
 		t.Helper()
-		resp, out := h.do("POST", change+"/status", map[string]any{"status": to, "note": "n"}, h.withCSRF())
+		body := map[string]any{"status": to, "note": "n"}
+		if to == "awaiting_approval" {
+			body["approvers"] = []string{w.userID(t, "cleo")}
+		}
+		resp, out := h.do("POST", change+"/status", body, h.withCSRF())
 		expect(t, resp, want)
 		return out
 	}
@@ -108,7 +122,14 @@ func TestChangesOverHTTP(t *testing.T) {
 	expect(t, resp, 200)
 	move(w.tech, "scheduled", 409) // only approval does that
 	move(w.tech, "in_progress", 409)
-	move(w.tech, "awaiting_approval", 200)
+	// Submitting names who approves it, and not the raiser.
+	for _, approvers := range [][]string{nil, {w.userID(t, "tess")}, {w.userID(t, "theo")}} {
+		resp, _ = w.tech.do("POST", change+"/status", map[string]any{"status": "awaiting_approval", "approvers": approvers}, w.tech.withCSRF())
+		expect(t, resp, 422)
+	}
+	if out := move(w.tech, "awaiting_approval", 200); out["files_removable"] != true {
+		t.Errorf("files_removable = %v", out["files_removable"])
+	}
 	// Still editable while it waits; not once it's under way.
 	resp, _ = w.tech.do("PATCH", change, map[string]any{"title": "Patch both DCs"}, w.tech.withCSRF())
 	expect(t, resp, 200)
@@ -323,4 +344,119 @@ func TestChangesWithAPITokens(t *testing.T) {
 	expect(t, resp, 403)
 	resp, _ = bot.do("PATCH", change, map[string]any{"title": "Renamed by a script"}, write)
 	expect(t, resp, 200)
+}
+
+func TestApprovalsOverHTTP(t *testing.T) {
+	t.Parallel()
+	w := newChangeWorld(t)
+	change := w.create(t, "Patch")
+	cleo, tess := w.userID(t, "cleo"), w.userID(t, "tess")
+
+	resp, people := w.tech.do("GET", change+"/approvers", nil, nil)
+	expect(t, resp, 200)
+	listed := map[string]bool{}
+	for _, p := range people["items"].([]any) {
+		listed[p.(map[string]any)["id"].(string)] = true
+	}
+	// Only those who can approve are offered.
+	if !listed[cleo] || listed[tess] || listed[w.userID(t, "theo")] {
+		t.Errorf("candidates = %v", people)
+	}
+	for _, h := range []*harness{w.other, w.auditor, w.req} {
+		resp, _ = h.do("GET", change+"/approvers", nil, nil)
+		expect(t, resp, 403)
+	}
+
+	decide := func(h *harness, hdr map[string]string, body map[string]any, want int) map[string]any {
+		t.Helper()
+		resp, out := h.do("POST", change+"/decision", body, hdr)
+		if resp.StatusCode != want {
+			t.Errorf("decision %v = %d, want %d: %v", body, resp.StatusCode, want, out)
+		}
+		return out
+	}
+	approve := map[string]any{"decision": "approve", "plan_version": 1}
+	decide(w.approver, w.approver.withCSRF(), approve, 403) // not listed yet
+	resp, x := w.tech.do("POST", change+"/status", map[string]any{"status": "awaiting_approval", "approvers": []string{cleo}}, w.tech.withCSRF())
+	expect(t, resp, 200)
+	first := x["approvals"].([]any)[0].(map[string]any)
+	if first["decision"] != "pending" || first["eligible"] != true || x["can_decide"] != false {
+		t.Errorf("submitted: %v, can decide %v", first, x["can_decide"])
+	}
+	_, x = w.approver.do("GET", change, nil, nil)
+	if x["can_decide"] != true || x["can_set_approvers"] != false {
+		t.Errorf("approver: can_decide %v, can_set_approvers %v", x["can_decide"], x["can_set_approvers"])
+	}
+	_, x = w.tech.do("GET", change, nil, nil)
+	if x["can_set_approvers"] != true {
+		t.Errorf("raiser can_set_approvers = %v", x["can_set_approvers"])
+	}
+	all := strings.TrimSuffix(change, change[strings.LastIndex(change, "/"):])
+	for filter, n := range map[string]int{"needed": 1, "mine": 1} {
+		resp, list := w.approver.do("GET", all+"?approval="+filter, nil, nil)
+		expect(t, resp, 200)
+		if len(list["items"].([]any)) != n {
+			t.Errorf("approval=%s: %v", filter, list["items"])
+		}
+	}
+	resp, _ = w.approver.do("GET", all+"?approval=nope", nil, nil)
+	expect(t, resp, 422)
+	resp, _ = w.req.do("GET", all+"?approval=needed", nil, nil)
+	expect(t, resp, 403)
+
+	// No token approves anything, not even the approver's own.
+	resp, made := w.approver.do("POST", "/api/v1/tokens", map[string]any{"name": "bot", "scopes": []string{"changes:write"}}, w.approver.withCSRF())
+	expect(t, resp, 201)
+	resp, _ = w.admin.newClient().do("POST", change+"/decision", approve, bearer(made["token"].(string)))
+	expect(t, resp, 403)
+	decide(w.approver, nil, approve, 403) // no CSRF token
+	decide(w.tech, w.tech.withCSRF(), approve, 403)
+	decide(w.approver, w.approver.withCSRF(), map[string]any{"decision": "maybe", "plan_version": 1}, 422)
+	decide(w.approver, w.approver.withCSRF(), map[string]any{"decision": "reject", "plan_version": 1}, 422)
+	decide(w.approver, w.approver.withCSRF(), map[string]any{"decision": "approve", "plan_version": 2}, 412)
+
+	out := decide(w.approver, w.approver.withCSRF(), map[string]any{"decision": "reject", "comment": "no window", "plan_version": 1}, 200)
+	if out["status"] != "draft" || out["approvals"].([]any)[0].(map[string]any)["comment"] != "no window" {
+		t.Errorf("rejected: %v", out)
+	}
+	_, people = w.tech.do("GET", change+"/approvers", nil, nil)
+	for _, p := range people["items"].([]any) {
+		m := p.(map[string]any)
+		if m["required"] != (m["id"] == cleo) {
+			t.Errorf("required: %v", m)
+		}
+	}
+	var admin string
+	if err := w.admin.pool.QueryRowContext(t.Context(), `SELECT user_id FROM user_global_roles g
+		JOIN roles r ON r.id = g.role_id WHERE r.key = 'system.admin'`).Scan(&admin); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = w.tech.do("POST", change+"/status", map[string]any{"status": "awaiting_approval", "approvers": []string{admin}}, w.tech.withCSRF())
+	expect(t, resp, 422) // cleo rejected it, so stays on
+	resp, _ = w.tech.do("POST", change+"/status", map[string]any{"status": "awaiting_approval", "approvers": []string{cleo}}, w.tech.withCSRF())
+	expect(t, resp, 200)
+
+	// The list is the owner's to change, with If-Match.
+	put := func(h *harness, hdr map[string]string, ids []string, want int) {
+		t.Helper()
+		resp, out := h.do("PUT", change+"/approvers", map[string]any{"approvers": ids}, hdr)
+		if resp.StatusCode != want {
+			t.Errorf("set approvers %v = %d, want %d: %v", ids, resp.StatusCode, want, out)
+		}
+	}
+	put(w.other, w.other.withCSRF(), []string{cleo, admin}, 403)
+	put(w.tech, nil, []string{cleo, admin}, 403)
+	put(w.tech, ifMatchHeader(w.tech, `"v1"`), []string{cleo, admin}, 412)
+	put(w.tech, w.tech.withCSRF(), []string{admin}, 422)
+	put(w.tech, w.tech.withCSRF(), []string{cleo, admin}, 200)
+
+	out = decide(w.approver, w.approver.withCSRF(), approve, 200)
+	if out["status"] != "awaiting_approval" || out["approved"] != false {
+		t.Errorf("one of two: %v %v", out["status"], out["approved"])
+	}
+	decide(w.approver, w.approver.withCSRF(), approve, 409)
+	out = decide(w.admin, w.admin.withCSRF(), approve, 200)
+	if out["status"] != "scheduled" || out["approved"] != true {
+		t.Errorf("all: %v %v", out["status"], out["approved"])
+	}
 }

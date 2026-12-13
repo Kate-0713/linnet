@@ -23,6 +23,34 @@ type AccountToken struct {
 	UpdatedAt time.Time
 }
 
+type Alert struct {
+	ID           uuid.UUID
+	SourceID     uuid.UUID
+	DepartmentID uuid.UUID
+	AlertKey     string
+	TicketID     uuid.UUID
+	State        string
+	Count        int64
+	OpenedAt     time.Time
+	LastSeenAt   time.Time
+}
+
+type AlertSource struct {
+	ID             uuid.UUID
+	DepartmentID   uuid.UUID
+	Name           string
+	Format         string
+	TokenHash      []byte
+	RequesterID    uuid.UUID
+	Impact         int64
+	Urgency        int64
+	Active         bool
+	LastReceivedAt *time.Time
+	LastError      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 type ApiToken struct {
 	ID         uuid.UUID
 	UserID     uuid.UUID

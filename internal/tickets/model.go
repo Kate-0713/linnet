@@ -215,6 +215,8 @@ const (
 	EventMessageAdded     = "message_added"
 	EventTagsChanged      = "tags_changed"
 	EventSLAPolicyChanged = "sla_policy_changed"
+	EventAlertFired       = "alert_fired"     // a monitoring alert fired again (ADR 26)
+	EventAlertRecovered   = "alert_recovered" // and recovered
 )
 
 // eventVisibility fixes who sees each event type. Requesters see the whole
@@ -235,6 +237,9 @@ var eventVisibility = map[string]Visibility{
 	EventCategoryChanged:  Public,
 	EventTagsChanged:      Internal, // tags are staff-only
 	EventSLAPolicyChanged: Internal, // so are SLA policies
+	// Alert details come from monitoring tools: staff-only, like notes.
+	EventAlertFired:     Internal,
+	EventAlertRecovered: Internal,
 }
 
 // Num and the From functions give the stored encodings, for other

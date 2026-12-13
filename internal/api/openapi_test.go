@@ -79,6 +79,7 @@ var publicRoutes = []string{
 	"GET /api/v1/auth/session",
 	"GET /api/v1/openapi.json",
 	"GET /api/v1/setup",
+	"POST /api/v1/alerts/{token}",
 	"POST /api/v1/auth/links/inspect",
 	"POST /api/v1/auth/links/redeem",
 	"POST /api/v1/auth/login",

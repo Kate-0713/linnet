@@ -38,6 +38,8 @@ var outboxType = map[string]string{
 	EventCategoryChanged:  OutboxUpdated,
 	EventTagsChanged:      OutboxUpdated,
 	EventSLAPolicyChanged: OutboxUpdated,
+	EventAlertFired:       OutboxUpdated,
+	EventAlertRecovered:   OutboxUpdated,
 }
 
 // eventWriter appends events for one ticket within one transaction, and

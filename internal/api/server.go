@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kate-0713/linnet/internal/accounts"
+	"github.com/kate-0713/linnet/internal/alerts"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
@@ -49,6 +50,7 @@ type Deps struct {
 	Notify      *notify.Service
 	Tokens      *tokens.Service
 	Inbound     *inbound.Service
+	Alerts      *alerts.Service
 	// Version is the release, for the OpenAPI document.
 	Version     string
 	Idempotency *idempotency.Service
@@ -80,6 +82,7 @@ func routesFor(d Deps) (*router, *Sessions) {
 	emh := &emailHandlers{svc: d.Notify, log: d.Log}
 	tkh := &tokensHandlers{svc: d.Tokens, log: d.Log}
 	mbh := &mailboxHandlers{svc: d.Inbound, log: d.Log}
+	alh := &alertsHandlers{svc: d.Alerts, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -92,6 +95,7 @@ func routesFor(d Deps) (*router, *Sessions) {
 
 	// Sign-in, setup and the account.
 	rt.public("GET /api/v1/setup", ah.setupStatus, op{Summary: "Whether first-run setup is needed", Resp: setupStatusJSON{}})
+	rt.public("POST /api/v1/alerts/{token}", alh.receive, op{Summary: "Receive a monitoring alert", Description: "For Grafana, Uptime Kuma, Beszel or anything that can send the generic format below. The URL's token is the only credential: department admins make it with an alert source. Alerts with the same key update one ticket.", Body: genericAlertRequest{}, Resp: alertResultsJSON{}, Errors: []int{http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusTooManyRequests}})
 	rt.public("POST /api/v1/setup", ah.setup, op{Summary: "Create the first admin and department", Description: "Needs the setup token from the server log. Signs the new admin in.", Body: setupRequest{}, Resp: sessionJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusForbidden, http.StatusConflict}})
 	rt.public("GET /api/v1/auth/session", ah.session, op{Summary: "The current session", Resp: sessionWithPermissionsJSON{}, Errors: []int{http.StatusUnauthorized}})
 	rt.public("POST /api/v1/auth/login", ah.login, op{Summary: "Sign in with a user name and password", Description: "Answers the session, or a challenge when two-factor is on: finish with /auth/login/mfa.", Body: loginRequest{}, Resp: sessionJSON{}, Errors: []int{http.StatusUnauthorized, http.StatusTooManyRequests}})
@@ -164,6 +168,12 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/email", emh.getDept, op{Summary: "The department's requester email settings", Resp: deptEmailJSON{}})
 	rt.dept(rbac.DeptAdmin, "PATCH /api/v1/departments/{dept}/email", emh.updateDept, op{Summary: "Turn requester email on or off; set its From", Body: departmentEmailRequest{}, Resp: deptEmailJSON{}})
 	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/email/test", emh.testDept, op{Summary: "Send a test email to yourself", Resp: deliveryTestJSON{}})
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/alert-sources", alh.list, op{Summary: "Alert sources: monitoring tools that open tickets", Resp: alertSourceListJSON{}})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/alert-sources", alh.create, op{Summary: "Add an alert source", Description: "The token is in the response, once.", Body: alertSourceRequest{}, Resp: alertSourceJSON{}, Status: http.StatusCreated})
+	rt.dept(rbac.DeptAdmin, "PUT /api/v1/departments/{dept}/alert-sources/{id}", alh.update, op{Summary: "Change an alert source", Body: alertSourceRequest{}, Resp: alertSourceJSON{}})
+	rt.dept(rbac.DeptAdmin, "DELETE /api/v1/departments/{dept}/alert-sources/{id}", alh.remove, op{Summary: "Delete an alert source", Description: "Its tickets stay; its URL stops working."})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/alert-sources/{id}/rotate-token", alh.rotate, op{Summary: "Replace an alert source's token (and so its URL)", Resp: alertTokenJSON{}})
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/alert-sources/{id}/alerts", alh.alerts, op{Summary: "The source's alerts (most recently seen 50)", Resp: listOf(alertJSON{})})
 	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/mailbox", mbh.get, op{Summary: "The department's incoming mail (email to tickets)", Resp: mailboxJSON{}})
 	rt.dept(rbac.DeptAdmin, "PUT /api/v1/departments/{dept}/mailbox", mbh.put, op{Summary: "Set up or change the department's incoming mail", Description: "Mail already in the folder is never imported: only mail arriving after the first check.", Body: mailboxRequest{}, Resp: mailboxJSON{}})
 	rt.dept(rbac.DeptAdmin, "DELETE /api/v1/departments/{dept}/mailbox", mbh.remove, op{Summary: "Stop reading the department's mailbox and forget its settings"})

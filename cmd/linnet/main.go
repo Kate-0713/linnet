@@ -31,6 +31,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/kate-0713/linnet/internal/accounts"
+	"github.com/kate-0713/linnet/internal/alerts"
 	"github.com/kate-0713/linnet/internal/api"
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
@@ -174,6 +175,9 @@ func run(args []string, log *slog.Logger) error {
 	inboundSvc := inbound.NewService(db, box, settingsSvc.PrivateDestinations,
 		inbound.Deps{Tickets: ticketSvc, Accounts: accSvc, Members: depSvc, Perms: rbacStore}, nil)
 	go inboundSvc.Run(ctx, time.Minute)
+	// Monitoring alerts to tickets (ADR 26).
+	alertsSvc := alerts.NewService(db, ticketSvc, nil)
+	go pruneAlerts(ctx, alertsSvc)
 	outboxDone := make(chan struct{})
 	go func() {
 		defer close(outboxDone)
@@ -196,6 +200,7 @@ func run(args []string, log *slog.Logger) error {
 		Tickets:       ticketSvc,
 		Departments:   depSvc,
 		Inbound:       inboundSvc,
+		Alerts:        alertsSvc,
 		Settings:      settingsSvc,
 		Recurring:     recurringSvc,
 		SSO:           ssoSvc,
@@ -328,6 +333,20 @@ func runSchedules(ctx context.Context, svc *recurring.Service, log *slog.Logger)
 		case res.Created+res.Skipped+res.Failed > 0:
 			log.Info("recurring schedules ran", "created", res.Created, "skipped", res.Skipped, "failed", res.Failed)
 		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// pruneAlerts forgets recovered alerts on long-closed tickets, daily.
+func pruneAlerts(ctx context.Context, svc *alerts.Service) {
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		svc.Prune(ctx)
 		select {
 		case <-ctx.Done():
 			return

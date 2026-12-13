@@ -180,6 +180,7 @@ export function describeEvent(
 	const b = e.before ?? {};
 	switch (e.type) {
 		case 'created':
+			if (a.alert_source) return `${who} raised this ticket for an alert from ${String(a.alert_source)}`;
 			return a.catch_up
 				? `${who} raised this ticket from a recurring schedule, standing in for missed runs`
 				: a.schedule_id
@@ -187,6 +188,8 @@ export function describeEvent(
 					: null;
 		case 'status_changed':
 			if (a.reason === 'auto_close') return 'Linnet closed the ticket automatically after it stayed resolved';
+			if (a.reason === 'alert_resolved') return 'Linnet resolved the ticket: the alert recovered';
+			if (a.reason === 'alert_reopened') return 'Linnet reopened the ticket: the alert fired again';
 			return `${who} changed the status from ${statusLabels[b.status as Status] ?? b.status} to ${statusLabels[a.status as Status] ?? a.status}`;
 		case 'assigned': {
 			if (!a.assignee_id) return `${who} unassigned the ticket`;
@@ -208,6 +211,12 @@ export function describeEvent(
 			return describeTags(who, b.tags, a.tags);
 		case 'sla_policy_changed':
 			return a.name ? `The SLA policy is now ${a.name}` : 'No SLA policy applies now';
+		case 'alert_fired':
+		case 'alert_recovered': {
+			const what = e.type === 'alert_fired' ? 'fired again' : 'recovered';
+			const msg = typeof a.message === 'string' && a.message ? `: ${a.message.split('\n')[0]}` : '';
+			return `The alert from ${String(a.source ?? 'monitoring')} ${what}${msg}`;
+		}
 		default:
 			return null;
 	}

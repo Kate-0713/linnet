@@ -813,6 +813,71 @@ func (q *Queries) LockTicket(ctx context.Context, arg LockTicketParams) (LockTic
 	return i, err
 }
 
+const lockTicketByID = `-- name: LockTicketByID :one
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
+       impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
+       created_at, updated_at, category_id, sla_policy_id, version
+FROM tickets
+WHERE id = ?1 AND department_id = ?2
+`
+
+type LockTicketByIDParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+type LockTicketByIDRow struct {
+	ID                 uuid.UUID
+	DepartmentID       uuid.UUID
+	Number             int64
+	Title              string
+	DescriptionMd      string
+	RequesterID        uuid.UUID
+	AssigneeID         uuid.NullUUID
+	Status             string
+	Impact             int64
+	Urgency            int64
+	Priority           int64
+	PriorityOverridden bool
+	DueAt              *time.Time
+	ResolvedAt         *time.Time
+	ClosedAt           *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	CategoryID         uuid.NullUUID
+	SlaPolicyID        uuid.NullUUID
+	Version            int64
+}
+
+// For system changes that track a ticket by ID (alerts, ADR 26).
+func (q *Queries) LockTicketByID(ctx context.Context, arg LockTicketByIDParams) (LockTicketByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, lockTicketByID, arg.ID, arg.DepartmentID)
+	var i LockTicketByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.DepartmentID,
+		&i.Number,
+		&i.Title,
+		&i.DescriptionMd,
+		&i.RequesterID,
+		&i.AssigneeID,
+		&i.Status,
+		&i.Impact,
+		&i.Urgency,
+		&i.Priority,
+		&i.PriorityOverridden,
+		&i.DueAt,
+		&i.ResolvedAt,
+		&i.ClosedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CategoryID,
+		&i.SlaPolicyID,
+		&i.Version,
+	)
+	return i, err
+}
+
 const nextTicketNumber = `-- name: NextTicketNumber :one
 
 INSERT INTO ticket_counters (department_id, last_number) VALUES (?1, 1)
@@ -973,6 +1038,31 @@ func (q *Queries) TicketTags(ctx context.Context, arg TicketTagsParams) ([]Ticke
 		return nil, err
 	}
 	return items, nil
+}
+
+const touchedByStaff = `-- name: TouchedByStaff :one
+SELECT CAST(
+    EXISTS (SELECT 1 FROM tickets t WHERE t.id = ?1 AND t.department_id = ?2 AND t.assignee_id IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM messages m JOIN tickets t ON t.id = m.ticket_id
+               WHERE m.ticket_id = ?1 AND m.department_id = ?2 AND m.author_id <> t.requester_id)
+    OR EXISTS (SELECT 1 FROM ticket_events e JOIN tickets t ON t.id = e.ticket_id
+               WHERE e.ticket_id = ?1 AND e.department_id = ?2
+                 AND e.actor_id IS NOT NULL AND e.actor_id <> t.requester_id)
+AS BOOLEAN) AS touched
+`
+
+type TouchedByStaffParams struct {
+	ID           uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+// Whether anyone but the requester has worked on a ticket: assigned it,
+// written on it or changed it. System events (no actor) don't count.
+func (q *Queries) TouchedByStaff(ctx context.Context, arg TouchedByStaffParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, touchedByStaff, arg.ID, arg.DepartmentID)
+	var touched bool
+	err := row.Scan(&touched)
+	return touched, err
 }
 
 const updateTicket = `-- name: UpdateTicket :exec

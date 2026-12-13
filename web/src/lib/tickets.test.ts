@@ -52,6 +52,23 @@ describe('describeEvent', () => {
 		after: after as Record<string, unknown>,
 		created_at: ''
 	});
+	it('describes alert events', () => {
+		const sys = null as never;
+		expect(describeEvent(ev('created', null, { alert_source: 'Grafana' }, sys))).toBe(
+			'Linnet raised this ticket for an alert from Grafana'
+		);
+		expect(
+			describeEvent(
+				ev('status_changed', { status: 'new' }, { status: 'resolved', reason: 'alert_resolved' }, sys)
+			)
+		).toBe('Linnet resolved the ticket: the alert recovered');
+		expect(describeEvent(ev('alert_fired', null, { source: 'Kuma', message: 'timeout\nmore' }, sys))).toBe(
+			'The alert from Kuma fired again: timeout'
+		);
+		expect(describeEvent(ev('alert_recovered', null, { source: 'Kuma', message: '' }, sys))).toBe(
+			'The alert from Kuma recovered'
+		);
+	});
 	it('describes changes in words', () => {
 		expect(describeEvent(ev('status_changed', { status: 'open' }, { status: 'resolved' }))).toBe(
 			"Kate O'Grady changed the status from Open to Resolved"

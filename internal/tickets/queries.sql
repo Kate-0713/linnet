@@ -158,3 +158,23 @@ SELECT t.id AS ticket_id, p.id, p.name
 FROM tickets t
 JOIN sla_policies p ON p.id = t.sla_policy_id
 WHERE t.department_id = @department_id AND t.id IN (sqlc.slice(ticket_ids));
+
+-- name: LockTicketByID :one
+-- For system changes that track a ticket by ID (alerts, ADR 26).
+SELECT id, department_id, number, title, description_md, requester_id, assignee_id, status,
+       impact, urgency, priority, priority_overridden, due_at, resolved_at, closed_at,
+       created_at, updated_at, category_id, sla_policy_id, version
+FROM tickets
+WHERE id = @id AND department_id = @department_id;
+
+-- name: TouchedByStaff :one
+-- Whether anyone but the requester has worked on a ticket: assigned it,
+-- written on it or changed it. System events (no actor) don't count.
+SELECT CAST(
+    EXISTS (SELECT 1 FROM tickets t WHERE t.id = @id AND t.department_id = @department_id AND t.assignee_id IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM messages m JOIN tickets t ON t.id = m.ticket_id
+               WHERE m.ticket_id = @id AND m.department_id = @department_id AND m.author_id <> t.requester_id)
+    OR EXISTS (SELECT 1 FROM ticket_events e JOIN tickets t ON t.id = e.ticket_id
+               WHERE e.ticket_id = @id AND e.department_id = @department_id
+                 AND e.actor_id IS NOT NULL AND e.actor_id <> t.requester_id)
+AS BOOLEAN) AS touched;

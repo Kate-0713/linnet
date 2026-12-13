@@ -5,6 +5,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { setUnauthorizedHandler } from '#lib/api.ts';
+	import { can } from '#lib/departments.ts';
 	import { loginHref } from '#lib/returnTo.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Logo from '#lib/ui/Logo.svelte';
@@ -20,7 +21,10 @@
 		current && page.data.department?.my_permissions.length
 			? [
 					{ href: `/${current.slug}/tickets`, label: 'Tickets' },
-					{ href: `/${current.slug}/kb`, label: 'Knowledge base' }
+					{ href: `/${current.slug}/kb`, label: 'Knowledge base' },
+					...(can(page.data.department, 'change.read')
+						? [{ href: `/${current.slug}/changes`, label: 'Changes' }]
+						: [])
 				]
 			: []
 	);

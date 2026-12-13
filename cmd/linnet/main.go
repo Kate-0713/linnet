@@ -40,6 +40,7 @@ import (
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/backup"
 	"github.com/kate-0713/linnet/internal/backupjob"
+	"github.com/kate-0713/linnet/internal/changes"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
@@ -205,6 +206,8 @@ func run(args []string, log *slog.Logger) error {
 	ticketSvc.SetStore(attStore)
 	kbSvc := kb.NewService(db, nil)
 	kbSvc.SetStore(attStore)
+	changesSvc := changes.NewService(db, nil)
+	changesSvc.SetStore(attStore)
 	tokenSvc := tokens.NewService(db, nil)
 	idemSvc := idempotency.NewService(db, nil)
 	go purgeExpired(ctx, authSvc, accSvc, ssoSvc, tokenSvc, idemSvc, log)
@@ -255,6 +258,7 @@ func run(args []string, log *slog.Logger) error {
 		Accounts:       accSvc,
 		Tickets:        ticketSvc,
 		KB:             kbSvc,
+		Changes:        changesSvc,
 		Departments:    depSvc,
 		Inbound:        inboundSvc,
 		Alerts:         alertsSvc,

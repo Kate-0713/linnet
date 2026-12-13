@@ -71,6 +71,7 @@ type Attachment struct {
 	TicketID     uuid.NullUUID
 	MessageID    uuid.NullUUID
 	KbArticleID  uuid.NullUUID
+	ChangeID     uuid.NullUUID
 	UploaderID   uuid.UUID
 	Filename     string
 	ContentType  string
@@ -175,6 +176,55 @@ type Category struct {
 	ArchivedAt   *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+type Change struct {
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+	Number           int64
+	Title            string
+	Type             string
+	Risk             string
+	Status           string
+	ImplementationMd string
+	RollbackMd       string
+	PlannedStartAt   *time.Time
+	PlannedEndAt     *time.Time
+	RaisedBy         uuid.UUID
+	StartedBy        uuid.NullUUID
+	StartedAt        *time.Time
+	FinishedAt       *time.Time
+	ReviewedAt       *time.Time
+	Version          int64
+	PlanVersion      int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type ChangeCounter struct {
+	DepartmentID uuid.UUID
+	LastNumber   int64
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type ChangeEvent struct {
+	ID           uuid.UUID
+	ChangeID     uuid.UUID
+	DepartmentID uuid.UUID
+	ActorID      uuid.UUID
+	Type         string
+	Before       store.JSON
+	After        store.JSON
+	CreatedAt    time.Time
+}
+
+type ChangeTicketLink struct {
+	ChangeID     uuid.UUID
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+	CreatedBy    uuid.UUID
+	CreatedAt    time.Time
 }
 
 type Department struct {

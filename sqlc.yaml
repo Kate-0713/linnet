@@ -59,6 +59,12 @@ sql:
           - {column: attachments.ticket_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: attachments.message_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: attachments.kb_article_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: attachments.change_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: changes.raised_by, go_type: {import: github.com/google/uuid, type: UUID}}
+          - {column: changes.started_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
+          - {column: change_ticket_links.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
+          - {column: change_events.before, go_type: github.com/kate-0713/linnet/internal/store.JSON}
+          - {column: change_events.after, go_type: github.com/kate-0713/linnet/internal/store.JSON}
           - {column: kb_articles.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
           - {column: ticket_kb_links.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
           - {column: kb_articles.category_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -89,6 +95,11 @@ sql:
           - {column: account_tokens.used_at, go_type: {type: time.Time, pointer: true}}
           - {column: kb_articles.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: kb_articles.published_at, go_type: {type: time.Time, pointer: true}}
+          - {column: changes.planned_start_at, go_type: {type: time.Time, pointer: true}}
+          - {column: changes.planned_end_at, go_type: {type: time.Time, pointer: true}}
+          - {column: changes.started_at, go_type: {type: time.Time, pointer: true}}
+          - {column: changes.finished_at, go_type: {type: time.Time, pointer: true}}
+          - {column: changes.reviewed_at, go_type: {type: time.Time, pointer: true}}
           - {column: categories.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: tags.archived_at, go_type: {type: time.Time, pointer: true}}
           - {column: departments.archived_at, go_type: {type: time.Time, pointer: true}}
@@ -347,5 +358,14 @@ sql:
       go:
         package: kbdb
         out: internal/kb/kbdb
+        emit_pointers_for_null_types: true
+        overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/changes/queries.sql
+    gen:
+      go:
+        package: changesdb
+        out: internal/changes/changesdb
         emit_pointers_for_null_types: true
         overrides: *overrides

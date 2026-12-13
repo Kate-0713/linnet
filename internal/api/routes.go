@@ -140,6 +140,8 @@ var pathParams = map[string]openapi.Param{
 	"dept":     {Description: "Department ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
 	"number":   {Description: "Ticket number in the department (IT-1042 is 1042)", Schema: openapi.Schema{"type": "integer", "minimum": 1}},
 	"id":       {Schema: openapi.Schema{"type": "string", "format": "uuid"}},
+	"change":   {Description: "Change number in the department (IT-C12 is 12)", Schema: openapi.Schema{"type": "integer", "minimum": 1}},
+	"ticket":   {Description: "Ticket number in the department (IT-1042 is 1042)", Schema: openapi.Schema{"type": "integer", "minimum": 1}},
 	"user":     {Description: "User ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
 	"token":    {Description: "API token ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
 	"role":     {Description: "Role ID", Schema: openapi.Schema{"type": "string", "format": "uuid"}},
@@ -180,6 +182,8 @@ func tagFor(path string) string {
 			return "Recurring tickets"
 		case "kb":
 			return "Knowledge base"
+		case "changes":
+			return "Changes"
 		case "sla-policies":
 			return "SLAs"
 		case "webhooks":
@@ -366,7 +370,7 @@ func (rr route) operation(r *openapi.Reflector) (openapi.Operation, error) {
 	if rr.op.ETag && rr.method != http.MethodGet {
 		o.Params = append(o.Params, openapi.Param{
 			Name: "If-Match", In: "header",
-			Description: `Only if the ticket is still at this version, e.g. "v12" from its ETag; otherwise 412.`,
+			Description: `Only if the record is still at this version, e.g. "v12" from its ETag; otherwise 412.`,
 			Schema:      openapi.Schema{"type": "string"},
 		})
 	}

@@ -14,7 +14,9 @@ import (
 // A ticket's ETag is its version (ADR 22): "v12". It names the ticket's
 // state, not the bytes of one response, which differ by caller (a
 // requester sees less) and by time (SLA clocks).
-func ticketETag(version int64) string { return `"v` + strconv.FormatInt(version, 10) + `"` }
+func versionETag(version int64) string { return `"v` + strconv.FormatInt(version, 10) + `"` }
+
+func ticketETag(version int64) string { return versionETag(version) }
 
 func setTicketETag(w http.ResponseWriter, t tickets.Ticket) {
 	w.Header().Set("ETag", ticketETag(t.Version))

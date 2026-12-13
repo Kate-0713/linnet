@@ -25,6 +25,7 @@ import (
 	"github.com/kate-0713/linnet/internal/alerts"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/backupjob"
+	"github.com/kate-0713/linnet/internal/changes"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
@@ -135,11 +136,13 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	ts.SetStore(attStore)
 	kbs := kb.NewService(pool, now)
 	kbs.SetStore(attStore)
+	chs := changes.NewService(pool, now)
+	chs.SetStore(attStore)
 	ts.SetSLA(slaSvc)
 	rec := recurring.NewService(pool, ts, store, now, log)
 	rec.SetDefaultTimezone(st.Location)
 	inb := inbound.NewService(pool, box, st.PrivateDestinations, inbound.Deps{Tickets: ts, Accounts: acc, Members: departments.NewService(pool, now), Perms: store}, now)
-	h := NewHandler(Deps{DB: pool, Inbound: inb, Alerts: alerts.NewService(pool, ts, now), Auth: svc, RBAC: store, Accounts: acc, Tickets: ts, KB: kbs,
+	h := NewHandler(Deps{DB: pool, Inbound: inb, Alerts: alerts.NewService(pool, ts, now), Auth: svc, RBAC: store, Accounts: acc, Tickets: ts, KB: kbs, Changes: chs,
 		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, Tokens: tokens.NewService(pool, now), Idempotency: idempotency.NewService(pool, now), SecureCookies: tls, Log: log,
 		Release: rel, Updater: upd, Storage: storageSvc,
 		Backups: backupjob.NewService(pool, box, backupjob.Config{DataDir: filepath.Dir(pool.Path()), Version: "v1.0.0", SecretKey: []byte("0123456789abcdef0123456789abcdef0123456789abcdef"), Location: st.Location, Log: log}),

@@ -18,6 +18,7 @@ import (
 	"github.com/kate-0713/linnet/internal/alerts"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/backupjob"
+	"github.com/kate-0713/linnet/internal/changes"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
@@ -50,6 +51,7 @@ type Deps struct {
 	Accounts    *accounts.Service
 	Tickets     *tickets.Service
 	KB          *kb.Service
+	Changes     *changes.Service
 	Departments *departments.Service
 	Settings    *settings.Service
 	Recurring   *recurring.Service
@@ -315,6 +317,29 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.dept(rbac.TicketUpdate, "DELETE "+ticketArticles+"/{id}", kbh.unlink, op{Summary: "Take an article off a ticket", Errors: []int{http.StatusConflict}})
 	rt.deptRead(rbac.KBReadInternal, "GET /api/v1/departments/{dept}/kb/suggestions", kbh.suggestions, op{Summary: "Articles that may answer a ticket", Description: "Published articles for requesters sharing a word with text; five at most.", Query: []queryParam{q("text", "the ticket's title")}, Resp: listOf(suggestionJSON{})})
 	rt.deptRead(rbac.KBReadInternal, "GET "+articles+"/{id}/files/{file}", kbh.file, op{Summary: "Download an article's file", Resp: openapi.Schema{"type": "string", "contentMediaType": "application/octet-stream"}, ContentType: "application/octet-stream"})
+
+	// Change control (ADR 37, 38). Changing one needs change.manage, or
+	// change.create on your own: the service decides, so those routes ask
+	// only for change.read.
+	chh := &changesHandlers{svc: d.Changes, log: d.Log}
+	const changesPath = "/api/v1/departments/{dept}/changes"
+	const changePath = changesPath + "/{change}"
+	conflict := []int{http.StatusConflict}
+	rt.dept(rbac.ChangeRead, "GET "+changesPath, chh.list, op{
+		Summary: "Change requests, newest first", Paged: true, Resp: pageOf(changeSummaryJSON{}),
+		Query: []queryParam{q("q", "a number (C12) or words in the title"), q("status", "one or more statuses, comma-separated"), q("type", "standard, normal or emergency"), q("risk", "low, medium or high")},
+	})
+	rt.dept(rbac.ChangeCreate, "POST "+changesPath, chh.create, op{Summary: "Raise a change (a draft)", Body: createChangeRequest{}, Resp: changeJSON{}, Status: http.StatusCreated, ETag: true})
+	rt.dept(rbac.ChangeRead, "GET "+changePath, chh.get, op{Summary: "A change", Resp: changeJSON{}, ETag: true})
+	rt.dept(rbac.ChangeRead, "PATCH "+changePath, chh.update, op{Summary: "Edit a change", Description: "Editing the type, risk, window or a plan raises plan_version and sends a scheduled change back for approval.", Body: updateChangeRequest{}, Resp: changeJSON{}, ETag: true, Errors: conflict})
+	rt.dept(rbac.ChangeRead, "POST "+changePath+"/status", chh.status, op{Summary: "Move a change to another status", Description: "Only to one of next_statuses. Nothing can be moved to scheduled: approval does that.", Body: changeStatusRequest{}, Resp: changeJSON{}, ETag: true, Errors: conflict})
+	rt.dept(rbac.ChangeRead, "GET "+changePath+"/events", chh.events, op{Summary: "A change's trail, oldest first", Paged: true, Resp: pageOf(changeEventJSON{})})
+	rt.dept(rbac.ChangeRead, "GET "+changePath+"/tickets", chh.tickets, op{Summary: "The tickets on a change", Description: "Only those the caller can open.", Resp: listOf(changeTicketJSON{})})
+	rt.dept(rbac.ChangeRead, "POST "+changePath+"/tickets", chh.linkTicket, op{Summary: "Link a ticket to a change", Description: "Does nothing if it's already there. 50 at most.", Body: linkTicketRequest{}, Errors: conflict})
+	rt.dept(rbac.ChangeRead, "DELETE "+changePath+"/tickets/{ticket}", chh.unlinkTicket, op{Summary: "Take a ticket off a change", Errors: conflict})
+	rt.dept(rbac.ChangeRead, "POST "+changePath+"/files", chh.addFile, op{Summary: "Attach a file to a change", Description: "25 MiB at most. Counts as editing the plan.", Upload: true, Resp: changeFileJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusConflict, http.StatusRequestEntityTooLarge}})
+	rt.dept(rbac.ChangeRead, "GET "+changePath+"/files/{file}", chh.file, op{Summary: "Download a change's file", Resp: openapi.Schema{"type": "string", "contentMediaType": "application/octet-stream"}, ContentType: "application/octet-stream"})
+	rt.dept(rbac.ChangeRead, "DELETE "+changePath+"/files/{file}", chh.removeFile, op{Summary: "Remove a change's file", Description: "Counts as editing the plan.", Errors: conflict})
 
 	// User management: system admins only.
 	rt.admin("GET /api/v1/users", uh.list, op{Summary: "Users", Query: []queryParam{q("q", "search user names, display names and email")}, Paged: true, Resp: pageOf(adminUserJSON{})})

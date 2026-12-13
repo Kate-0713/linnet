@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Kate O'Grady -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { AlertDialog } from 'bits-ui';
 	import { ApiError } from '#lib/api.ts';
 	import Alert from './Alert.svelte';
@@ -18,7 +19,8 @@
 		description,
 		confirmLabel,
 		danger = false,
-		onconfirm
+		onconfirm,
+		children
 	}: {
 		open?: boolean;
 		title: string;
@@ -26,6 +28,8 @@
 		confirmLabel: string;
 		danger?: boolean;
 		onconfirm: () => Promise<void>;
+		/** Extra fields, such as a note, above the buttons. */
+		children?: Snippet;
 	} = $props();
 
 	let busy = $state(false);
@@ -55,6 +59,7 @@
 		<AlertDialog.Content class="dialog">
 			<AlertDialog.Title class="dialog-title">{title}</AlertDialog.Title>
 			<AlertDialog.Description class="dialog-desc">{description}</AlertDialog.Description>
+			{@render children?.()}
 			{#if error}<Alert>{error}</Alert>{/if}
 			<div class="dialog-actions">
 				<AlertDialog.Cancel type="button" class="btn-plain">Cancel</AlertDialog.Cancel>

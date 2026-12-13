@@ -44,6 +44,25 @@ func (q *Queries) CountFiles(ctx context.Context, arg CountFilesParams) (int64, 
 	return count, err
 }
 
+const deleteLink = `-- name: DeleteLink :execrows
+DELETE FROM ticket_kb_links
+WHERE ticket_id = ?1 AND article_id = ?2 AND department_id = ?3
+`
+
+type DeleteLinkParams struct {
+	TicketID     uuid.UUID
+	ArticleID    uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) DeleteLink(ctx context.Context, arg DeleteLinkParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteLink, arg.TicketID, arg.ArticleID, arg.DepartmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getArticle = `-- name: GetArticle :one
 
 
@@ -299,6 +318,32 @@ func (q *Queries) InsertFile(ctx context.Context, arg InsertFileParams) error {
 	return err
 }
 
+const insertLink = `-- name: InsertLink :execrows
+INSERT INTO ticket_kb_links (ticket_id, article_id, department_id, created_by)
+VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT (ticket_id, article_id) DO NOTHING
+`
+
+type InsertLinkParams struct {
+	TicketID     uuid.UUID
+	ArticleID    uuid.UUID
+	DepartmentID uuid.UUID
+	CreatedBy    uuid.UUID
+}
+
+func (q *Queries) InsertLink(ctx context.Context, arg InsertLinkParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertLink,
+		arg.TicketID,
+		arg.ArticleID,
+		arg.DepartmentID,
+		arg.CreatedBy,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertRevision = `-- name: InsertRevision :exec
 INSERT INTO kb_revisions (id, department_id, article_id, number, title, body_md, author_id)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -364,6 +409,66 @@ func (q *Queries) LatestRevisionNumber(ctx context.Context, arg LatestRevisionNu
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const linkTarget = `-- name: LinkTarget :one
+SELECT id, status FROM tickets
+WHERE department_id = ?1 AND number = ?2
+  AND (CAST(?3 AS uuid_text) IS NULL OR requester_id = CAST(?3 AS uuid_text))
+`
+
+type LinkTargetParams struct {
+	DepartmentID  uuid.UUID
+	Number        int64
+	OnlyRequester uuid.NullUUID
+}
+
+type LinkTargetRow struct {
+	ID     uuid.UUID
+	Status string
+}
+
+// only_requester limits the lookup to the caller's own tickets, as in the
+// tickets package.
+func (q *Queries) LinkTarget(ctx context.Context, arg LinkTargetParams) (LinkTargetRow, error) {
+	row := q.db.QueryRowContext(ctx, linkTarget, arg.DepartmentID, arg.Number, arg.OnlyRequester)
+	var i LinkTargetRow
+	err := row.Scan(&i.ID, &i.Status)
+	return i, err
+}
+
+const listLinks = `-- name: ListLinks :many
+SELECT article_id FROM ticket_kb_links
+WHERE ticket_id = ?1 AND department_id = ?2
+ORDER BY created_at, article_id
+`
+
+type ListLinksParams struct {
+	TicketID     uuid.UUID
+	DepartmentID uuid.UUID
+}
+
+func (q *Queries) ListLinks(ctx context.Context, arg ListLinksParams) ([]uuid.UUID, error) {
+	rows, err := q.db.QueryContext(ctx, listLinks, arg.TicketID, arg.DepartmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var article_id uuid.UUID
+		if err := rows.Scan(&article_id); err != nil {
+			return nil, err
+		}
+		items = append(items, article_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRevisionFiles = `-- name: ListRevisionFiles :many

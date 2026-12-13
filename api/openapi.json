@@ -1539,6 +1539,18 @@
         ],
         "type": "object"
       },
+      "LinkArticleRequest": {
+        "properties": {
+          "article_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "article_id"
+        ],
+        "type": "object"
+      },
       "LinkInfo": {
         "properties": {
           "display_name": {
@@ -1587,6 +1599,37 @@
         },
         "required": [
           "link"
+        ],
+        "type": "object"
+      },
+      "LinkedArticle": {
+        "properties": {
+          "archived": {
+            "description": "kb.write only",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "internal",
+              "requesters"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "visibility",
+          "published"
         ],
         "type": "object"
       },
@@ -3354,6 +3397,21 @@
         "required": [
           "ok",
           "error"
+        ],
+        "type": "object"
+      },
+      "Suggestion": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
         ],
         "type": "object"
       },
@@ -9622,6 +9680,110 @@
         ]
       }
     },
+    "/api/v1/departments/{dept}/kb/suggestions": {
+      "get": {
+        "description": "Published articles for requesters sharing a word with text; five at most.\n\nAny member of the department; an API token also needs `kb.read_internal`.",
+        "operationId": "getDepartmentsKbSuggestions",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the ticket's title",
+            "in": "query",
+            "name": "text",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/Suggestion"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid query parameters (limit, cursor, filter)"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:read",
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "Articles that may answer a ticket",
+        "tags": [
+          "Knowledge base"
+        ]
+      }
+    },
     "/api/v1/departments/{dept}/mailbox": {
       "delete": {
         "description": "Needs `dept.admin` in the department.",
@@ -12935,6 +13097,313 @@
           }
         ],
         "summary": "Change a ticket",
+        "tags": [
+          "Tickets"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/tickets/{number}/articles": {
+      "get": {
+        "description": "Only those the caller can open.\n\nAny member of the department; an API token also needs `kb.read_internal`.",
+        "operationId": "getDepartmentsTicketsByNumberArticles",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ticket number in the department (IT-1042 is 1042)",
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/LinkedArticle"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "kb:read",
+              "kb:write"
+            ]
+          }
+        ],
+        "summary": "The articles on a ticket",
+        "tags": [
+          "Tickets"
+        ]
+      },
+      "post": {
+        "description": "Does nothing if it's already there. 20 at most.\n\nNeeds `ticket.update` in the department.",
+        "operationId": "postDepartmentsTicketsByNumberArticles",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ticket number in the department (IT-1042 is 1042)",
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkArticleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "tickets:write"
+            ]
+          }
+        ],
+        "summary": "Put an article on a ticket",
+        "tags": [
+          "Tickets"
+        ]
+      }
+    },
+    "/api/v1/departments/{dept}/tickets/{number}/articles/{id}": {
+      "delete": {
+        "description": "Needs `ticket.update` in the department.",
+        "operationId": "deleteDepartmentsTicketsByNumberArticlesById",
+        "parameters": [
+          {
+            "description": "Department ID",
+            "in": "path",
+            "name": "dept",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ticket number in the department (IT-1042 is 1042)",
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "tickets:write"
+            ]
+          }
+        ],
+        "summary": "Take an article off a ticket",
         "tags": [
           "Tickets"
         ]

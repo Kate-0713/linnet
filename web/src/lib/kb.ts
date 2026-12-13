@@ -148,3 +148,51 @@ export function collapse(lines: DiffLine[], context = 3): DiffBlock[] {
 	if (skipped) out.push({ kind: 'skipped', count: skipped });
 	return out;
 }
+
+/** An article on a ticket, as the viewer may see it. */
+export type LinkedArticle = {
+	id: string;
+	/** The newest title for editors, which may not be published yet. */
+	title: string;
+	visibility: Visibility;
+	published: boolean;
+	archived?: boolean;
+};
+
+export type Suggestion = { id: string; title: string };
+
+/** Whether requesters can open it, so a public reply may link to it. */
+export function shareable(a: { visibility: Visibility; published: boolean; archived?: boolean }): boolean {
+	return a.visibility === 'requesters' && a.published && !a.archived;
+}
+
+/** A Markdown link to an article. The address is absolute, to work in email. */
+export function articleMarkdown(origin: string, slug: string, id: string, title: string): string {
+	return `[${title.replace(/[\\[\]`*_<]/g, '\\$&')}](${origin}/${slug}/kb/${id})`;
+}
+
+/** The first article the text links to that requesters can't open. */
+export function unshareableLink(body: string, links: LinkedArticle[]): LinkedArticle | undefined {
+	return links.find((l) => !shareable(l) && body.includes(`/kb/${l.id}`));
+}
+
+/** The words of a ticket search, without its status:, tag: and other filters. */
+export function articleQuery(q: string): string {
+	return q
+		.replace(/(^|\s)-?[a-z_]+:("[^"]*"?|\S*)/gi, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/** Cuts text to at most max bytes of UTF-8, between characters. */
+export function limitBytes(text: string, max: number): string {
+	const encoder = new TextEncoder();
+	let out = '';
+	let size = 0;
+	for (const ch of text) {
+		size += encoder.encode(ch).length;
+		if (size > max) break;
+		out += ch;
+	}
+	return out;
+}

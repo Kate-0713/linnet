@@ -5,7 +5,6 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { setUnauthorizedHandler } from '#lib/api.ts';
-	import { can } from '#lib/departments.ts';
 	import { loginHref } from '#lib/returnTo.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Logo from '#lib/ui/Logo.svelte';
@@ -16,9 +15,9 @@
 
 	let { data, children }: { data: LayoutData; children: Snippet } = $props();
 	const current = $derived(data.departments.find((d) => d.slug === page.params.dept) ?? null);
-	// The knowledge base, for staff (requesters' pages come with v3 step 3).
+	// For any member of the department shown.
 	const sections = $derived(
-		current && can(page.data.department, 'kb.read_internal')
+		current && page.data.department?.my_permissions.length
 			? [
 					{ href: `/${current.slug}/tickets`, label: 'Tickets' },
 					{ href: `/${current.slug}/kb`, label: 'Knowledge base' }

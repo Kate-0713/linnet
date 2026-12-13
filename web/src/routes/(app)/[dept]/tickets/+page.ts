@@ -3,6 +3,7 @@
 
 import { api, ApiError } from '#lib/api.ts';
 import { can } from '#lib/departments.ts';
+import { articleQuery, type ArticleSummary } from '#lib/kb.ts';
 import type { Ticket, View } from '#lib/tickets.ts';
 import { boardStatuses, type Column } from '#lib/tickets/board.ts';
 import type { PageLoad } from './$types';
@@ -90,5 +91,18 @@ export const load: PageLoad = async ({ url, parent }) => {
 		if (!(e instanceof ApiError) || (e.status !== 422 && e.status !== 400)) throw e;
 		queryError = e.fields.q ?? e.detail ?? 'That search could not be understood.';
 	}
-	return { q, v, views, builtIns, tickets, next, columns, layout, queryError, technician };
+	// A typed search (not a view) lists matching articles too, apart from
+	// the tickets. Without them the tickets still show.
+	const words = v === '' ? articleQuery(q) : '';
+	let articles: ArticleSummary[] = [];
+	if (words) {
+		articles = await api<{ items: ArticleSummary[] }>(
+			'GET',
+			`${base}/kb/articles?${new URLSearchParams({ q: words })}`
+		).then(
+			(r) => r.items.slice(0, 5),
+			() => []
+		);
+	}
+	return { q, v, views, builtIns, tickets, next, columns, layout, queryError, technician, articles, words };
 };

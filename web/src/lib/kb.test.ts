@@ -2,7 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest';
-import { collapse, diffLines, fileMarkdown, revisionFiles, type ArticleFile } from './kb.ts';
+import {
+	articleMarkdown,
+	articleQuery,
+	collapse,
+	diffLines,
+	fileMarkdown,
+	limitBytes,
+	revisionFiles,
+	shareable,
+	unshareableLink,
+	type ArticleFile,
+	type LinkedArticle
+} from './kb.ts';
 
 const short = (from: string, to: string) =>
 	diffLines(from, to).map((l) => ({ same: ' ', added: '+', removed: '-' })[l.kind] + l.text);
@@ -60,5 +72,42 @@ describe('files', () => {
 	it('keeps a dropped file the text still links to', () => {
 		const files = [file('a', 'a.txt'), file('b', 'b.txt'), file('c', 'c.txt')];
 		expect(revisionFiles('see [b](/x/files/b)', files, new Set(['b', 'c']))).toEqual(['a', 'b']);
+	});
+});
+
+describe('article links', () => {
+	const open: LinkedArticle = { id: 'a1', title: 'VPN', visibility: 'requesters', published: true };
+
+	it.each([
+		['published for requesters', open, true],
+		['staff only', { ...open, visibility: 'internal' as const }, false],
+		['a draft', { ...open, published: false }, false],
+		['archived', { ...open, archived: true }, false]
+	])('%s', (_, article, want) => {
+		expect(shareable(article)).toBe(want);
+		const body = 'See [VPN](https://help.example/it/kb/a1).';
+		expect(unshareableLink(body, [article])).toBe(want ? undefined : article);
+		expect(unshareableLink('No link here.', [article])).toBeUndefined();
+	});
+
+	it('writes an absolute link and escapes the title', () => {
+		expect(articleMarkdown('https://help.example', 'it', 'a1', 'Use [VPN] `now`')).toBe(
+			'[Use \\[VPN\\] \\`now\\`](https://help.example/it/kb/a1)'
+		);
+	});
+
+	it.each([
+		['printer jam', 'printer jam'],
+		['is:open assignee:me', ''],
+		['printer status:open jam', 'printer jam'],
+		['category:"Office kit" toner -tag:vip', 'toner']
+	])('searches articles for %j as %j', (q, want) => {
+		expect(articleQuery(q)).toBe(want);
+	});
+
+	it('cuts by bytes, not inside a character', () => {
+		expect(limitBytes('abc', 10)).toBe('abc');
+		expect(limitBytes('aé€', 3)).toBe('aé');
+		expect(limitBytes('aé€', 5)).toBe('aé');
 	});
 });

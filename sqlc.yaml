@@ -60,6 +60,7 @@ sql:
           - {column: attachments.message_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: attachments.kb_article_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: kb_articles.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
+          - {column: ticket_kb_links.created_by, go_type: {import: github.com/google/uuid, type: UUID}}
           - {column: kb_articles.category_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: kb_articles.current_revision_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: kb_articles.published_by, go_type: {import: github.com/google/uuid, type: NullUUID}}

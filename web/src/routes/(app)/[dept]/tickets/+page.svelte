@@ -205,6 +205,21 @@
 			<Alert>{data.queryError}</Alert>
 		{/if}
 
+		{#if data.articles.length}
+			<section class="articles" aria-labelledby="articles-title">
+				<h2 id="articles-title">Knowledge base</h2>
+				<ul>
+					{#each data.articles as a (a.id)}
+						<li><a href="/{dept.slug}/kb/{a.id}">{a.title}</a></li>
+					{/each}
+				</ul>
+				<a class="all" href="/{dept.slug}/kb?{new URLSearchParams({ q: data.words })}">
+					All matching articles
+				</a>
+			</section>
+			<h2 class="group-title">Tickets</h2>
+		{/if}
+
 		{#if data.layout === 'board'}
 			{#if hasStatusTerms(data.q)}
 				<p class="hint">
@@ -304,6 +319,26 @@
 </Dialog.Root>
 
 <style>
+	.articles {
+		padding: 12px 14px;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		background: var(--surface);
+	}
+	.articles h2,
+	.group-title {
+		margin: 0 0 6px;
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.articles ul {
+		margin: 0 0 6px;
+		padding-left: 18px;
+		overflow-wrap: anywhere;
+	}
+	.all {
+		font-size: 13px;
+	}
 	.layout {
 		flex: 1;
 		display: flex;

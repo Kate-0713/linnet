@@ -144,6 +144,8 @@ func (h *kbHandlers) writeError(w http.ResponseWriter, err error, op string) {
 		writeProblem(w, http.StatusConflict, "the article has a newer revision; reload it and try again")
 	case errors.Is(err, kb.ErrArchived):
 		writeProblem(w, http.StatusConflict, "the article is archived")
+	case errors.Is(err, kb.ErrTicketClosed):
+		writeProblem(w, http.StatusConflict, "the ticket is closed")
 	case errors.Is(err, kb.ErrNoStore):
 		writeProblem(w, http.StatusServiceUnavailable, "attachments are not available")
 	default:

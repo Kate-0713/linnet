@@ -264,3 +264,86 @@ func uploadFile(t *testing.T, h *harness, path string, f testFile, want int) str
 	id, _ := body["id"].(string)
 	return id
 }
+
+func TestKBLinksAndSuggestionsOverHTTP(t *testing.T) {
+	t.Parallel()
+	w := newKBWorld(t)
+	publish := func(title, visibility string) string {
+		t.Helper()
+		path := w.create(t, title, "x", visibility)
+		w.post(t, w.tech, path+"/publish", map[string]any{"revision": 1}, 200)
+		return path[strings.LastIndex(path, "/")+1:]
+	}
+	public, secret := publish("VPN setup", "requesters"), publish("VPN SECRET", "internal")
+
+	dept := strings.TrimSuffix(w.articles, "/kb/articles")
+	w.post(t, w.req, dept+"/tickets", map[string]any{"title": "VPN broken"}, 201)
+	links := dept + "/tickets/1/articles"
+	suggest := dept + "/kb/suggestions?text=my+vpn+broke"
+
+	for _, id := range []string{public, secret} {
+		w.post(t, w.tech, links, map[string]any{"article_id": id}, 204)
+	}
+	w.post(t, w.req, links, map[string]any{"article_id": public}, 403)
+	w.post(t, w.tech, links, map[string]any{}, 404)
+	resp, _ := w.tech.do("POST", links, map[string]any{"article_id": public}, nil)
+	expect(t, resp, 403) // no CSRF token
+
+	listed := func(h *harness, path string) {
+		t.Helper()
+		resp, _ := h.do("GET", path, nil, nil)
+		expect(t, resp, 200)
+		if !strings.Contains(h.lastRaw, public) {
+			t.Errorf("%s: missing the public article: %s", path, h.lastRaw)
+		}
+	}
+	for _, h := range []*harness{w.req, w.tech} {
+		listed(h, links)
+		listed(h, suggest)
+		if strings.Contains(h.lastRaw, "SECRET") {
+			t.Errorf("an internal article is suggested: %s", h.lastRaw)
+		}
+	}
+	w.req.do("GET", links, nil, nil)
+	if strings.Contains(w.req.lastRaw, secret) || strings.Contains(w.req.lastRaw, "SECRET") {
+		t.Errorf("a requester sees an internal link: %s", w.req.lastRaw)
+	}
+	resp, _ = w.tech.do("GET", dept+"/kb/suggestions?text="+strings.Repeat("a", 501), nil, nil)
+	expect(t, resp, 400)
+
+	// Tokens need a kb scope, and a ticket scope to see a ticket's links.
+	bot := w.admin.newClient()
+	for i, tc := range []struct {
+		scopes              []string
+		links, suggest, add int
+	}{
+		{[]string{"tickets:read"}, 403, 403, 403},
+		{[]string{"kb:read"}, 404, 200, 403},
+		{[]string{"tickets:read", "kb:read"}, 200, 200, 403},
+		{[]string{"tickets:write", "kb:read"}, 200, 200, 204},
+	} {
+		resp, out := w.tech.do("POST", "/api/v1/tokens", map[string]any{"name": fmt.Sprint(i), "scopes": tc.scopes}, w.tech.withCSRF())
+		expect(t, resp, 201)
+		hdr := bearer(out["token"].(string))
+		for path, want := range map[string]int{links: tc.links, suggest: tc.suggest} {
+			if resp, _ := bot.get(path, hdr); resp.StatusCode != want {
+				t.Errorf("%v: GET %s = %d, want %d", tc.scopes, path, resp.StatusCode, want)
+			}
+		}
+		if resp, _ := bot.do("POST", links, map[string]any{"article_id": public}, hdr); resp.StatusCode != tc.add {
+			t.Errorf("%v: link = %d, want %d", tc.scopes, resp.StatusCode, tc.add)
+		}
+	}
+
+	resp, _ = w.tech.do("DELETE", links+"/"+secret, nil, w.tech.withCSRF())
+	expect(t, resp, 204)
+	resp, _ = w.tech.do("DELETE", links+"/"+secret, nil, w.tech.withCSRF())
+	expect(t, resp, 404)
+	resp, _ = w.tech.do("PATCH", dept+"/tickets/1", map[string]any{"status": "resolved"}, w.tech.withCSRF())
+	expect(t, resp, 200)
+	if _, err := w.admin.pool.ExecContext(t.Context(), `UPDATE tickets SET status = 'closed', closed_at = resolved_at`); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = w.tech.do("DELETE", links+"/"+public, nil, w.tech.withCSRF())
+	expect(t, resp, 409)
+}

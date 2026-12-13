@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { api, Retryable, ApiError } from '#lib/api.ts';
 	import { can } from '#lib/departments.ts';
+	import { limitBytes, type Suggestion } from '#lib/kb.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { levelLabels, priorityLabels, type Level, type Priority, type Ticket } from '#lib/tickets.ts';
 	import { fromLocalInput } from '#lib/time.ts';
@@ -30,6 +31,31 @@
 	let assignee = $state('');
 	let dueAt = $state('');
 	let tagIDs = $state<string[]>([]);
+
+	// Articles that may answer it, from the title only: the description
+	// would end up in proxy logs as part of the address. They never block
+	// raising the ticket.
+	let suggested = $state<Suggestion[]>([]);
+	$effect(() => {
+		const text = limitBytes(title.trim(), 500);
+		const path = `/departments/${dept.id}/kb/suggestions?`;
+		if (text.length < 3) {
+			suggested = [];
+			return;
+		}
+		let stale = false;
+		const timer = setTimeout(async () => {
+			const found = await api<{ items: Suggestion[] }>('GET', path + new URLSearchParams({ text })).then(
+				(r) => r.items,
+				() => []
+			);
+			if (!stale) suggested = found;
+		}, 400);
+		return () => {
+			stale = true;
+			clearTimeout(timer);
+		};
+	});
 
 	let error = $state('');
 	let fields = $state<Record<string, string>>({});
@@ -80,6 +106,18 @@
 	{#if error}<Alert>{error}</Alert>{/if}
 	<form onsubmit={submit} class="form">
 		<TextField label="Title" bind:value={title} error={fields.title} required maxlength={300} />
+		<div aria-live="polite">
+			{#if suggested.length}
+				<section class="suggestions" aria-labelledby="suggestions-title">
+					<h2 id="suggestions-title">These articles might help</h2>
+					<ul>
+						{#each suggested as s (s.id)}
+							<li><a href="/{dept.slug}/kb/{s.id}" target="_blank" rel="noopener">{s.title}</a></li>
+						{/each}
+					</ul>
+				</section>
+			{/if}
+		</div>
 		<div class="field">
 			<label for="description">Description</label>
 			<textarea
@@ -206,6 +244,21 @@
 		border: 1px solid var(--border);
 		border-radius: var(--radius-lg);
 		padding: 24px;
+	}
+	.suggestions {
+		padding: 12px 14px;
+		border-radius: var(--radius);
+		background: var(--accent-soft);
+	}
+	.suggestions h2 {
+		margin: 0 0 6px;
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.suggestions ul {
+		margin: 0;
+		padding-left: 18px;
+		overflow-wrap: anywhere;
 	}
 	.field {
 		display: flex;

@@ -13,6 +13,7 @@ test.describe.configure({ mode: 'serial' });
 let rory: Page;
 let tess: Page;
 let article = '';
+let ticket = '';
 const pageErrors: [string, string[]][] = [];
 
 async function open(browser: Browser, state: string, who: string) {
@@ -65,7 +66,8 @@ test('a technician writes a draft with a file and publishes it', async () => {
 
 test('a staff-only article is hidden from requesters', async () => {
 	await rory.goto('/it/tickets');
-	await expect(rory.getByRole('navigation', { name: 'Sections' })).toHaveCount(0);
+	const sections = rory.getByRole('navigation', { name: 'Sections' });
+	await expect(sections.getByRole('link', { name: 'Knowledge base' })).toBeVisible();
 	await rory.goto(article);
 	await expect(rory.locator('main')).not.toContainText('Open the client');
 });
@@ -101,6 +103,77 @@ test('history shows the difference and restores a version', async () => {
 	await confirm('Restore');
 	await expect(tess).toHaveURL(new RegExp(`${article}$`));
 	await expect(tess.getByRole('article', { name: 'Article' })).not.toContainText('Secret draft line');
+});
+
+test('a requester raising a ticket is offered the article', async () => {
+	await rory.goto('/it/tickets/new');
+	await rory.getByLabel('Title').fill('The VPN will not connect');
+	await expect(rory.getByRole('region', { name: 'These articles might help' })).toContainText(
+		'Connecting to the VPN'
+	);
+	await rory.getByRole('button', { name: 'Create ticket' }).click();
+	await expect(rory).toHaveURL(/\/it\/tickets\/IT-\d+$/);
+	ticket = new URL(rory.url()).pathname;
+});
+
+test('a technician links the article and puts it in a reply', async () => {
+	await tess.goto(ticket);
+	const panel = tess.getByRole('region', { name: 'Articles', exact: true });
+	await panel.getByLabel('Find an article to link').fill('VPN');
+	await panel.getByLabel('Find an article to link').press('Enter');
+	await button('Link Connecting to the VPN').click();
+	await button('Insert link to Connecting to the VPN').click();
+	const reply = tess.getByLabel('Reply', { exact: true });
+	await expect(reply).toHaveValue(new RegExp(`^\\[Connecting to the VPN\\]\\(http.*${article}\\)$`));
+	await button('Send reply').click();
+	await expect(reply).toHaveValue('');
+
+	await rory.goto(ticket);
+	await expect(rory.getByRole('region', { name: 'Articles', exact: true })).toContainText(
+		'Connecting to the VPN'
+	);
+	await rory
+		.getByRole('region', { name: 'Conversation' })
+		.getByRole('link', { name: 'Connecting to the VPN' })
+		.click();
+	await expect(rory.getByRole('article', { name: 'Article' })).toContainText('Open the client');
+});
+
+test('a staff-only article never reaches the requester from a ticket', async () => {
+	await tess.goto('/it/kb/new');
+	await tess.getByLabel('Title').fill('Resetting the router');
+	await tess.getByLabel('Text', { exact: true }).fill('Hold the button.');
+	await button('Save draft').click();
+	await button('Publish').click();
+	await confirm('Publish');
+	await expect(button('Publish')).toHaveCount(0);
+
+	await tess.goto(ticket);
+	const panel = tess.getByRole('region', { name: 'Articles', exact: true });
+	await panel.getByLabel('Find an article to link').fill('router');
+	await panel.getByLabel('Find an article to link').press('Enter');
+	await button('Link Resetting the router').click();
+	// Not offered for a reply, and a note's link can't be sent as one.
+	await expect(button('Unlink Resetting the router')).toBeVisible();
+	await expect(button('Insert link to Resetting the router')).toHaveCount(0);
+	await tess.getByRole('tab', { name: 'Internal note' }).click();
+	await button('Insert link to Resetting the router').click();
+	await expect(tess.getByLabel('Internal note', { exact: true })).toHaveValue(/Resetting the router/);
+	await tess.getByRole('tab', { name: 'Reply' }).click();
+	await button('Send reply').click();
+	await expect(tess.getByRole('alert')).toContainText('requesters can’t open');
+
+	await rory.goto(ticket);
+	await expect(rory.getByRole('region', { name: 'Conversation' })).toBeVisible();
+	await expect(rory.locator('main')).not.toContainText('Resetting the router');
+});
+
+test('ticket search lists articles as their own group', async () => {
+	await tess.goto('/it/tickets');
+	const search = tess.getByLabel('Search tickets');
+	await search.fill('VPN');
+	await search.press('Enter');
+	await expect(tess.getByRole('region', { name: 'Knowledge base' })).toContainText('Connecting to the VPN');
 });
 
 test('search finds it, and archiving hides it', async () => {

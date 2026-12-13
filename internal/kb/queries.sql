@@ -97,3 +97,24 @@ VALUES (@revision_id, @attachment_id, @article_id, @department_id);
 -- name: UserName :one
 -- Users aren't department-scoped.
 SELECT display_name FROM users WHERE id = @id;
+
+-- name: LinkTarget :one
+-- only_requester limits the lookup to the caller's own tickets, as in the
+-- tickets package.
+SELECT id, status FROM tickets
+WHERE department_id = @department_id AND number = @number
+  AND (CAST(sqlc.narg(only_requester) AS uuid_text) IS NULL OR requester_id = CAST(sqlc.narg(only_requester) AS uuid_text));
+
+-- name: ListLinks :many
+SELECT article_id FROM ticket_kb_links
+WHERE ticket_id = @ticket_id AND department_id = @department_id
+ORDER BY created_at, article_id;
+
+-- name: InsertLink :execrows
+INSERT INTO ticket_kb_links (ticket_id, article_id, department_id, created_by)
+VALUES (@ticket_id, @article_id, @department_id, @created_by)
+ON CONFLICT (ticket_id, article_id) DO NOTHING;
+
+-- name: DeleteLink :execrows
+DELETE FROM ticket_kb_links
+WHERE ticket_id = @ticket_id AND article_id = @article_id AND department_id = @department_id;

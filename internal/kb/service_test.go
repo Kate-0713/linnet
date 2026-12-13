@@ -58,7 +58,7 @@ func newWorld(t *testing.T) *world {
 	w.editor = caller(it, rbac.KBReadInternal, rbac.KBWrite)
 	w.publisher = caller(it, all...)
 	w.auditor = caller(it, rbac.KBReadInternal)
-	w.requester = caller(it, rbac.TicketReply)
+	w.requester = caller(it, rbac.TicketReplyOwn)
 	w.outsider = caller(hr, all...)
 	w.actor = audit.Actor{UserID: user, Username: "sam"}
 	return w

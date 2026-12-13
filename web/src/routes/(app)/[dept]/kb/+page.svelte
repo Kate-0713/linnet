@@ -14,6 +14,8 @@
 	const dept = $derived(data.department);
 	const base = $derived(`/${dept.slug}/kb`);
 	const editor = $derived(can(dept, 'kb.write'));
+	// Requesters only ever see requester articles: no need to say so.
+	const staff = $derived(can(dept, 'kb.read_internal'));
 
 	let search = $state('');
 	$effect(() => {
@@ -103,7 +105,7 @@
 					<tr>
 						<th scope="col">Title</th>
 						<th scope="col">Category</th>
-						<th scope="col">Readers</th>
+						{#if staff}<th scope="col">Readers</th>{/if}
 						<th scope="col">Published</th>
 					</tr>
 				</thead>
@@ -115,7 +117,7 @@
 								{#if a.draft}<span class="tag">{a.published_at ? 'Unpublished changes' : 'Draft'}</span>{/if}
 							</td>
 							<td>{a.category_name ?? ''}</td>
-							<td>{visibilityLabels[a.visibility]}</td>
+							{#if staff}<td>{visibilityLabels[a.visibility]}</td>{/if}
 							<td>
 								{#if a.published_at}
 									<span title={dateTime(a.published_at)}>{relative(a.published_at)}</span>

@@ -4,6 +4,7 @@
 import { error } from '@sveltejs/kit';
 import { api, apiAll, ApiError } from '#lib/api.ts';
 import { can } from '#lib/departments.ts';
+import type { LinkedArticle } from '#lib/kb.ts';
 import {
 	ticketNumber,
 	type Category,
@@ -23,10 +24,11 @@ export const load: PageLoad = async ({ params, parent, depends }) => {
 	const base = `/departments/${department.id}`;
 	const editor = can(department, 'ticket.update') || can(department, 'ticket.assign');
 	try {
-		const [ticket, messages, events, people, categories, tags] = await Promise.all([
+		const [ticket, messages, events, articles, people, categories, tags] = await Promise.all([
 			api<Ticket>('GET', `${base}/tickets/${n}`),
 			apiAll<Message>(`${base}/tickets/${n}/messages`),
 			apiAll<TicketEvent>(`${base}/tickets/${n}/events`),
+			api<{ items: LinkedArticle[] }>('GET', `${base}/tickets/${n}/articles`),
 			editor
 				? api<{ items: PersonOption[] }>('GET', `${base}/people`)
 				: Promise.resolve({ items: [] as PersonOption[] }),
@@ -42,6 +44,7 @@ export const load: PageLoad = async ({ params, parent, depends }) => {
 			ticket,
 			messages: messages.items,
 			events: events.items,
+			articles: articles.items,
 			people: people.items,
 			categories: categories.items.filter((c) => !c.archived),
 			tags: tags.items

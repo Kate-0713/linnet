@@ -598,6 +598,14 @@ type TicketEvent struct {
 	CreatedAt    time.Time
 }
 
+type TicketKbLink struct {
+	TicketID     uuid.UUID
+	ArticleID    uuid.UUID
+	DepartmentID uuid.UUID
+	CreatedBy    uuid.UUID
+	CreatedAt    time.Time
+}
+
 type TicketTag struct {
 	TicketID     uuid.UUID
 	DepartmentID uuid.UUID

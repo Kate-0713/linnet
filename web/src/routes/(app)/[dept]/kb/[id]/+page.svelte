@@ -20,6 +20,7 @@
 	const apiBase = $derived(`/departments/${dept.id}/kb/articles/${a.id}`);
 	const canWrite = $derived(can(dept, 'kb.write'));
 	const canPublish = $derived(can(dept, 'kb.publish'));
+	const staff = $derived(can(dept, 'kb.read_internal'));
 	// The newest revision isn't the one readers see.
 	const pending = $derived(!!a.latest && a.latest.number !== a.published?.number);
 
@@ -179,21 +180,23 @@
 
 		<aside aria-label="Details">
 			<dl>
-				<dt>Readers</dt>
-				<dd>
-					{#if canWrite && !a.archived}
-						<select
-							aria-label="Readers"
-							value={a.visibility}
-							disabled={!!a.published && !canPublish}
-							onchange={(e) => changeVisibility(e.currentTarget)}
-						>
-							{#each Object.entries(visibilityLabels) as [v, label] (v)}<option value={v}>
-									{label}
-								</option>{/each}
-						</select>
-					{:else}{visibilityLabels[a.visibility]}{/if}
-				</dd>
+				{#if staff}
+					<dt>Readers</dt>
+					<dd>
+						{#if canWrite && !a.archived}
+							<select
+								aria-label="Readers"
+								value={a.visibility}
+								disabled={!!a.published && !canPublish}
+								onchange={(e) => changeVisibility(e.currentTarget)}
+							>
+								{#each Object.entries(visibilityLabels) as [v, label] (v)}<option value={v}>
+										{label}
+									</option>{/each}
+							</select>
+						{:else}{visibilityLabels[a.visibility]}{/if}
+					</dd>
+				{/if}
 
 				<dt>Category</dt>
 				<dd>

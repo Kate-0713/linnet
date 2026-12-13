@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
 	import { DropdownMenu } from 'bits-ui';
+	import { tick } from 'svelte';
 	import { invalidate } from '$app/navigation';
 	import { api, ApiError, ifMatch, Retryable } from '#lib/api.ts';
 	import { can } from '#lib/departments.ts';
@@ -31,6 +32,8 @@
 	import Button from '#lib/ui/Button.svelte';
 	import Alert from '#lib/ui/Alert.svelte';
 	import Prose from '#lib/ui/Prose.svelte';
+	import TicketArticles from '#lib/kb/TicketArticles.svelte';
+	import { unshareableLink } from '#lib/kb.ts';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -140,10 +143,27 @@
 		if (fileInput) fileInput.value = '';
 	}
 
+	let textarea: HTMLTextAreaElement | undefined = $state();
+	async function insert(markdown: string) {
+		const start = textarea?.selectionStart ?? body.length;
+		const end = textarea?.selectionEnd ?? start;
+		body = body.slice(0, start) + markdown + body.slice(end);
+		await tick();
+		textarea?.focus();
+		textarea?.setSelectionRange(start + markdown.length, start + markdown.length);
+	}
+
 	async function send(event: SubmitEvent) {
 		event.preventDefault();
 		if (!body.trim() && files.length === 0) return;
 		error = '';
+		// A note's text carries over to the Reply tab: don't send requesters
+		// a staff article's title that way.
+		const hidden = mode === 'reply' ? unshareableLink(body, data.articles) : undefined;
+		if (hidden) {
+			error = `This reply links to “${hidden.title}”, which requesters can’t open. Remove the link to send it.`;
+			return;
+		}
 		sending = true;
 		const message: Record<string, unknown> = {
 			body_md: body,
@@ -331,6 +351,7 @@
 					</label>
 					<textarea
 						id="message-body"
+						bind:this={textarea}
 						bind:value={body}
 						rows="5"
 						placeholder={mode === 'note'
@@ -586,6 +607,25 @@
 					<dd>Raised by a schedule{t.catch_up ? ', for missed runs' : ''}</dd>
 				{/if}
 			</dl>
+			{#if data.articles.length || (canUpdate && !closed)}
+				{#key t.id}
+					<TicketArticles
+						{dept}
+						ticket={t.number}
+						links={data.articles}
+						editable={canUpdate && !closed}
+						composing={closed
+							? null
+							: can(dept, 'ticket.reply') && mode === 'reply'
+								? 'reply'
+								: canNote && mode === 'note'
+									? 'note'
+									: null}
+						oninsert={insert}
+						onchange={refresh}
+					/>
+				{/key}
+			{/if}
 		</aside>
 	</div>
 </main>

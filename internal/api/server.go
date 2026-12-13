@@ -309,6 +309,11 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.dept(rbac.KBPublish, "POST "+articles+"/{id}/archive", kbh.setArchived(true), op{Summary: "Archive an article"})
 	rt.dept(rbac.KBPublish, "POST "+articles+"/{id}/restore", kbh.setArchived(false), op{Summary: "Restore an archived article"})
 	rt.dept(rbac.KBWrite, "POST "+articles+"/{id}/files", kbh.addFile, op{Summary: "Add a file to an article", Description: "25 MiB at most. Readers can open it once a published revision lists it.", Upload: true, Resp: articleFileJSON{}, Status: http.StatusCreated, Errors: []int{http.StatusConflict, http.StatusRequestEntityTooLarge}})
+	const ticketArticles = "/api/v1/departments/{dept}/tickets/{number}/articles"
+	rt.deptRead(rbac.KBReadInternal, "GET "+ticketArticles, kbh.links, op{Summary: "The articles on a ticket", Description: "Only those the caller can open.", Resp: listOf(linkedArticleJSON{})})
+	rt.dept(rbac.TicketUpdate, "POST "+ticketArticles, kbh.link, op{Summary: "Put an article on a ticket", Description: "Does nothing if it's already there. 20 at most.", Body: linkArticleRequest{}, Errors: []int{http.StatusConflict}})
+	rt.dept(rbac.TicketUpdate, "DELETE "+ticketArticles+"/{id}", kbh.unlink, op{Summary: "Take an article off a ticket", Errors: []int{http.StatusConflict}})
+	rt.deptRead(rbac.KBReadInternal, "GET /api/v1/departments/{dept}/kb/suggestions", kbh.suggestions, op{Summary: "Articles that may answer a ticket", Description: "Published articles for requesters sharing a word with text; five at most.", Query: []queryParam{q("text", "the ticket's title")}, Resp: listOf(suggestionJSON{})})
 	rt.deptRead(rbac.KBReadInternal, "GET "+articles+"/{id}/files/{file}", kbh.file, op{Summary: "Download an article's file", Resp: openapi.Schema{"type": "string", "contentMediaType": "application/octet-stream"}, ContentType: "application/octet-stream"})
 
 	// User management: system admins only.

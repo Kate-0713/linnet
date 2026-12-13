@@ -67,6 +67,26 @@ func (q *Queries) AlertsFiring(ctx context.Context) ([]AlertsFiringRow, error) {
 	return items, nil
 }
 
+const backupState = `-- name: BackupState :one
+SELECT s.enabled,
+       CAST(coalesce((SELECT max(finished_at) FROM backup_runs WHERE ok = 1), '') AS TEXT) AS last_success,
+       CAST(coalesce((SELECT ok FROM backup_runs WHERE finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1), -1) AS INTEGER) AS last_ok
+FROM backup_schedule s WHERE s.id = 1
+`
+
+type BackupStateRow struct {
+	Enabled     bool
+	LastSuccess string
+	LastOk      int64
+}
+
+func (q *Queries) BackupState(ctx context.Context) (BackupStateRow, error) {
+	row := q.db.QueryRowContext(ctx, backupState)
+	var i BackupStateRow
+	err := row.Scan(&i.Enabled, &i.LastSuccess, &i.LastOk)
+	return i, err
+}
+
 const inboundErrors = `-- name: InboundErrors :many
 SELECT d.slug, CAST('mailbox' AS TEXT) AS kind, count(*) AS n
 FROM mailboxes m JOIN departments d ON d.id = m.department_id

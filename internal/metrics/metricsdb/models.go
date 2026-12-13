@@ -104,6 +104,38 @@ type AuthProvider struct {
 	UpdatedAt      time.Time
 }
 
+type BackupRun struct {
+	ID         uuid.UUID
+	Trigger    string
+	StartedAt  time.Time
+	FinishedAt *time.Time
+	Ok         bool
+	File       string
+	Size       int64
+	Detail     string
+}
+
+type BackupSchedule struct {
+	ID              int64
+	Enabled         bool
+	Frequency       string
+	Weekday         int64
+	TimeOfDay       string
+	Keep            int64
+	DirEnabled      bool
+	Dir             string
+	DirEncrypt      bool
+	S3Enabled       bool
+	S3Endpoint      string
+	S3Region        string
+	S3Bucket        string
+	S3Prefix        string
+	S3AccessKey     string
+	S3SecretKey     []byte
+	LastScheduledAt *time.Time
+	UpdatedAt       time.Time
+}
+
 type BusinessCalendar struct {
 	ID        uuid.UUID
 	Name      string

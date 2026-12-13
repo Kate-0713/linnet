@@ -27,17 +27,39 @@ import (
 // server runs and needs only LINNET_DATA_DIR.
 func runBackup(ctx context.Context, args []string, lookup func(string) (string, bool), stdout io.Writer, log *slog.Logger) error {
 	fset := flag.NewFlagSet("backup", flag.ContinueOnError)
+	encrypt := fset.Bool("encrypt", false, "encrypt the archive with a passphrase derived from LINNET_SECRET_KEY (see backup-key)")
 	if err := fset.Parse(args); err != nil {
 		return err
 	}
 	if fset.NArg() > 1 {
-		return errors.New("usage: linnet backup [FILE | -]")
+		return errors.New("usage: linnet backup [--encrypt] [FILE | -]")
 	}
 	dst := fset.Arg(0)
 	if dst == "" {
 		dst = "linnet-backup-" + time.Now().UTC().Format("20060102T150405Z") + ".tar.gz"
+		if *encrypt {
+			dst += backup.EncryptedExt
+		}
 	}
 	dataDir := config.DataDirFromEnv(lookup)
+	create := func(w io.Writer) (backup.Result, error) { return backup.Create(ctx, dataDir, version, w) }
+	if *encrypt {
+		key, _ := lookup("LINNET_SECRET_KEY")
+		if len(key) < config.MinSecretKeyLen {
+			return errors.New("--encrypt needs LINNET_SECRET_KEY")
+		}
+		create = func(w io.Writer) (backup.Result, error) {
+			ew, err := backup.Encrypt(w, []byte(key))
+			if err != nil {
+				return backup.Result{}, err
+			}
+			res, err := backup.Create(ctx, dataDir, version, ew)
+			if cerr := ew.Close(); err == nil {
+				err = cerr
+			}
+			return res, err
+		}
+	}
 
 	if dst == "-" {
 		if f, ok := stdout.(*os.File); ok {
@@ -45,7 +67,7 @@ func runBackup(ctx context.Context, args []string, lookup func(string) (string, 
 				return errors.New("refusing to write a backup to a terminal; redirect it to a file")
 			}
 		}
-		res, err := backup.Create(ctx, dataDir, version, stdout)
+		res, err := create(stdout)
 		if err != nil {
 			return err
 		}
@@ -59,7 +81,7 @@ func runBackup(ctx context.Context, args []string, lookup func(string) (string, 
 	if err != nil {
 		return fmt.Errorf("create backup file: %w", err)
 	}
-	res, err := backup.Create(ctx, dataDir, version, f)
+	res, err := create(f)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -102,6 +124,14 @@ func runRestore(ctx context.Context, args []string, lookup func(string) (string,
 		}
 		defer f.Close()
 		src = f
+	}
+	// Encrypted archives (scheduled backups, backup --encrypt) need the key.
+	src, err := backup.Decrypt(src, func() []byte {
+		k, _ := lookup("LINNET_SECRET_KEY")
+		return []byte(k)
+	})
+	if err != nil {
+		return err
 	}
 	res, err := backup.Restore(ctx, dataDir, src, backup.Options{Replace: *force})
 	if errors.Is(err, backup.ErrNotEmpty) {
@@ -181,5 +211,20 @@ func runOpenAPI(out io.Writer) error {
 		return err
 	}
 	_, err = out.Write(append(b, '\n'))
+	return err
+}
+
+// runBackupKey prints the passphrase encrypted backups are made with, for
+// decrypting one with the age command: age -d linnet-backup-….tar.gz.age
+func runBackupKey(lookup func(string) (string, bool), stdout io.Writer) error {
+	key, _ := lookup("LINNET_SECRET_KEY")
+	if len(key) < config.MinSecretKeyLen {
+		return errors.New("backup-key needs LINNET_SECRET_KEY")
+	}
+	pass, err := backup.Passphrase([]byte(key))
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, pass)
 	return err
 }

@@ -237,6 +237,22 @@ func gauges(ctx context.Context, b *writer, q *metricsdb.Queries, dbSize func(co
 	}
 	b.help("linnet_sessions_active", "gauge", "Signed-in sessions that haven't expired.")
 	b.line("linnet_sessions_active", float64(sess))
+	bs, err := q.BackupState(ctx)
+	if err != nil {
+		return fmt.Errorf("backups: %w", err)
+	}
+	b.help("linnet_backup_scheduled", "gauge", "Whether scheduled backups are on.")
+	b.line("linnet_backup_scheduled", boolFloat(bs.Enabled))
+	last := 0.0
+	if ts, err := time.Parse(time.RFC3339Nano, bs.LastSuccess); err == nil {
+		last = float64(ts.Unix())
+	}
+	b.help("linnet_backup_last_success_timestamp_seconds", "gauge", "When the last successful scheduled or manual backup finished (0: never).")
+	b.line("linnet_backup_last_success_timestamp_seconds", last)
+	if bs.LastOk >= 0 {
+		b.help("linnet_backup_last_run_ok", "gauge", "Whether the last backup run reached every destination.")
+		b.line("linnet_backup_last_run_ok", float64(bs.LastOk))
+	}
 	size, err := dbSize(ctx)
 	if err != nil {
 		return fmt.Errorf("database size: %w", err)
@@ -337,4 +353,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = io.WriteString(w, sb.String())
+}
+
+func boolFloat(v bool) float64 {
+	if v {
+		return 1
+	}
+	return 0
 }

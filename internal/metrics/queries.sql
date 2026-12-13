@@ -57,3 +57,9 @@ SELECT count(*) FROM users WHERE active;
 -- name: ActiveSessions :one
 SELECT count(*) FROM sessions WHERE expires_at > @now;
 
+
+-- name: BackupState :one
+SELECT s.enabled,
+       CAST(coalesce((SELECT max(finished_at) FROM backup_runs WHERE ok = 1), '') AS TEXT) AS last_success,
+       CAST(coalesce((SELECT ok FROM backup_runs WHERE finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1), -1) AS INTEGER) AS last_ok
+FROM backup_schedule s WHERE s.id = 1;

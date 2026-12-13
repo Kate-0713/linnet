@@ -13,6 +13,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/kate-0713/linnet/internal/alerts"
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
+	"github.com/kate-0713/linnet/internal/backupjob"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
@@ -132,7 +134,9 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	inb := inbound.NewService(pool, box, st.PrivateDestinations, inbound.Deps{Tickets: ts, Accounts: acc, Members: departments.NewService(pool, now), Perms: store}, now)
 	h := NewHandler(Deps{DB: pool, Inbound: inb, Alerts: alerts.NewService(pool, ts, now), Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
 		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, Tokens: tokens.NewService(pool, now), Idempotency: idempotency.NewService(pool, now), SecureCookies: tls, Log: log,
-		Release: rel, Updater: upd, Metrics: reg, MetricsHandler: &metrics.Handler{Registry: reg, Queries: metricsdb.New(pool), DBSize: pool.Size, Check: st.MetricsCheck, Log: log}})
+		Release: rel, Updater: upd,
+		Backups: backupjob.NewService(pool, box, backupjob.Config{DataDir: filepath.Dir(pool.Path()), Version: "v1.0.0", SecretKey: []byte("0123456789abcdef0123456789abcdef0123456789abcdef"), Location: st.Location, Log: log}),
+		Metrics: reg, MetricsHandler: &metrics.Handler{Registry: reg, Queries: metricsdb.New(pool), DBSize: pool.Size, Check: st.MetricsCheck, Log: log}})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()

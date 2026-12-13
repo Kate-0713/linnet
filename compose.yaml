@@ -23,6 +23,9 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - linnet-data:/data
+      # For scheduled backups to a directory (Administration, Backups:
+      # /backups). The host directory must be writable by UID 65532.
+      # - ./backups:/backups
     # Long enough for in-flight requests and the 20 s shutdown.
     stop_grace_period: 30s
     read_only: true

@@ -342,6 +342,229 @@
         ],
         "type": "object"
       },
+      "BackupRun": {
+        "properties": {
+          "detail": {
+            "description": "one line per destination",
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "finished_at": {
+            "description": "null while running",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "trigger": {
+            "enum": [
+              "schedule",
+              "manual"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "trigger",
+          "started_at",
+          "finished_at",
+          "ok",
+          "file",
+          "size",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "BackupSettings": {
+        "properties": {
+          "dir": {
+            "description": "an absolute directory on the server, outside the data directory",
+            "type": "string"
+          },
+          "dir_enabled": {
+            "type": "boolean"
+          },
+          "dir_encrypt": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "frequency": {
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "type": "string"
+          },
+          "keep": {
+            "description": "archives kept at each destination",
+            "type": "integer"
+          },
+          "s3_access_key": {
+            "type": "string"
+          },
+          "s3_bucket": {
+            "type": "string"
+          },
+          "s3_enabled": {
+            "description": "copies in the bucket are always encrypted",
+            "type": "boolean"
+          },
+          "s3_endpoint": {
+            "type": "string"
+          },
+          "s3_has_secret": {
+            "description": "the secret key is never returned",
+            "type": "boolean"
+          },
+          "s3_prefix": {
+            "type": "string"
+          },
+          "s3_region": {
+            "type": "string"
+          },
+          "time_of_day": {
+            "description": "HH:MM in the instance time zone",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "weekday": {
+            "description": "0 Sunday … 6 Saturday, for weekly",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "frequency",
+          "weekday",
+          "time_of_day",
+          "keep",
+          "dir_enabled",
+          "dir",
+          "dir_encrypt",
+          "s3_enabled",
+          "s3_endpoint",
+          "s3_region",
+          "s3_bucket",
+          "s3_prefix",
+          "s3_access_key",
+          "s3_has_secret",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "BackupSettingsRequest": {
+        "properties": {
+          "dir": {
+            "type": "string"
+          },
+          "dir_enabled": {
+            "type": "boolean"
+          },
+          "dir_encrypt": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "frequency": {
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "type": "string"
+          },
+          "keep": {
+            "type": "integer"
+          },
+          "s3_access_key": {
+            "type": "string"
+          },
+          "s3_bucket": {
+            "type": "string"
+          },
+          "s3_enabled": {
+            "type": "boolean"
+          },
+          "s3_endpoint": {
+            "type": "string"
+          },
+          "s3_prefix": {
+            "type": "string"
+          },
+          "s3_region": {
+            "type": "string"
+          },
+          "s3_secret_key": {
+            "description": "omit to keep the stored one; required again if the endpoint or access key changes",
+            "type": "string"
+          },
+          "time_of_day": {
+            "type": "string"
+          },
+          "weekday": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "frequency",
+          "weekday",
+          "time_of_day",
+          "keep",
+          "dir_enabled",
+          "dir",
+          "dir_encrypt",
+          "s3_enabled",
+          "s3_endpoint",
+          "s3_region",
+          "s3_bucket",
+          "s3_prefix",
+          "s3_access_key"
+        ],
+        "type": "object"
+      },
+      "BackupTest": {
+        "properties": {
+          "lines": {
+            "description": "one per destination",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "lines"
+        ],
+        "type": "object"
+      },
       "Calendar": {
         "properties": {
           "closures": {
@@ -4869,6 +5092,136 @@
         "summary": "The current session",
         "tags": [
           "Sign-in and account"
+        ]
+      }
+    },
+    "/api/v1/backups/run": {
+      "post": {
+        "description": "Runs in the background; follow it with GET /backups/runs.\n\nNeeds `system.admin`.",
+        "operationId": "postBackupsRun",
+        "parameters": [
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Back up now to the configured destinations",
+        "tags": [
+          "Other"
+        ]
+      }
+    },
+    "/api/v1/backups/runs": {
+      "get": {
+        "description": "Needs `system.admin`.",
+        "operationId": "getBackupsRuns",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/components/schemas/BackupRun"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Recent backup runs (newest 30)",
+        "tags": [
+          "Other"
         ]
       }
     },
@@ -12643,6 +12996,192 @@
           }
         ],
         "summary": "Change instance settings",
+        "tags": [
+          "Settings"
+        ]
+      }
+    },
+    "/api/v1/settings/backups": {
+      "get": {
+        "description": "Needs `system.admin`.",
+        "operationId": "getSettingsBackups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupSettings"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Scheduled backup settings",
+        "tags": [
+          "Settings"
+        ]
+      },
+      "put": {
+        "description": "Needs `system.admin`.",
+        "operationId": "putSettingsBackups",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupSettings"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Change scheduled backups",
+        "tags": [
+          "Settings"
+        ]
+      }
+    },
+    "/api/v1/settings/backups/test": {
+      "post": {
+        "description": "Needs `system.admin`.",
+        "operationId": "postSettingsBackupsTest",
+        "parameters": [
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupTest"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Write and delete a test file at each backup destination",
         "tags": [
           "Settings"
         ]

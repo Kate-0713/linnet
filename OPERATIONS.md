@@ -74,14 +74,44 @@ Keep the secret key somewhere else, such as a password manager. Anyone who
 has both the archive and the key can decrypt the secrets. Encrypt any copy
 you send off the machine.
 
-**Scheduling.** Linnet doesn't schedule its own backups yet. Use cron or a
-systemd timer on the host, for example nightly:
+**Scheduled backups.** Set them up under Administration, Backups. Choose:
+
+- daily, or weekly on a chosen day, at a time in the instance time zone;
+- how many archives to keep (older ones are deleted);
+- one destination or both:
+  - **a directory on the server**: another disk or a NAS mount, outside
+    the data directory, writable by Linnet's account. Encryption is
+    optional here. With Docker, mount a host directory into the container
+    (see `compose.yaml`) and use the path inside it, such as `/backups`.
+  - **an S3-compatible bucket**: AWS S3, Backblaze B2, Cloudflare R2,
+    Wasabi, MinIO and so on. Copies there are always encrypted. Give the
+    access key rights to this bucket only (list, upload, delete). Bucket
+    versioning or object lock keeps deleted backups too, which helps if the
+    key is ever stolen.
+
+**Test destinations** writes and deletes a small file at each destination.
+**Back up now** runs a backup straight away. The page lists recent runs,
+with what happened at each destination. If Linnet was down at the
+scheduled time, it runs once when it next starts. The metric
+`linnet_backup_last_success_timestamp_seconds` is worth an alert:
+`time() - linnet_backup_last_success_timestamp_seconds > 2 * 86400`.
+
+Archives are named `linnet-backup-<time>.tar.gz`, with `.age` added when
+encrypted. Pruning only ever deletes files with those names.
+
+**Encrypted backups** are [age](https://age-encryption.org) files. Their
+passphrase is derived from `LINNET_SECRET_KEY`, so there's no second secret
+to keep, but keep the key somewhere other than the backups.
+`linnet restore` decrypts them when `LINNET_SECRET_KEY` is set. To decrypt
+by hand, run `linnet backup-key` to print the passphrase, then
+`age -d linnet-backup-….tar.gz.age > backup.tar.gz`. `linnet backup --encrypt`
+makes an encrypted archive from the command line.
+
+cron or a systemd timer works too, if you'd rather schedule outside Linnet:
 
 ```cron
 # crontab -e on the Docker host (% must be escaped in crontab)
 15 2 * * * cd /srv/linnet && umask 077 && docker compose exec -T linnet /linnet backup - > /srv/backups/linnet-$(date -u +\%Y\%m\%dT\%H\%M\%SZ).tar.gz
-# keep 30 days
-45 2 * * * find /srv/backups -name 'linnet-*.tar.gz' -mtime +30 -delete
 ```
 
 If a backup reports `attachments recorded in the database had no file`,

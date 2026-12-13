@@ -141,3 +141,45 @@ func TestHealthcheck(t *testing.T) {
 		t.Fatal("a stopped server passed the health check")
 	}
 }
+
+func TestEncryptedBackupCommands(t *testing.T) {
+	ctx := context.Background()
+	src := newDataDir(t)
+	key := strings.Repeat("k", 48)
+	withKey := func(dataDir, secret string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			switch k {
+			case "LINNET_DATA_DIR":
+				return dataDir, true
+			case "LINNET_SECRET_KEY":
+				return secret, secret != ""
+			}
+			return "", false
+		}
+	}
+	out := filepath.Join(t.TempDir(), "b.tar.gz.age")
+	if err := runBackup(ctx, []string{"--encrypt", out}, envOnly(src), io.Discard, quiet); err == nil {
+		t.Fatal("--encrypt without a key")
+	}
+	if err := runBackup(ctx, []string{"--encrypt", out}, withKey(src, key), io.Discard, quiet); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(out) //nolint:gosec // test file
+	if !bytes.HasPrefix(raw, []byte("age-encryption.org/v1\n")) {
+		t.Fatalf("not an age file: %q", raw[:30])
+	}
+	dst := filepath.Join(t.TempDir(), "data")
+	if err := runRestore(ctx, []string{out}, withKey(dst, ""), nil, quiet); err == nil || !strings.Contains(err.Error(), "encrypted") {
+		t.Errorf("restore without the key: %v", err)
+	}
+	if err := runRestore(ctx, []string{out}, withKey(dst, strings.Repeat("x", 48)), nil, quiet); err == nil || !strings.Contains(err.Error(), "different LINNET_SECRET_KEY") {
+		t.Errorf("restore with another key: %v", err)
+	}
+	if err := runRestore(ctx, []string{out}, withKey(dst, key), nil, quiet); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	var pass bytes.Buffer
+	if err := runBackupKey(withKey(dst, key), &pass); err != nil || len(strings.TrimSpace(pass.String())) != 43 {
+		t.Errorf("backup-key: %q %v", pass.String(), err)
+	}
+}

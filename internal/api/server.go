@@ -17,6 +17,7 @@ import (
 	"github.com/kate-0713/linnet/internal/accounts"
 	"github.com/kate-0713/linnet/internal/alerts"
 	"github.com/kate-0713/linnet/internal/auth"
+	"github.com/kate-0713/linnet/internal/backupjob"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
@@ -57,6 +58,7 @@ type Deps struct {
 	Alerts      *alerts.Service
 	Release     *release.Checker
 	Updater     *update.Updater
+	Backups     *backupjob.Service
 	// Metrics, if set, counts requests and serves /metrics (ADR 27).
 	Metrics        *metrics.Registry
 	MetricsHandler http.Handler
@@ -205,6 +207,12 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.admin("POST /api/v1/system/release/check", rlh.check, op{Summary: "Check GitHub for a new release now", Resp: releaseJSON{}})
 	rt.admin("POST /api/v1/system/update", rlh.update, op{Summary: "Install the newest release and restart", Description: "Native installs only, and only when a signed-in admin asks: never automatic. Downloads the release, checks its signature and checksum, takes a backup into the data directory, keeps the current binary as <name>.previous, swaps in the new one and restarts. Follow it with GET /system/release.", Body: updateRequest{}, Resp: releaseJSON{}, Status: http.StatusAccepted, Errors: []int{http.StatusConflict}})
 	rt.admin("PUT /api/v1/settings/release-check", rlh.setCheck, op{Summary: "Turn the daily release check on or off", Body: releaseCheckRequest{}, Resp: releaseJSON{}})
+	bkh := &backupsHandlers{svc: d.Backups, log: d.Log}
+	rt.admin("GET /api/v1/settings/backups", bkh.get, op{Summary: "Scheduled backup settings", Resp: backupSettingsJSON{}})
+	rt.admin("PUT /api/v1/settings/backups", bkh.put, op{Summary: "Change scheduled backups", Body: backupSettingsRequest{}, Resp: backupSettingsJSON{}})
+	rt.admin("POST /api/v1/settings/backups/test", bkh.test, op{Summary: "Write and delete a test file at each backup destination", Resp: backupTestJSON{}})
+	rt.admin("POST /api/v1/backups/run", bkh.run, op{Summary: "Back up now to the configured destinations", Description: "Runs in the background; follow it with GET /backups/runs.", Status: http.StatusAccepted, Errors: []int{http.StatusConflict}})
+	rt.admin("GET /api/v1/backups/runs", bkh.runs, op{Summary: "Recent backup runs (newest 30)", Resp: listOf(backupRunJSON{})})
 	rt.admin("GET /api/v1/settings/metrics", sh.metrics, op{Summary: "Whether Prometheus metrics are on", Resp: metricsSettingsJSON{}})
 	rt.admin("POST /api/v1/settings/metrics/token", sh.rotateMetricsToken, op{Summary: "Turn metrics on, or replace the scrape token", Description: "The old token stops working at once. The new one is in the response, once.", Resp: metricsTokenJSON{}})
 	rt.admin("DELETE /api/v1/settings/metrics/token", sh.disableMetrics, op{Summary: "Turn metrics off: /metrics answers 404"})

@@ -5,13 +5,16 @@
 //
 //	linnet [serve]                    run migrations, then serve HTTP (default)
 //	linnet migrate                    run migrations and exit
-//	linnet backup [FILE | -]          write a backup archive (safe while serving)
-//	linnet restore [--force] FILE | - restore a backup archive (Linnet must be stopped)
+//	linnet backup [--encrypt] [FILE | -]  write a backup archive (safe while serving)
+//	linnet restore [--force] FILE | -     restore a backup archive (Linnet must be stopped)
+//	linnet backup-key                     print the passphrase of encrypted backups
 //	linnet openapi                    print the API's OpenAPI 3.1 document
 //	linnet healthcheck                exit 0 if the local server is ready
 //	linnet version                    print the version and exit
 //
-// backup and restore need only LINNET_DATA_DIR. See OPERATIONS.md.
+// backup and restore need only LINNET_DATA_DIR, and LINNET_SECRET_KEY for
+// encrypted archives. Scheduled backups are set up in the admin UI. See
+// OPERATIONS.md.
 package main
 
 import (
@@ -38,6 +41,7 @@ import (
 	"github.com/kate-0713/linnet/internal/attachments"
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/backup"
+	"github.com/kate-0713/linnet/internal/backupjob"
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
@@ -97,13 +101,15 @@ func run(args []string, log *slog.Logger) error {
 		return runBackup(ctx, args[1:], os.LookupEnv, os.Stdout, log)
 	case "restore":
 		return runRestore(ctx, args[1:], os.LookupEnv, os.Stdin, log)
+	case "backup-key":
+		return runBackupKey(os.LookupEnv, os.Stdout)
 	case "healthcheck":
 		return runHealthcheck(ctx, os.LookupEnv)
 	case "openapi":
 		return runOpenAPI(os.Stdout)
 	case "serve", "migrate":
 	default:
-		return fmt.Errorf("unknown command %q (want serve, migrate, backup, restore, healthcheck, openapi or version)", cmd)
+		return fmt.Errorf("unknown command %q (want serve, migrate, backup, backup-key, restore, healthcheck, openapi or version)", cmd)
 	}
 
 	cfg, err := config.FromEnv(os.LookupEnv)
@@ -201,11 +207,18 @@ func run(args []string, log *slog.Logger) error {
 	recurringSvc := recurring.NewService(db, ticketSvc, rbacStore, nil, log)
 	recurringSvc.SetDefaultTimezone(settingsSvc.Location)
 	go runSchedules(ctx, recurringSvc, log)
-	// Delivers outbox events to sinks (ADR 15): webhooks, Matrix and email (ADR 17–19).
+	// Seals stored secrets (webhooks, Matrix, SMTP, IMAP, S3).
 	box, err := secretbox.New(cfg.SecretKey)
 	if err != nil {
 		return err
 	}
+	// Scheduled backups (ADR 30), set up in the admin UI.
+	backupSvc := backupjob.NewService(db, box, backupjob.Config{
+		DataDir: cfg.DataDir, Version: version, SecretKey: cfg.SecretKey,
+		Location: settingsSvc.Location, Log: log,
+	})
+	go backupSvc.Scheduler(ctx)
+	// Delivers outbox events to sinks (ADR 15): webhooks, Matrix and email (ADR 17–19).
 	notifySvc := notify.NewService(db, box, settingsSvc.PrivateDestinations, nil)
 	notifySvc.SetBaseURL(cfg.BaseURL)
 	dispatcher := outbox.NewDispatcher(db, outbox.Config{}, log)
@@ -245,6 +258,7 @@ func run(args []string, log *slog.Logger) error {
 		Alerts:         alertsSvc,
 		Release:        releaseChecker,
 		Updater:        updater,
+		Backups:        backupSvc,
 		Settings:       settingsSvc,
 		Metrics:        metricsReg,
 		MetricsHandler: metricsHandler,
@@ -286,6 +300,8 @@ func run(args []string, log *slog.Logger) error {
 	case <-outboxDone:
 	case <-shutdownCtx.Done():
 	}
+	// A manual backup still running is cancelled and recorded as such.
+	backupSvc.Stop()
 	if restarting && err == nil {
 		return &restartError{exe: updater.Exe}
 	}

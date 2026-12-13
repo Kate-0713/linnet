@@ -46,6 +46,8 @@ sql:
           - column: instance_settings.id
             go_type: int64
           - {column: mailboxes.authserv_id, go_type: string}
+          - column: backup_schedule.id
+            go_type: int64
 
           # Nullable IDs.
           - {column: account_tokens.created_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -116,6 +118,13 @@ sql:
           - {column: mailboxes.active, go_type: bool}
           - {column: alert_sources.active, go_type: bool}
           - {column: instance_settings.release_check, go_type: bool}
+          - {column: backup_schedule.enabled, go_type: bool}
+          - {column: backup_schedule.dir_enabled, go_type: bool}
+          - {column: backup_schedule.dir_encrypt, go_type: bool}
+          - {column: backup_schedule.s3_enabled, go_type: bool}
+          - {column: backup_schedule.last_scheduled_at, go_type: {type: time.Time, pointer: true}}
+          - {column: backup_runs.finished_at, go_type: {type: time.Time, pointer: true}}
+          - {column: backup_runs.ok, go_type: bool}
           - {column: alert_sources.last_received_at, go_type: {type: time.Time, pointer: true}}
           - {column: mailboxes.create_requesters, go_type: bool}
           - {column: mailboxes.require_auth, go_type: bool}
@@ -292,5 +301,14 @@ sql:
       go:
         package: metricsdb
         out: internal/metrics/metricsdb
+        emit_pointers_for_null_types: true
+        overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/backupjob/queries.sql
+    gen:
+      go:
+        package: backupjobdb
+        out: internal/backupjob/backupjobdb
         emit_pointers_for_null_types: true
         overrides: *overrides

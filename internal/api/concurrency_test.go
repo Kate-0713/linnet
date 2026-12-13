@@ -50,6 +50,12 @@ func TestTicketETags(t *testing.T) {
 		t.Fatalf("ETag %q, version %v", etag, got["version"])
 	}
 
+	// The list carries the same version, so a list or board can send If-Match.
+	_, list := tech.do("GET", dept+"/tickets", nil, nil)
+	if v := list["items"].([]any)[0].(map[string]any)["version"]; fmt.Sprintf(`"v%v"`, v) != etag {
+		t.Fatalf("list version %v, ETag %s", v, etag)
+	}
+
 	// Matching If-Match: the change goes through and the ETag moves on.
 	resp, upd := tech.do("PATCH", path, map[string]any{"title": "Printer jammed"}, with(tech.withCSRF(), "If-Match", etag))
 	expect(t, resp, 200)

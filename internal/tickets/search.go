@@ -228,7 +228,7 @@ func (s *Service) List(ctx context.Context, c Caller, f Filter) ([]Ticket, strin
 			&r.Status, &r.Impact, &r.Urgency, &r.Priority, &r.PriorityOverridden, &r.DueAt, &r.ResolvedAt,
 			&r.ClosedAt, &r.CreatedAt, &r.UpdatedAt, &r.TicketPrefix, &r.RequesterUsername,
 			&r.RequesterDisplayName, &r.AssigneeUsername, &r.AssigneeDisplayName, &r.CategoryID, &r.CategoryName,
-			&r.TemplateID, &r.ScheduleID, &r.CatchUp, &k,
+			&r.TemplateID, &r.ScheduleID, &r.CatchUp, &r.Version, &k,
 		); err != nil {
 			return nil, "", fmt.Errorf("scan ticket: %w", err)
 		}
@@ -257,7 +257,7 @@ const ticketDetailColumns = "td.id, td.department_id, td.number, td.title, td.de
 	"td.assignee_id, td.status, td.impact, td.urgency, td.priority, td.priority_overridden, td.due_at, " +
 	"td.resolved_at, td.closed_at, td.created_at, td.updated_at, td.ticket_prefix, td.requester_username, " +
 	"td.requester_display_name, td.assignee_username, td.assignee_display_name, td.category_id, td.category_name, " +
-	"td.template_id, td.schedule_id, td.catch_up"
+	"td.template_id, td.schedule_id, td.catch_up, td.version"
 
 var ticketNumberRe = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9]{0,9}-)?([0-9]{1,18})$`)
 

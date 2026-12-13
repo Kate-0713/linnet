@@ -13,7 +13,9 @@
 	import Button from '#lib/ui/Button.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import Alert from '#lib/ui/Alert.svelte';
-	import { PAGE_SIZE } from './+page.ts';
+	import Board from '#lib/tickets/Board.svelte';
+	import { hasStatusTerms } from '#lib/tickets/board.ts';
+	import { PAGE_SIZE, rememberLayout, type Layout } from './+page.ts';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -46,13 +48,24 @@
 	);
 	const currentSaved = $derived(data.views.find((v) => v.id === data.v) ?? null);
 
-	function href(q: string, v: string) {
-		return `${base}?${new URLSearchParams({ q, v })}`;
+	// Views and searches keep the layout (list or board).
+	function href(q: string, v: string, layout: Layout = data.layout) {
+		const p = new URLSearchParams({ q, v });
+		if (layout === 'board') p.set('layout', 'board');
+		return `${base}?${p}`;
 	}
 
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
-		goto(`${base}?${new URLSearchParams({ q: search.trim() })}`, { reset: false });
+		const p = new URLSearchParams({ q: search.trim() });
+		if (data.layout === 'board') p.set('layout', 'board');
+		goto(`${base}?${p}`, { reset: false });
+	}
+
+	function setLayout(l: Layout) {
+		rememberLayout(l);
+		const p = new URLSearchParams({ q: data.q, v: data.v, layout: l });
+		goto(`${base}?${p}`, { reset: false });
 	}
 
 	async function more() {
@@ -144,6 +157,16 @@
 		<div class="title-row">
 			<h1>{current}</h1>
 			<div class="actions">
+				{#if data.technician}
+					<div class="layout-switch" role="group" aria-label="Layout">
+						<button type="button" aria-pressed={data.layout === 'list'} onclick={() => setLayout('list')}>
+							List
+						</button>
+						<button type="button" aria-pressed={data.layout === 'board'} onclick={() => setLayout('board')}>
+							Board
+						</button>
+					</div>
+				{/if}
 				{#if currentSaved?.editable}
 					<Button variant="ghost" onclick={() => deleteView(currentSaved)}>Delete view</Button>
 				{/if}
@@ -182,7 +205,23 @@
 			<Alert>{data.queryError}</Alert>
 		{/if}
 
-		{#if tickets.length === 0 && !data.queryError}
+		{#if data.layout === 'board'}
+			{#if hasStatusTerms(data.q)}
+				<p class="hint">
+					On the board the columns are the statuses, so the search's status filters don't apply here.
+				</p>
+			{/if}
+			{#if !data.queryError}
+				<Board
+					deptId={dept.id}
+					{base}
+					q={data.q}
+					initial={data.columns}
+					canUpdate={can(dept, 'ticket.update')}
+					pageSize={PAGE_SIZE}
+				/>
+			{/if}
+		{:else if tickets.length === 0 && !data.queryError}
 			<p class="empty">No tickets match.</p>
 		{:else if tickets.length}
 			<div class="table-wrap">
@@ -324,6 +363,33 @@
 	h1 {
 		font-size: 22px;
 		font-weight: 600;
+	}
+	.layout-switch {
+		display: inline-flex;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		overflow: hidden;
+	}
+	.layout-switch button {
+		border: 0;
+		background: transparent;
+		padding: 6px 12px;
+		font: inherit;
+		color: var(--text);
+		cursor: pointer;
+	}
+	.layout-switch button + button {
+		border-left: 1px solid var(--border-strong);
+	}
+	.layout-switch button[aria-pressed='true'] {
+		background: var(--accent-soft);
+		color: var(--accent-strong);
+		font-weight: 600;
+	}
+	.hint {
+		color: var(--muted);
+		font-size: 13px;
+		margin: 0;
 	}
 	.actions {
 		display: flex;

@@ -295,7 +295,7 @@ If you'd rather the service account couldn't change its own binary, leave
 `/opt/linnet` owned by root. The page then says it can't update, and you
 upgrade by hand as above.
 
-To check an image's signature:
+To check an image's signature, use cosign 3 or newer:
 
 ```sh
 cosign verify ghcr.io/kate-0713/linnet:<version> \

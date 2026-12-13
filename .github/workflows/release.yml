@@ -72,6 +72,9 @@ jobs:
         run: |
           go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1 app -json -licenses \
             -main cmd/linnet -output dist/linnet-go.cdx.json
+          # SvelteKit generates types into node_modules/$app, which npm
+          # rejects as a package name, so cyclonedx-npm fails on it.
+          rm -rf 'web/node_modules/$app'
           (cd web && npx --yes @cyclonedx/cyclonedx-npm@4 --omit dev --output-file ../dist/linnet-web.cdx.json)
       - name: Checksums and signature
         env:
@@ -134,7 +137,8 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ github.ref_name }}
             org.opencontainers.image.licenses=AGPL-3.0-or-later
-      - uses: sigstore/cosign-installer@v4
+      # No floating v4 tag is published for this action.
+      - uses: sigstore/cosign-installer@v4.1.4
       - name: Sign
         env:
           DIGEST: ${{ steps.build.outputs.digest }}

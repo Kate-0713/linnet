@@ -205,6 +205,7 @@ type InstanceSetting struct {
 	SmtpPassword        []byte
 	EmailFromName       string
 	EmailFromAddress    string
+	MetricsTokenHash    []byte
 }
 
 type Mailbox struct {

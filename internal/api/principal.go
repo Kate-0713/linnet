@@ -100,7 +100,8 @@ func (t *TokenAuth) Middleware(next http.Handler) http.Handler {
 		// Alert webhooks are authenticated by the token in their URL;
 		// monitoring tools may add their own Authorization, which isn't
 		// ours to judge (ADR 26).
-		if h == "" || strings.HasPrefix(r.URL.Path, "/api/v1/alerts/") {
+		// So is /metrics, by its own scrape token (ADR 27).
+		if h == "" || strings.HasPrefix(r.URL.Path, "/api/v1/alerts/") || r.URL.Path == "/metrics" {
 			next.ServeHTTP(w, r)
 			return
 		}

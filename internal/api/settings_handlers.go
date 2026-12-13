@@ -106,3 +106,46 @@ func (h *settingsHandlers) setPrivateDestinations(w http.ResponseWriter, r *http
 	}
 	writeJSON(w, http.StatusOK, privateDestinationsJSON{PrivateDestinations: prefixStrings(ps)})
 }
+
+type metricsSettingsJSON struct {
+	Enabled bool `json:"enabled" doc:"whether /metrics answers (to the scrape token)"`
+}
+
+type metricsTokenJSON struct {
+	Token string `json:"token" doc:"shown once: Prometheus sends it as Authorization: Bearer"`
+}
+
+// GET /api/v1/settings/metrics
+func (h *settingsHandlers) metrics(w http.ResponseWriter, r *http.Request) {
+	on, err := h.svc.MetricsEnabled(r.Context())
+	if err != nil {
+		h.log.Error("metrics settings", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, metricsSettingsJSON{Enabled: on})
+}
+
+// POST /api/v1/settings/metrics/token: turns metrics on, or replaces the
+// token.
+func (h *settingsHandlers) rotateMetricsToken(w http.ResponseWriter, r *http.Request) {
+	tok, err := h.svc.RotateMetricsToken(r.Context(), actorFrom(r))
+	if err != nil {
+		h.log.Error("rotate metrics token", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+		return
+	}
+	noReplay(w)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, metricsTokenJSON{Token: tok})
+}
+
+// DELETE /api/v1/settings/metrics/token: turns metrics off.
+func (h *settingsHandlers) disableMetrics(w http.ResponseWriter, r *http.Request) {
+	if err := h.svc.DisableMetrics(r.Context(), actorFrom(r)); err != nil {
+		h.log.Error("disable metrics", "err", err)
+		writeProblem(w, http.StatusInternalServerError, "")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

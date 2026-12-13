@@ -429,3 +429,11 @@ func sqlWords(s string) []string {
 func isWordByte(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
+
+// Size is the database file's size in pages, without the WAL (metrics).
+// sqlc can't parse the pragma functions, so it's written here.
+func (db *DB) Size(ctx context.Context) (int64, error) {
+	var n int64
+	err := db.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&n)
+	return n, err
+}

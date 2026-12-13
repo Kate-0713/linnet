@@ -27,6 +27,8 @@ import (
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
+	"github.com/kate-0713/linnet/internal/metrics"
+	"github.com/kate-0713/linnet/internal/metrics/metricsdb"
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/rbac"
 	"github.com/kate-0713/linnet/internal/recurring"
@@ -93,6 +95,7 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 
 	ts := tickets.NewService(pool, store, now)
 	st := settings.NewService(pool)
+	reg := metrics.New("test")
 	ts.SetTimezone(st.Location)
 	attDir := t.TempDir()
 	attStore, err := attachments.NewFS(attDir)
@@ -116,7 +119,8 @@ func newHarness(t *testing.T, tls bool, extra func(mux *http.ServeMux, s *Sessio
 	rec.SetDefaultTimezone(st.Location)
 	inb := inbound.NewService(pool, box, st.PrivateDestinations, inbound.Deps{Tickets: ts, Accounts: acc, Members: departments.NewService(pool, now), Perms: store}, now)
 	h := NewHandler(Deps{DB: pool, Inbound: inb, Alerts: alerts.NewService(pool, ts, now), Auth: svc, RBAC: store, Accounts: acc, Tickets: ts,
-		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, Tokens: tokens.NewService(pool, now), Idempotency: idempotency.NewService(pool, now), SecureCookies: tls, Log: log})
+		Departments: departments.NewService(pool, now), Settings: st, Recurring: rec, SSO: ssoSvc, SLA: slaSvc, Notify: notifySvc, Tokens: tokens.NewService(pool, now), Idempotency: idempotency.NewService(pool, now), SecureCookies: tls, Log: log,
+		Metrics: reg, MetricsHandler: &metrics.Handler{Registry: reg, Queries: metricsdb.New(pool), DBSize: pool.Size, Check: st.MetricsCheck, Log: log}})
 	if extra != nil {
 		// Mount test-only routes behind the same session middleware.
 		mux := http.NewServeMux()

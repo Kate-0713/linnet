@@ -7,6 +7,7 @@
 	import Button from '#lib/ui/Button.svelte';
 	import PageHeader from '#lib/admin/PageHeader.svelte';
 	import EmailSettings from './EmailSettings.svelte';
+	import MetricsSettings from './MetricsSettings.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -90,15 +91,16 @@
 </form>
 
 <form class="card padded general" onsubmit={saveDestinations} aria-labelledby="pd-title">
-	<h2 id="pd-title">Webhooks on your network</h2>
+	<h2 id="pd-title">Webhooks and mailboxes on your network</h2>
 	{#if destError}<Alert>{destError}</Alert>{/if}
 	{#if destNotice}<Alert tone="success">{destNotice}</Alert>{/if}
 	<label class="field-label">
 		Allowed private addresses
 		<textarea rows="4" bind:value={destinations} placeholder="192.168.10.0/24"></textarea>
 		<span class="help">
-			Webhooks can't reach private, loopback or link-local addresses unless they're listed here, one address
-			or range per line (no wider than /8, or /16 for IPv6). Keep it to the hosts that receive webhooks.
+			Webhooks, Matrix and department mailboxes can't reach private, loopback or link-local addresses unless
+			they're listed here, one address or range per line (no wider than /8, or /16 for IPv6). Keep it to the
+			hosts that receive webhooks.
 		</span>
 	</label>
 	<div class="form-actions">
@@ -114,6 +116,8 @@
 </form>
 
 <EmailSettings initial={data.email} />
+
+<MetricsSettings initial={data.metricsEnabled} />
 
 <style>
 	.general + .general {

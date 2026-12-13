@@ -127,6 +127,41 @@ Use the same `LINNET_SECRET_KEY` as when the backup was taken. With a
 different key, TOTP and single sign-on stop working until they are set up
 again.
 
+## Monitoring
+
+`/healthz` answers while the process is up, and `/readyz` while the
+database is reachable. Neither needs signing in.
+
+**Prometheus metrics** are at `/metrics`, off by default. A system admin
+turns them on under Administration, General, which shows a scrape token
+once. While metrics are off, `/metrics` answers 404; with a wrong or
+missing token, 401. Point Prometheus at Linnet with the token:
+
+```yaml
+scrape_configs:
+  - job_name: linnet
+    scheme: https
+    static_configs:
+      - targets: [help.example.org]
+    authorization:
+      credentials: lnm_…   # the token from the admin page
+```
+
+Worth alerting on:
+
+| Metric | Meaning |
+|---|---|
+| `up == 0` | Linnet is down, or the token was replaced or metrics turned off. |
+| `linnet_outbox_oldest_pending_seconds > 3600` | Notifications (webhooks, Matrix, email) are stuck. |
+| `linnet_inbound_errors > 0` | A department mailbox or alert source is failing. |
+| `linnet_sla_breached` | Unresolved tickets past their SLA. |
+| `process_resident_memory_bytes > 150e6` | Over the memory target. |
+| `rate(linnet_http_requests_total{code=~"5.."}[5m]) > 0` | Server errors. |
+
+Departments are labelled by slug; archived departments are left out.
+Request metrics are labelled by route pattern (`/api/v1/tickets/{n}`),
+never by full URL, so they stay few.
+
 ## Upgrades
 
 1. Take a backup.

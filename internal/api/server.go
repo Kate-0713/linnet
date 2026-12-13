@@ -9,6 +9,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
+	"github.com/kate-0713/linnet/internal/metrics"
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/openapi"
 	"github.com/kate-0713/linnet/internal/rbac"
@@ -51,6 +53,9 @@ type Deps struct {
 	Tokens      *tokens.Service
 	Inbound     *inbound.Service
 	Alerts      *alerts.Service
+	// Metrics, if set, counts requests and serves /metrics (ADR 27).
+	Metrics        *metrics.Registry
+	MetricsHandler http.Handler
 	// Version is the release, for the OpenAPI document.
 	Version     string
 	Idempotency *idempotency.Service
@@ -191,6 +196,9 @@ func routesFor(d Deps) (*router, *Sessions) {
 	// Not in GET /settings: it describes the internal network.
 	rt.admin("GET /api/v1/settings/private-destinations", sh.privateDestinations, op{Summary: "Private networks webhooks and mailboxes may reach", Resp: privateDestinationsJSON{}})
 	rt.admin("PUT /api/v1/settings/private-destinations", sh.setPrivateDestinations, op{Summary: "Set the private networks webhooks and mailboxes may reach", Body: privateDestinationsRequest{}, Resp: privateDestinationsJSON{}})
+	rt.admin("GET /api/v1/settings/metrics", sh.metrics, op{Summary: "Whether Prometheus metrics are on", Resp: metricsSettingsJSON{}})
+	rt.admin("POST /api/v1/settings/metrics/token", sh.rotateMetricsToken, op{Summary: "Turn metrics on, or replace the scrape token", Description: "The old token stops working at once. The new one is in the response, once.", Resp: metricsTokenJSON{}})
+	rt.admin("DELETE /api/v1/settings/metrics/token", sh.disableMetrics, op{Summary: "Turn metrics off: /metrics answers 404"})
 	// The SMTP server: system admins only, and the password never leaves.
 	rt.admin("GET /api/v1/settings/email", emh.get, op{Summary: "The SMTP server", Resp: emailSettingsJSON{}})
 	rt.admin("PATCH /api/v1/settings/email", emh.update, op{Summary: "Change the SMTP server", Description: "password: \"\" removes it; it's never returned.", Body: emailSettingsRequest{}, Resp: emailSettingsJSON{}})
@@ -289,12 +297,15 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeProblem(w, http.StatusNotFound, "")
 	})
-	tokenAuth := &TokenAuth{Tokens: d.Tokens, Log: d.Log}
-	var inner http.Handler = mux
-	if d.Idempotency != nil {
-		inner = (&Idempotency{Keys: d.Idempotency, Log: d.Log}).Middleware(mux)
+	if d.MetricsHandler != nil {
+		mux.Handle("/metrics", d.MetricsHandler)
 	}
-	api := securityHeaders(cop.Handler(tokenAuth.Middleware(sessions.Middleware(inner))))
+	tokenAuth := &TokenAuth{Tokens: d.Tokens, Log: d.Log}
+	inner := recordRoute(mux)
+	if d.Idempotency != nil {
+		inner = (&Idempotency{Keys: d.Idempotency, Log: d.Log}).Middleware(inner)
+	}
+	api := securityHeaders(observe(d.Metrics, cop.Handler(tokenAuth.Middleware(sessions.Middleware(inner)))))
 	if d.Web == nil {
 		return api
 	}
@@ -304,6 +315,7 @@ func NewHandler(d Deps) http.Handler {
 	root.Handle("/api/", api)
 	root.Handle("/healthz", api)
 	root.Handle("/readyz", api)
+	root.Handle("/metrics", api)
 	root.Handle("/", d.Web)
 	return root
 }
@@ -359,3 +371,56 @@ func readyz(db Pinger, log *slog.Logger) http.Handler {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 }
+
+// observe counts every request by its matched route (ADR 27). The route
+// is filled in by recordRoute, which sits right around the mux: requests
+// are copied on the way down (WithContext), so the pattern the mux sets
+// isn't visible out here otherwise.
+func observe(reg *metrics.Registry, next http.Handler) http.Handler {
+	if reg == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		route := new(string)
+		sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), routeKey{}, route)))
+		reg.Observe(r.Method, *route, sw.code, time.Since(start))
+	})
+}
+
+type routeKey struct{}
+
+func recordRoute(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+		if p, ok := r.Context().Value(routeKey{}).(*string); ok {
+			_, path, found := strings.Cut(r.Pattern, " ")
+			if !found {
+				path = r.Pattern
+			}
+			*p = path
+		}
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	code  int
+	wrote bool
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if !s.wrote {
+		s.code, s.wrote = code, true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	s.wrote = true
+	return s.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the real writer.
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }

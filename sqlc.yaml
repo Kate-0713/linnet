@@ -284,3 +284,12 @@ sql:
         out: internal/alerts/alertsdb
         emit_pointers_for_null_types: true
         overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/metrics/queries.sql
+    gen:
+      go:
+        package: metricsdb
+        out: internal/metrics/metricsdb
+        emit_pointers_for_null_types: true
+        overrides: *overrides

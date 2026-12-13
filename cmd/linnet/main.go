@@ -39,6 +39,8 @@ import (
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
 	"github.com/kate-0713/linnet/internal/inbound"
+	"github.com/kate-0713/linnet/internal/metrics"
+	"github.com/kate-0713/linnet/internal/metrics/metricsdb"
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/rbac"
@@ -136,6 +138,12 @@ func run(args []string, log *slog.Logger) error {
 	}
 
 	settingsSvc := settings.NewService(db)
+	// Prometheus metrics (ADR 27): off until an admin makes a scrape token.
+	metricsReg := metrics.New(version)
+	metricsHandler := &metrics.Handler{
+		Registry: metricsReg, Queries: metricsdb.New(db), DBSize: db.Size, Log: log,
+		Check: settingsSvc.MetricsCheck,
+	}
 	ticketSvc := tickets.NewService(db, rbacStore, nil)
 	ticketSvc.SetTimezone(settingsSvc.Location)
 	slaSvc := sla.NewService(db, nil)
@@ -192,25 +200,27 @@ func run(args []string, log *slog.Logger) error {
 		log.Warn("this binary has no web UI; build it with `make web`")
 	}
 	srv := api.NewServer(cfg.ListenAddr, api.NewHandler(api.Deps{
-		Web:           ui,
-		DB:            db,
-		Auth:          authSvc,
-		RBAC:          rbacStore,
-		Accounts:      accSvc,
-		Tickets:       ticketSvc,
-		Departments:   depSvc,
-		Inbound:       inboundSvc,
-		Alerts:        alertsSvc,
-		Settings:      settingsSvc,
-		Recurring:     recurringSvc,
-		SSO:           ssoSvc,
-		SLA:           slaSvc,
-		Notify:        notifySvc,
-		Tokens:        tokenSvc,
-		Version:       version,
-		Idempotency:   idemSvc,
-		SecureCookies: cfg.SecureCookies(),
-		Log:           log,
+		Web:            ui,
+		DB:             db,
+		Auth:           authSvc,
+		RBAC:           rbacStore,
+		Accounts:       accSvc,
+		Tickets:        ticketSvc,
+		Departments:    depSvc,
+		Inbound:        inboundSvc,
+		Alerts:         alertsSvc,
+		Settings:       settingsSvc,
+		Metrics:        metricsReg,
+		MetricsHandler: metricsHandler,
+		Recurring:      recurringSvc,
+		SSO:            ssoSvc,
+		SLA:            slaSvc,
+		Notify:         notifySvc,
+		Tokens:         tokenSvc,
+		Version:        version,
+		Idempotency:    idemSvc,
+		SecureCookies:  cfg.SecureCookies(),
+		Log:            log,
 	}), log)
 	errc := make(chan error, 1)
 	go func() {

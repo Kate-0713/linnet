@@ -6,7 +6,11 @@ package settings
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -168,4 +172,63 @@ func (s *Service) SetPrivateDestinations(ctx context.Context, actor audit.Actor,
 		})
 	})
 	return out, err
+}
+
+// Metrics (ADR 27): /metrics answers only a bearer token made here. With
+// none, it's off.
+
+// MetricsEnabled reports whether a scrape token exists.
+func (s *Service) MetricsEnabled(ctx context.Context) (bool, error) {
+	h, err := s.q.MetricsTokenHash(ctx)
+	return len(h) == sha256.Size, err
+}
+
+// CheckMetricsToken reports whether tok is the scrape token.
+func (s *Service) CheckMetricsToken(ctx context.Context, tok string) (bool, error) {
+	h, err := s.q.MetricsTokenHash(ctx)
+	if err != nil || len(h) != sha256.Size || !strings.HasPrefix(tok, "lnm_") {
+		return false, err
+	}
+	got := sha256.Sum256([]byte(tok))
+	return subtle.ConstantTimeCompare(got[:], h) == 1, nil
+}
+
+// RotateMetricsToken turns metrics on with a new token, replacing any old
+// one at once. The token is returned this once.
+func (s *Service) RotateMetricsToken(ctx context.Context, actor audit.Actor) (string, error) {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	tok := "lnm_" + base64.RawURLEncoding.EncodeToString(b)
+	h := sha256.Sum256([]byte(tok))
+	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
+		if err := s.q.WithTx(tx).SetMetricsTokenHash(ctx, h[:]); err != nil {
+			return fmt.Errorf("save metrics token: %w", err)
+		}
+		return audit.Record(ctx, tx, audit.Entry{Actor: actor, Action: "settings.metrics_token_rotated", TargetType: "instance"})
+	})
+	if err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+// DisableMetrics forgets the scrape token.
+func (s *Service) DisableMetrics(ctx context.Context, actor audit.Actor) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
+		if err := s.q.WithTx(tx).SetMetricsTokenHash(ctx, nil); err != nil {
+			return fmt.Errorf("disable metrics: %w", err)
+		}
+		return audit.Record(ctx, tx, audit.Entry{Actor: actor, Action: "settings.metrics_disabled", TargetType: "instance"})
+	})
+}
+
+// MetricsCheck is metrics.Handler's Check: whether tok is the scrape
+// token, and whether metrics are on.
+func (s *Service) MetricsCheck(ctx context.Context, tok string) (ok, enabled bool, err error) {
+	enabled, err = s.MetricsEnabled(ctx)
+	if err != nil || !enabled {
+		return false, false, err
+	}
+	ok, err = s.CheckMetricsToken(ctx, tok)
+	return ok, true, err
 }

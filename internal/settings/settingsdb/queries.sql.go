@@ -28,6 +28,17 @@ func (q *Queries) GetSettings(ctx context.Context) (GetSettingsRow, error) {
 	return i, err
 }
 
+const metricsTokenHash = `-- name: MetricsTokenHash :one
+SELECT metrics_token_hash FROM instance_settings WHERE id = 1
+`
+
+func (q *Queries) MetricsTokenHash(ctx context.Context) ([]byte, error) {
+	row := q.db.QueryRowContext(ctx, metricsTokenHash)
+	var metrics_token_hash []byte
+	err := row.Scan(&metrics_token_hash)
+	return metrics_token_hash, err
+}
+
 const privateDestinations = `-- name: PrivateDestinations :one
 SELECT private_destinations FROM instance_settings WHERE id = 1
 `
@@ -37,6 +48,15 @@ func (q *Queries) PrivateDestinations(ctx context.Context) (store.StringList, er
 	var private_destinations store.StringList
 	err := row.Scan(&private_destinations)
 	return private_destinations, err
+}
+
+const setMetricsTokenHash = `-- name: SetMetricsTokenHash :exec
+UPDATE instance_settings SET metrics_token_hash = ?1 WHERE id = 1
+`
+
+func (q *Queries) SetMetricsTokenHash(ctx context.Context, metricsTokenHash []byte) error {
+	_, err := q.db.ExecContext(ctx, setMetricsTokenHash, metricsTokenHash)
+	return err
 }
 
 const setPrivateDestinations = `-- name: SetPrivateDestinations :exec

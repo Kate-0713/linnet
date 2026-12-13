@@ -178,7 +178,7 @@ func TestRoutesGoThroughTheRouter(t *testing.T) {
 	for _, m := range direct {
 		got = append(got, m[2])
 	}
-	want := []string{"GET /healthz", "GET /readyz", "/api/"}
+	want := []string{"GET /healthz", "GET /readyz", "/api/", "/metrics"}
 	if !slices.Equal(got, want) {
 		t.Errorf("routes registered outside the router: %q", got)
 	}

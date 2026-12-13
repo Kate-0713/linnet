@@ -868,6 +868,10 @@
                 "tickets:read",
                 "tickets:write",
                 "recurring:write",
+                "kb:read",
+                "kb:write",
+                "changes:read",
+                "changes:write",
                 "departments:admin",
                 "admin"
               ],
@@ -2448,6 +2452,23 @@
         ],
         "type": "object"
       },
+      "ReviewRoleRequest": {
+        "properties": {
+          "add": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dismiss": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "Role": {
         "properties": {
           "built_in": {
@@ -2464,6 +2485,12 @@
           },
           "name": {
             "type": "string"
+          },
+          "new_permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "permissions": {
             "items": {
@@ -2485,7 +2512,8 @@
           "permissions",
           "built_in",
           "locked",
-          "require_mfa"
+          "require_mfa",
+          "new_permissions"
         ],
         "type": "object"
       },
@@ -3516,6 +3544,10 @@
                 "tickets:read",
                 "tickets:write",
                 "recurring:write",
+                "kb:read",
+                "kb:write",
+                "changes:read",
+                "changes:write",
                 "departments:admin",
                 "admin"
               ],
@@ -5987,6 +6019,10 @@
               "tickets:read",
               "tickets:write",
               "recurring:write",
+              "kb:read",
+              "kb:write",
+              "changes:read",
+              "changes:write",
               "departments:admin"
             ]
           }
@@ -6802,6 +6838,10 @@
               "tickets:read",
               "tickets:write",
               "recurring:write",
+              "kb:read",
+              "kb:write",
+              "changes:read",
+              "changes:write",
               "departments:admin"
             ]
           }
@@ -8689,6 +8729,10 @@
               "tickets:read",
               "tickets:write",
               "recurring:write",
+              "kb:read",
+              "kb:write",
+              "changes:read",
+              "changes:write",
               "departments:admin"
             ]
           }
@@ -13040,6 +13084,119 @@
           }
         ],
         "summary": "Change a role",
+        "tags": [
+          "Roles"
+        ]
+      }
+    },
+    "/api/v1/roles/{id}/review": {
+      "post": {
+        "description": "Needs `system.admin`.",
+        "operationId": "postRolesByIdReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes a retry safe: the same key and request within 24 hours replays the first response (ADR 22).",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the API token is invalid or expired"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not allowed (permissions, token scopes or a missing CSRF token)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No such resource, or no access to it"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid input: errors maps fields to messages"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "summary": "Decide on a custom role's new permissions",
         "tags": [
           "Roles"
         ]

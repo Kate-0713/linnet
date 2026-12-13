@@ -323,6 +323,9 @@ type Role struct {
 	BuiltIn     bool
 	Locked      bool
 	RequireMFA  bool
+	// NewPermissions are those added since a custom role was last reviewed
+	// (see ReviewRole). Always empty for built-in roles.
+	NewPermissions []Permission
 }
 
 // ListRoles returns every role, department roles first.
@@ -344,6 +347,7 @@ func (s *Store) ListRoles(ctx context.Context) ([]Role, error) {
 		out[i] = Role{
 			ID: r.ID, Key: key, Name: r.Name, Scope: Scope(r.Scope), Permissions: perms,
 			BuiltIn: r.BuiltIn, Locked: r.BuiltIn && lockedRole(key), RequireMFA: r.RequireMfa,
+			NewPermissions: unreviewed(Scope(r.Scope), perms, r.ReviewedPermissions),
 		}
 	}
 	return out, nil

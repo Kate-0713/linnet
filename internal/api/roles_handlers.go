@@ -27,17 +27,24 @@ type roleJSON struct {
 	BuiltIn     bool     `json:"built_in"`
 	Locked      bool     `json:"locked"`
 	RequireMFA  bool     `json:"require_mfa"`
+	// NewPermissions were added since this custom role was last reviewed.
+	NewPermissions []string `json:"new_permissions"`
 }
 
 func toRoleJSON(x rbac.Role) roleJSON {
-	perms := make([]string, len(x.Permissions))
-	for i, p := range x.Permissions {
-		perms[i] = string(p)
-	}
 	return roleJSON{
-		ID: x.ID.String(), Key: x.Key, Name: x.Name, Scope: string(x.Scope), Permissions: perms,
+		ID: x.ID.String(), Key: x.Key, Name: x.Name, Scope: string(x.Scope), Permissions: toStrings(x.Permissions),
 		BuiltIn: x.BuiltIn, Locked: x.Locked, RequireMFA: x.RequireMFA,
+		NewPermissions: toStrings(x.NewPermissions),
 	}
+}
+
+func toStrings(in []rbac.Permission) []string {
+	out := make([]string, len(in))
+	for i, p := range in {
+		out[i] = string(p)
+	}
+	return out
 }
 
 func toPermissions(in []string) []rbac.Permission {
@@ -176,6 +183,35 @@ func (h *rolesHandlers) update(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, err, "set require_mfa")
 			return
 		}
+	}
+	x, err := h.rbac.GetRole(r.Context(), id)
+	if err != nil {
+		h.writeError(w, err, "get role")
+		return
+	}
+	writeJSON(w, http.StatusOK, toRoleJSON(x))
+}
+
+type reviewRoleRequest struct {
+	Add     []string `json:"add"`
+	Dismiss []string `json:"dismiss"`
+}
+
+// POST /api/v1/roles/{id}/review  {add, dismiss}
+//
+// Decides on a custom role's new permissions.
+func (h *rolesHandlers) review(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in reviewRoleRequest
+	if decodeJSON(w, r, &in) != nil {
+		return
+	}
+	if err := h.rbac.ReviewRole(r.Context(), actorFrom(r), id, toPermissions(in.Add), toPermissions(in.Dismiss)); err != nil {
+		h.writeError(w, err, "review role")
+		return
 	}
 	x, err := h.rbac.GetRole(r.Context(), id)
 	if err != nil {

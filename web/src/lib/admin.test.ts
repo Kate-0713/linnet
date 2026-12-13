@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest';
-import { catalogue, explicitOnly, includedBy, signInLabel, timeZones, type AdminUser } from './admin.ts';
+import {
+	catalogue,
+	explicitOnly,
+	includedBy,
+	reviewChoices,
+	signInLabel,
+	timeZones,
+	type AdminUser
+} from './admin.ts';
 
 // The server's rules as GET /permissions returns them (internal/rbac).
 const cat = catalogue([
@@ -61,5 +69,24 @@ describe('timeZones', () => {
 		expect(z[0]).toBe('Mars/Olympus_Mons');
 		expect(z).toContain('UTC');
 		expect(z).toContain('Europe/London');
+	});
+});
+
+describe('reviewChoices', () => {
+	const offered = ['kb.publish', 'kb.read_internal', 'kb.write', 'change.approve'];
+	const kb = catalogue([
+		{ name: 'kb.publish', scope: 'department', implies: ['kb.write'] },
+		{ name: 'kb.write', scope: 'department', implies: ['kb.read_internal'] },
+		{ name: 'kb.read_internal', scope: 'department', implies: [] },
+		{ name: 'change.approve', scope: 'department', implies: [] }
+	]);
+
+	it.each([
+		{ ticked: [], add: [], dismiss: offered },
+		{ ticked: ['change.approve'], add: ['change.approve'], dismiss: offered.slice(0, 3) },
+		// What a ticked permission includes is neither added nor dismissed.
+		{ ticked: ['kb.publish'], add: ['kb.publish'], dismiss: ['change.approve'] }
+	])('ticking $ticked', ({ ticked, add, dismiss }) => {
+		expect(reviewChoices(offered, ticked, kb)).toEqual({ add, dismiss });
 	});
 });

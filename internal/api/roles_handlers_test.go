@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"testing"
 )
@@ -46,6 +47,36 @@ func TestRolesAndGrantsOverHTTP(t *testing.T) {
 		if p := byName["system.admin"]; p["scope"] != "global" || len(p["implies"].([]any)) < 10 {
 			t.Errorf("system.admin = %v", p)
 		}
+	})
+
+	t.Run("reviewing new permissions", func(t *testing.T) {
+		resp, body := admin.do("POST", "/api/v1/roles", map[string]any{"name": "Old hand", "scope": "department", "permissions": []string{}}, admin.withCSRF())
+		expect(t, resp, 201)
+		if n := body["new_permissions"].([]any); len(n) != 0 {
+			t.Errorf("a new role offers %v", n)
+		}
+		id := body["id"].(string)
+		review := "/api/v1/roles/" + id + "/review"
+		if _, err := admin.pool.ExecContext(context.Background(), `UPDATE roles SET reviewed_permissions = '[]' WHERE id = ?1`, id); err != nil {
+			t.Fatal(err)
+		}
+
+		in := map[string]any{"add": []string{"kb.write"}, "dismiss": []string{"change.approve"}}
+		resp, _ = sam.do("POST", review, in, sam.withCSRF())
+		expect(t, resp, 403)
+		resp, _ = admin.do("POST", review, in, nil)
+		expect(t, resp, 403) // no CSRF token
+		resp, body = admin.do("POST", review, in, admin.withCSRF())
+		expect(t, resp, 200)
+		if got := fmt.Sprint(body["permissions"]); got != "[kb.write]" {
+			t.Errorf("permissions = %s", got)
+		}
+		resp, _ = admin.do("POST", review, in, admin.withCSRF())
+		expect(t, resp, 422) // no longer on offer
+		resp, _ = admin.do("POST", "/api/v1/roles/"+tech+"/review", map[string]any{"add": []string{}, "dismiss": []string{}}, admin.withCSRF())
+		expect(t, resp, 409) // built in
+		resp, _ = admin.do("DELETE", "/api/v1/roles/"+id, nil, admin.withCSRF())
+		expect(t, resp, 204)
 	})
 
 	t.Run("custom roles", func(t *testing.T) {

@@ -43,6 +43,14 @@ const (
 	TicketAssign       Permission = "ticket.assign"        // change the assignee
 	RecurringManage    Permission = "recurring.manage"     // manage ticket templates and recurring schedules
 	DeptAdmin          Permission = "dept.admin"           // manage members, group mappings and settings
+
+	KBReadInternal Permission = "kb.read_internal" // read internal knowledge base articles
+	KBWrite        Permission = "kb.write"         // write and edit articles
+	KBPublish      Permission = "kb.publish"       // publish articles
+	ChangeRead     Permission = "change.read"      // read change requests
+	ChangeCreate   Permission = "change.create"    // raise change requests
+	ChangeApprove  Permission = "change.approve"   // approve or reject changes
+	ChangeManage   Permission = "change.manage"    // manage changes and change templates
 )
 
 // Global permissions.
@@ -64,6 +72,13 @@ var scopes = map[Permission]Scope{
 	TicketAssign:       ScopeDepartment,
 	RecurringManage:    ScopeDepartment,
 	DeptAdmin:          ScopeDepartment,
+	KBReadInternal:     ScopeDepartment,
+	KBWrite:            ScopeDepartment,
+	KBPublish:          ScopeDepartment,
+	ChangeRead:         ScopeDepartment,
+	ChangeCreate:       ScopeDepartment,
+	ChangeApprove:      ScopeDepartment,
+	ChangeManage:       ScopeDepartment,
 	SystemAdmin:        ScopeGlobal,
 }
 
@@ -77,6 +92,11 @@ var implies = map[Permission][]Permission{
 	TicketNote:         {TicketReadInternal},
 	TicketUpdate:       {TicketRead},
 	TicketAssign:       {TicketRead},
+	KBWrite:            {KBReadInternal},
+	KBPublish:          {KBWrite},
+	ChangeCreate:       {ChangeRead},
+	ChangeApprove:      {ChangeRead},
+	ChangeManage:       {ChangeRead},
 	SystemAdmin:        DepartmentPermissions(),
 }
 

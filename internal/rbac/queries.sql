@@ -92,14 +92,14 @@ WHERE u.active
 ORDER BY d.name;
 
 -- name: ListRoles :many
-SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles ORDER BY scope, name;
+SELECT id, key, name, scope, permissions, built_in, require_mfa, reviewed_permissions FROM roles ORDER BY scope, name;
 
 -- name: InsertCustomRole :exec
-INSERT INTO roles (id, name, scope, permissions, require_mfa)
-VALUES (@id, @name, @scope, @permissions, @require_mfa);
+INSERT INTO roles (id, name, scope, permissions, require_mfa, reviewed_permissions)
+VALUES (@id, @name, @scope, @permissions, @require_mfa, @reviewed_permissions);
 
 -- name: GetRole :one
-SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles WHERE id = @id;
+SELECT id, key, name, scope, permissions, built_in, require_mfa, reviewed_permissions FROM roles WHERE id = @id;
 
 -- name: LockUserActive :one
 SELECT active FROM users WHERE id = @id;
@@ -124,3 +124,8 @@ FROM user_global_roles g
 JOIN roles r ON r.id = g.role_id
 WHERE g.user_id IN (sqlc.slice(user_ids))
 ORDER BY r.name;
+
+-- name: SetRoleReview :exec
+UPDATE roles
+SET permissions = @permissions, reviewed_permissions = @reviewed_permissions
+WHERE id = @id AND NOT built_in;

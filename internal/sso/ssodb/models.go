@@ -385,16 +385,17 @@ type RecurringSchedule struct {
 }
 
 type Role struct {
-	ID              uuid.UUID
-	Key             *string
-	Name            string
-	Scope           string
-	Permissions     store.StringList
-	BuiltIn         bool
-	BuiltinBaseline store.StringList
-	RequireMfa      bool
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID                  uuid.UUID
+	Key                 *string
+	Name                string
+	Scope               string
+	Permissions         store.StringList
+	BuiltIn             bool
+	BuiltinBaseline     store.StringList
+	RequireMfa          bool
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	ReviewedPermissions store.StringList
 }
 
 type SavedView struct {
@@ -501,6 +502,8 @@ type Ticket struct {
 	UpdatedAt          time.Time
 	SlaPolicyID        uuid.NullUUID
 	Version            int64
+	ExternalSource     *string
+	ExternalID         uuid.UUID
 }
 
 type TicketCounter struct {
@@ -596,18 +599,20 @@ type TicketsTitleTrgm struct {
 }
 
 type User struct {
-	ID           uuid.UUID
-	Username     string
-	Email        *string
-	DisplayName  string
-	Active       bool
-	MfaSecret    []byte
-	MfaEnabledAt *time.Time
-	MfaLastStep  *int64
-	UiTheme      *string
-	UiMode       *string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID             uuid.UUID
+	Username       string
+	Email          *string
+	DisplayName    string
+	Active         bool
+	MfaSecret      []byte
+	MfaEnabledAt   *time.Time
+	MfaLastStep    *int64
+	UiTheme        *string
+	UiMode         *string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	ExternalSource *string
+	ExternalID     uuid.UUID
 }
 
 type UserGlobalRole struct {

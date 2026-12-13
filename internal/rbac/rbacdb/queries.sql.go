@@ -121,17 +121,18 @@ func (q *Queries) GetPermissionInputs(ctx context.Context, arg GetPermissionInpu
 }
 
 const getRole = `-- name: GetRole :one
-SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles WHERE id = ?1
+SELECT id, key, name, scope, permissions, built_in, require_mfa, reviewed_permissions FROM roles WHERE id = ?1
 `
 
 type GetRoleRow struct {
-	ID          uuid.UUID
-	Key         *string
-	Name        string
-	Scope       string
-	Permissions store.StringList
-	BuiltIn     bool
-	RequireMfa  bool
+	ID                  uuid.UUID
+	Key                 *string
+	Name                string
+	Scope               string
+	Permissions         store.StringList
+	BuiltIn             bool
+	RequireMfa          bool
+	ReviewedPermissions store.StringList
 }
 
 func (q *Queries) GetRole(ctx context.Context, id uuid.UUID) (GetRoleRow, error) {
@@ -145,6 +146,7 @@ func (q *Queries) GetRole(ctx context.Context, id uuid.UUID) (GetRoleRow, error)
 		&i.Permissions,
 		&i.BuiltIn,
 		&i.RequireMfa,
+		&i.ReviewedPermissions,
 	)
 	return i, err
 }
@@ -197,16 +199,17 @@ func (q *Queries) InsertBuiltinRole(ctx context.Context, arg InsertBuiltinRolePa
 }
 
 const insertCustomRole = `-- name: InsertCustomRole :exec
-INSERT INTO roles (id, name, scope, permissions, require_mfa)
-VALUES (?1, ?2, ?3, ?4, ?5)
+INSERT INTO roles (id, name, scope, permissions, require_mfa, reviewed_permissions)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 `
 
 type InsertCustomRoleParams struct {
-	ID          uuid.UUID
-	Name        string
-	Scope       string
-	Permissions store.StringList
-	RequireMfa  bool
+	ID                  uuid.UUID
+	Name                string
+	Scope               string
+	Permissions         store.StringList
+	RequireMfa          bool
+	ReviewedPermissions store.StringList
 }
 
 func (q *Queries) InsertCustomRole(ctx context.Context, arg InsertCustomRoleParams) error {
@@ -216,6 +219,7 @@ func (q *Queries) InsertCustomRole(ctx context.Context, arg InsertCustomRolePara
 		arg.Scope,
 		arg.Permissions,
 		arg.RequireMfa,
+		arg.ReviewedPermissions,
 	)
 	return err
 }
@@ -323,17 +327,18 @@ func (q *Queries) ListGlobalRoleGrants(ctx context.Context, userIds []uuid.UUID)
 }
 
 const listRoles = `-- name: ListRoles :many
-SELECT id, key, name, scope, permissions, built_in, require_mfa FROM roles ORDER BY scope, name
+SELECT id, key, name, scope, permissions, built_in, require_mfa, reviewed_permissions FROM roles ORDER BY scope, name
 `
 
 type ListRolesRow struct {
-	ID          uuid.UUID
-	Key         *string
-	Name        string
-	Scope       string
-	Permissions store.StringList
-	BuiltIn     bool
-	RequireMfa  bool
+	ID                  uuid.UUID
+	Key                 *string
+	Name                string
+	Scope               string
+	Permissions         store.StringList
+	BuiltIn             bool
+	RequireMfa          bool
+	ReviewedPermissions store.StringList
 }
 
 func (q *Queries) ListRoles(ctx context.Context) ([]ListRolesRow, error) {
@@ -353,6 +358,7 @@ func (q *Queries) ListRoles(ctx context.Context) ([]ListRolesRow, error) {
 			&i.Permissions,
 			&i.BuiltIn,
 			&i.RequireMfa,
+			&i.ReviewedPermissions,
 		); err != nil {
 			return nil, err
 		}
@@ -484,6 +490,23 @@ func (q *Queries) SetRoleRequireMFA(ctx context.Context, arg SetRoleRequireMFAPa
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setRoleReview = `-- name: SetRoleReview :exec
+UPDATE roles
+SET permissions = ?1, reviewed_permissions = ?2
+WHERE id = ?3 AND NOT built_in
+`
+
+type SetRoleReviewParams struct {
+	Permissions         store.StringList
+	ReviewedPermissions store.StringList
+	ID                  uuid.UUID
+}
+
+func (q *Queries) SetRoleReview(ctx context.Context, arg SetRoleReviewParams) error {
+	_, err := q.db.ExecContext(ctx, setRoleReview, arg.Permissions, arg.ReviewedPermissions, arg.ID)
+	return err
 }
 
 const updateRole = `-- name: UpdateRole :exec

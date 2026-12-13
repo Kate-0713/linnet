@@ -16,6 +16,10 @@ const (
 	ScopeTicketsRead      TokenScope = "tickets:read"
 	ScopeTicketsWrite     TokenScope = "tickets:write"
 	ScopeRecurringWrite   TokenScope = "recurring:write"
+	ScopeKBRead           TokenScope = "kb:read"
+	ScopeKBWrite          TokenScope = "kb:write"
+	ScopeChangesRead      TokenScope = "changes:read"
+	ScopeChangesWrite     TokenScope = "changes:write"
 	ScopeDepartmentsAdmin TokenScope = "departments:admin"
 	ScopeAdmin            TokenScope = "admin"
 )
@@ -26,14 +30,24 @@ var tokenScopes = map[TokenScope][]Permission{
 		TicketReadOwn, TicketRead, TicketReadInternal,
 		TicketCreate, TicketReplyOwn, TicketReply, TicketNote, TicketUpdate, TicketAssign,
 	},
-	ScopeRecurringWrite:   {RecurringManage},
+	ScopeRecurringWrite: {RecurringManage},
+	ScopeKBRead:         {KBReadInternal},
+	ScopeKBWrite:        {KBReadInternal, KBWrite, KBPublish},
+	ScopeChangesRead:    {ChangeRead},
+	// No change.approve: a leaked or scripted token must not be able to
+	// approve a change.
+	ScopeChangesWrite:     {ChangeRead, ChangeCreate, ChangeManage},
 	ScopeDepartmentsAdmin: {DeptAdmin},
 	ScopeAdmin:            {SystemAdmin},
 }
 
 // TokenScopes lists the scopes in a stable order, for the UI and docs.
 func TokenScopes() []TokenScope {
-	return []TokenScope{ScopeTicketsRead, ScopeTicketsWrite, ScopeRecurringWrite, ScopeDepartmentsAdmin, ScopeAdmin}
+	return []TokenScope{
+		ScopeTicketsRead, ScopeTicketsWrite, ScopeRecurringWrite,
+		ScopeKBRead, ScopeKBWrite, ScopeChangesRead, ScopeChangesWrite,
+		ScopeDepartmentsAdmin, ScopeAdmin,
+	}
 }
 
 // Known reports whether s is a token scope.

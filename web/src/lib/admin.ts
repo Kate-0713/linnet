@@ -32,6 +32,8 @@ export type Role = {
 	built_in: boolean;
 	locked: boolean;
 	require_mfa: boolean;
+	/** Added since this custom role was last reviewed; empty for built-ins. */
+	new_permissions: string[];
 };
 
 export type PermissionInfo = { name: string; scope: Scope; implies: string[] };
@@ -139,6 +141,13 @@ export const permissionDescriptions: Record<string, string> = {
 	'ticket.assign': 'Change the assignee',
 	'recurring.manage': 'Manage ticket templates and recurring schedules',
 	'dept.admin': 'Manage members, group mappings and department settings',
+	'kb.read_internal': 'Read internal knowledge base articles',
+	'kb.write': 'Write and edit knowledge base articles',
+	'kb.publish': 'Publish knowledge base articles',
+	'change.read': 'Read change requests',
+	'change.create': 'Raise change requests',
+	'change.approve': 'Approve or reject changes',
+	'change.manage': 'Manage changes and change templates',
 	'system.admin': 'Manage everything: users, roles, sign-in, departments and settings'
 };
 
@@ -146,6 +155,18 @@ type Catalogue = Map<string, PermissionInfo>;
 
 export function catalogue(items: PermissionInfo[]): Catalogue {
 	return new Map(items.map((p) => [p.name, p]));
+}
+
+/**
+ * What an admin's ticks on a custom role's new permissions mean: add the
+ * ticked ones and dismiss the rest, except those a ticked one includes.
+ */
+export function reviewChoices(offered: string[], ticked: string[], cat: Catalogue) {
+	const included = includedBy(ticked, cat);
+	return {
+		add: offered.filter((p) => ticked.includes(p)),
+		dismiss: offered.filter((p) => !ticked.includes(p) && !included.has(p))
+	};
 }
 
 /** Everything the given permissions grant, themselves excluded unless implied. */

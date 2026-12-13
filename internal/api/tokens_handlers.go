@@ -27,7 +27,7 @@ type tokenJSON struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
-	Scopes     []string   `json:"scopes" enum:"tickets:read,tickets:write,recurring:write,departments:admin,admin"`
+	Scopes     []string   `json:"scopes" enum:"tickets:read,tickets:write,recurring:write,kb:read,kb:write,changes:read,changes:write,departments:admin,admin"`
 	ExpiresAt  *time.Time `json:"expires_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	LastUsedIP string     `json:"last_used_ip,omitempty"`
@@ -88,7 +88,7 @@ func (h *tokensHandlers) list(w http.ResponseWriter, r *http.Request) {
 
 type createTokenRequest struct {
 	Name          string   `json:"name"`
-	Scopes        []string `json:"scopes" enum:"tickets:read,tickets:write,recurring:write,departments:admin,admin"`
+	Scopes        []string `json:"scopes" enum:"tickets:read,tickets:write,recurring:write,kb:read,kb:write,changes:read,changes:write,departments:admin,admin"`
 	ExpiresInDays *int     `json:"expires_in_days" doc:"1 to 365, or 0 for never; default 90"`
 }
 

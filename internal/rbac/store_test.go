@@ -124,7 +124,7 @@ func TestPermissionsFor(t *testing.T) {
 		{"system admin everywhere", admin, fac, rbac.All(), nil},
 		{"system admin in archived department", admin, archived, rbac.All(), nil},
 		{"auditor reads everywhere", auditor, fac, effective(rbac.RoleAuditor), nil},
-		{"global and department roles combine", both, it, rbac.NewSet(rbac.TicketCreate, rbac.TicketReplyOwn, rbac.TicketReadInternal).List(), nil},
+		{"global and department roles combine", both, it, rbac.NewSet(rbac.TicketCreate, rbac.TicketReplyOwn, rbac.TicketReadInternal, rbac.KBReadInternal, rbac.ChangeRead).List(), nil},
 		{"global perm in department role is ignored", rogue, it, rbac.NewSet(rbac.TicketRead).List(), nil},
 		{"unknown department", tech, newID(), nil, rbac.ErrNotFound},
 		{"unknown user", newID(), it, nil, rbac.ErrNotFound},

@@ -25,6 +25,7 @@ const (
 	RoleRequester       = "requester"
 	RoleTechnician      = "technician"
 	RoleDepartmentAdmin = "department_admin"
+	RoleChangeApprover  = "change_approver"
 	RoleSystemAdmin     = "system.admin"
 	RoleAuditor         = "auditor"
 )
@@ -36,6 +37,8 @@ func BuiltinRoles() []BuiltinRole {
 		TicketCreate, TicketReadOwn, TicketReplyOwn,
 		TicketRead, TicketReadInternal, TicketReply, TicketNote,
 		TicketUpdate, TicketAssign,
+		KBReadInternal, KBWrite, KBPublish,
+		ChangeRead, ChangeCreate,
 	}
 	return []BuiltinRole{
 		{
@@ -51,10 +54,22 @@ func BuiltinRoles() []BuiltinRole {
 			Permissions: technician,
 		},
 		{
-			Key:         RoleDepartmentAdmin,
-			Name:        "Department admin",
-			Scope:       ScopeDepartment,
-			Permissions: append(append([]Permission{}, technician...), RecurringManage, DeptAdmin),
+			Key:   RoleDepartmentAdmin,
+			Name:  "Department admin",
+			Scope: ScopeDepartment,
+			Permissions: append(append([]Permission{}, technician...),
+				RecurringManage, DeptAdmin, ChangeApprove, ChangeManage),
+		},
+		{
+			// A requester who can also sign off changes. It deliberately
+			// has no internal notes, articles or other people's tickets, so
+			// it is safe to give to a client.
+			Key:   RoleChangeApprover,
+			Name:  "Change approver",
+			Scope: ScopeDepartment,
+			Permissions: []Permission{
+				TicketCreate, TicketReadOwn, TicketReplyOwn, ChangeRead, ChangeApprove,
+			},
 		},
 		{
 			Key:         RoleSystemAdmin,
@@ -71,7 +86,7 @@ func BuiltinRoles() []BuiltinRole {
 			Key:         RoleAuditor,
 			Name:        "Auditor",
 			Scope:       ScopeGlobal,
-			Permissions: []Permission{TicketReadOwn, TicketRead, TicketReadInternal},
+			Permissions: []Permission{TicketReadOwn, TicketRead, TicketReadInternal, KBReadInternal, ChangeRead},
 		},
 	}
 }

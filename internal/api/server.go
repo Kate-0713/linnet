@@ -242,6 +242,7 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.admin("GET /api/v1/permissions", rh.permissions, op{Summary: "Every permission, for the role editor", Resp: listOf(permissionJSON{})})
 	rt.admin("POST /api/v1/roles", rh.create, op{Summary: "Make a role", Body: createRoleRequest{}, Resp: roleJSON{}, Status: http.StatusCreated})
 	rt.admin("PATCH /api/v1/roles/{id}", rh.update, op{Summary: "Change a role", Body: updateRoleRequest{}, Resp: roleJSON{}})
+	rt.admin("POST /api/v1/roles/{id}/review", rh.review, op{Summary: "Decide on a custom role's new permissions", Body: reviewRoleRequest{}, Resp: roleJSON{}, Errors: []int{http.StatusConflict}})
 	rt.admin("DELETE /api/v1/roles/{id}", rh.delete, op{Summary: "Delete a role", Errors: []int{http.StatusConflict}})
 	rt.admin("PUT /api/v1/users/{id}/global-roles/{role}", rh.setGlobalRole(true), op{Summary: "Give a user a global role"})
 	rt.admin("DELETE /api/v1/users/{id}/global-roles/{role}", rh.setGlobalRole(false), op{Summary: "Take a global role from a user"})

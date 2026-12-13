@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -45,6 +46,7 @@ func (s *Store) CreateRole(ctx context.Context, actor audit.Actor, name string, 
 	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		err := s.q.WithTx(tx).InsertCustomRole(ctx, rbacdb.InsertCustomRoleParams{
 			ID: id, Name: name, Scope: string(scope), Permissions: sorted, RequireMfa: requireMFA,
+			ReviewedPermissions: sortedStrings(All()),
 		})
 		if isRoleNameClash(err) {
 			return validate.FieldErrors{"name": "is already used by another role"}
@@ -83,7 +85,79 @@ func (s *Store) GetRole(ctx context.Context, id uuid.UUID) (Role, error) {
 	return Role{
 		ID: r.ID, Key: key, Name: r.Name, Scope: Scope(r.Scope), Permissions: perms,
 		BuiltIn: r.BuiltIn, Locked: r.BuiltIn && lockedRole(key), RequireMFA: r.RequireMfa,
+		NewPermissions: unreviewed(Scope(r.Scope), perms, r.ReviewedPermissions),
 	}, nil
+}
+
+// unreviewed returns the permissions added since a custom role was last
+// reviewed that the role could hold and doesn't. reviewed is nil for
+// built-in roles. system.admin is never offered this way.
+func unreviewed(scope Scope, held []Permission, reviewed []string) []Permission {
+	if reviewed == nil {
+		return nil
+	}
+	has := NewSet(held...)
+	var out []Permission
+	for _, p := range All() {
+		if p == SystemAdmin || (scope == ScopeDepartment && p.Scope() != ScopeDepartment) {
+			continue
+		}
+		if !has.Has(p) && !slices.Contains(reviewed, string(p)) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ReviewRole records an admin's decision about the new permissions of a
+// custom role: those in add are given to it, those in dismiss are not, and
+// neither is offered again. Anything in neither stays on offer, so a
+// permission the admin wasn't shown is never dismissed.
+func (s *Store) ReviewRole(ctx context.Context, actor audit.Actor, id uuid.UUID, add, dismiss []Permission) error {
+	return s.db.InTx(ctx, func(tx *sql.Tx) error {
+		q := s.q.WithTx(tx)
+		r, err := q.GetRole(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrRoleNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("load role: %w", err)
+		}
+		if r.BuiltIn {
+			return ErrBuiltinRole
+		}
+		held := make([]Permission, len(r.Permissions))
+		for i, p := range r.Permissions {
+			held[i] = Permission(p)
+		}
+		offered := unreviewed(Scope(r.Scope), held, r.ReviewedPermissions)
+		// Only what is on offer can be added: this is not a second way to
+		// edit a role.
+		for field, list := range map[string][]Permission{"add": add, "dismiss": dismiss} {
+			for _, p := range list {
+				if !slices.Contains(offered, p) {
+					return validate.FieldErrors{field: fmt.Sprintf("%q isn't a new permission for this role", p)}
+				}
+			}
+		}
+		for _, p := range add {
+			if slices.Contains(dismiss, p) {
+				return validate.FieldErrors{"dismiss": fmt.Sprintf("%q can't be both added and dismissed", p)}
+			}
+		}
+		perms := sortedStrings(append(held, add...))
+		reviewed := append(slices.Clone([]string(r.ReviewedPermissions)), sortedStrings(append(slices.Clone(add), dismiss...))...)
+		slices.Sort(reviewed)
+		if err := q.SetRoleReview(ctx, rbacdb.SetRoleReviewParams{
+			ID: id, Permissions: perms, ReviewedPermissions: slices.Compact(reviewed),
+		}); err != nil {
+			return fmt.Errorf("review role: %w", err)
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			Actor: actor, Action: "role.permissions_reviewed", TargetType: "role", TargetID: id,
+			Details: map[string]any{"name": r.Name, "added": sortedStrings(add), "dismissed": sortedStrings(dismiss)},
+		})
+	})
 }
 
 // GrantGlobalRole gives a user a global role (System admin, Auditor or a

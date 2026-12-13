@@ -15,6 +15,8 @@ export type Linnet = {
 	baseURL: string;
 	/** The one-time setup token from the server log. */
 	setupToken: string;
+	/** For tests that need a database state the API can't make. */
+	dataDir: string;
 	stop: () => Promise<void>;
 };
 
@@ -54,7 +56,7 @@ export async function startLinnet(port: number): Promise<Linnet> {
 			server.on('exit', (code) => fail(new Error(`linnet exited (${code}) before setup:\n${log}`)));
 			setTimeout(() => fail(new Error(`no setup token within 15 s:\n${log}`)), 15_000);
 		});
-		return { baseURL, setupToken, stop };
+		return { baseURL, setupToken, dataDir, stop };
 	} catch (e) {
 		await stop();
 		throw e;

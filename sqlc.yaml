@@ -46,6 +46,9 @@ sql:
           - column: instance_settings.id
             go_type: int64
           - {column: mailboxes.authserv_id, go_type: string}
+          # Other systems' record IDs, for imports.
+          - {column: users.external_id, go_type: {type: string, pointer: true}}
+          - {column: tickets.external_id, go_type: {type: string, pointer: true}}
           - column: backup_schedule.id
             go_type: int64
           - column: attachment_storage.id
@@ -153,6 +156,7 @@ sql:
           - {column: instance_settings.private_destinations, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: roles.permissions, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: roles.builtin_baseline, go_type: github.com/kate-0713/linnet/internal/store.StringList}
+          - {column: roles.reviewed_permissions, go_type: github.com/kate-0713/linnet/internal/store.StringList}
 
           # The conventions: every other ID and timestamp.
           - column: "*.id"

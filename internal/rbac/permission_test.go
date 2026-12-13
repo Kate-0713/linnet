@@ -101,12 +101,18 @@ func TestBuiltinRoleEffectivePermissions(t *testing.T) {
 		TicketAssign, TicketCreate, TicketNote, TicketRead, TicketReadInternal,
 		TicketReadOwn, TicketReply, TicketReplyOwn, TicketUpdate,
 	}
+	technician = append([]Permission{ChangeCreate, ChangeRead, KBPublish, KBReadInternal, KBWrite}, technician...)
 	want := map[string][]Permission{
-		RoleRequester:       {TicketCreate, TicketReadOwn, TicketReplyOwn},
-		RoleTechnician:      technician,
-		RoleDepartmentAdmin: {DeptAdmin, RecurringManage, TicketAssign, TicketCreate, TicketNote, TicketRead, TicketReadInternal, TicketReadOwn, TicketReply, TicketReplyOwn, TicketUpdate},
-		RoleSystemAdmin:     All(),
-		RoleAuditor:         {TicketRead, TicketReadInternal, TicketReadOwn},
+		RoleRequester:  {TicketCreate, TicketReadOwn, TicketReplyOwn},
+		RoleTechnician: technician,
+		RoleDepartmentAdmin: {
+			ChangeApprove, ChangeCreate, ChangeManage, ChangeRead, DeptAdmin, KBPublish, KBReadInternal, KBWrite,
+			RecurringManage, TicketAssign, TicketCreate, TicketNote, TicketRead, TicketReadInternal, TicketReadOwn,
+			TicketReply, TicketReplyOwn, TicketUpdate,
+		},
+		RoleChangeApprover: {ChangeApprove, ChangeRead, TicketCreate, TicketReadOwn, TicketReplyOwn},
+		RoleSystemAdmin:    All(),
+		RoleAuditor:        {ChangeRead, KBReadInternal, TicketRead, TicketReadInternal, TicketReadOwn},
 	}
 	roles := BuiltinRoles()
 	if len(roles) != len(want) {

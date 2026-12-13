@@ -9,6 +9,7 @@
 		explicitOnly,
 		includedBy,
 		permissionDescriptions,
+		reviewChoices,
 		type Role,
 		type Scope
 	} from '#lib/admin.ts';
@@ -44,8 +45,34 @@
 			errors = {};
 			error = '';
 			saved = false;
+			picked = [];
 		}
 	});
+
+	// New permissions on a custom role: nothing is ticked until the admin
+	// ticks it.
+	let picked = $state<string[]>([]);
+	let reviewing = $state(false);
+	const pickedGrants = $derived(includedBy(picked, cat));
+
+	function pick(p: string, on: boolean) {
+		picked = on ? [...picked, p] : picked.filter((x) => x !== p);
+	}
+
+	async function review() {
+		if (!role) return;
+		reviewing = true;
+		error = '';
+		try {
+			await api('POST', `/roles/${role.id}/review`, reviewChoices(role.new_permissions, picked, cat));
+			picked = [];
+			await invalidate('linnet:roles');
+		} catch (e) {
+			error = e instanceof ApiError ? e.detail || e.message : String(e);
+		} finally {
+			reviewing = false;
+		}
+	}
 	const granted = $derived(includedBy(explicit, cat));
 	const order = Object.keys(permissionDescriptions);
 	const shown = $derived(
@@ -186,7 +213,7 @@
 						<span class="meta">
 							{r.built_in ? 'Built in' : 'Custom'}{r.locked ? ' · locked' : ''}{r.require_mfa
 								? ' · two-factor required'
-								: ''}
+								: ''}{r.new_permissions.length ? ' · new permissions to review' : ''}
 						</span>
 					</a>
 				{/each}
@@ -202,6 +229,36 @@
 					System admin always has every permission, so there's always a way back in. Only who holds it can
 					change.
 				</Alert>
+			{/if}
+			{#if role.new_permissions.length}
+				<fieldset class="review">
+					<legend>New permissions</legend>
+					<p class="help">
+						Linnet has added these since this role was last reviewed. It doesn't have them unless you add
+						them.
+					</p>
+					{#each role.new_permissions as p (p)}
+						{@const by = pickedGrants.get(p)}
+						<label class="check-row">
+							<input
+								type="checkbox"
+								checked={picked.includes(p) || !!by}
+								disabled={!!by}
+								onchange={(e) => pick(p, e.currentTarget.checked)}
+							/>
+							<span>
+								<span class="mono">{p}</span>
+								<span class="help">{permissionDescriptions[p] ?? ''}{by ? ` · included by ${by}` : ''}</span>
+							</span>
+						</label>
+					{/each}
+					<div class="form-actions">
+						<span class="grow help">{dirty ? 'Save your other changes first.' : ''}</span>
+						<Button onclick={review} loading={reviewing} disabled={dirty}>
+							{picked.length ? 'Add ticked, dismiss the rest' : 'Dismiss all'}
+						</Button>
+					</div>
+				</fieldset>
 			{/if}
 			<TextField
 				label="Name"
@@ -371,5 +428,10 @@
 	}
 	.scope {
 		gap: 4px;
+	}
+	.review {
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		padding: 12px 14px;
 	}
 </style>

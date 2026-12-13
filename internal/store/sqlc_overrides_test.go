@@ -55,6 +55,10 @@ func TestSQLCOverrides(t *testing.T) {
 		isID := col == "id" || strings.HasSuffix(col, "_id") || col == "created_by"
 		switch {
 		case (table == "instance_settings" || table == "backup_schedule" || table == "attachment_storage") && col == "id": // singletons
+		case col == "external_id": // another system's ID: text, not a UUID
+			if !strings.Contains(got, "type: string, pointer: true") {
+				t.Errorf("%s is nullable text: sqlc.yaml needs a *string override, has %q", name, got)
+			}
 		case !notNull && isID:
 			if !strings.Contains(got, "NullUUID") {
 				t.Errorf("%s is a nullable ID: sqlc.yaml needs a uuid.NullUUID override, has %q", name, got)

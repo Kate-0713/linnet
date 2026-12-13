@@ -8,6 +8,7 @@
 	import Switch from '#lib/ui/Switch.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import PageHeader from '#lib/admin/PageHeader.svelte';
+	import IncomingMail from './IncomingMail.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -74,14 +75,19 @@
 	}
 </script>
 
-<svelte:head><title>Email to requesters · {dept.name} · Linnet</title></svelte:head>
+<svelte:head><title>Email · {dept.name} · Linnet</title></svelte:head>
 
 <PageHeader
-	title="Email to requesters"
-	description="Tell requesters by email when a technician replies to their ticket, and when it's resolved or closed. Internal notes are never emailed."
+	title="Email"
+	description="Email requesters about their tickets, and turn incoming mail into tickets."
 />
 
-<form class="card padded email" onsubmit={save}>
+<form class="card padded email" onsubmit={save} aria-labelledby="outgoing-title">
+	<h2 id="outgoing-title">Email to requesters</h2>
+	<p class="help">
+		Tell requesters by email when a technician replies to their ticket, and when it's resolved or closed.
+		Internal notes are never emailed.
+	</p>
 	{#if !current.configured}
 		<Alert>Email isn't set up yet: a system admin adds the SMTP server under Administration, General.</Alert>
 	{/if}
@@ -121,9 +127,20 @@
 	<p class="help">The test uses this page's saved From, so save first. It goes to your own address.</p>
 </form>
 
+<IncomingMail
+	deptId={dept.id}
+	deptSlug={dept.slug}
+	mailbox={data.mailbox}
+	messages={data.messages}
+	fromAddress={current.from_address || current.default_from_address}
+/>
+
 <style>
 	.email {
-		max-width: 640px;
+		max-width: 760px;
+	}
+	.email h2 {
+		font-size: 1.1rem;
 	}
 	.grow {
 		flex: 1;

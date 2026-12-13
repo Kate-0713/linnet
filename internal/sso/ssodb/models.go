@@ -151,6 +151,19 @@ type Identity struct {
 	UpdatedAt      time.Time
 }
 
+type InboundMessage struct {
+	ID           uuid.UUID
+	MailboxID    uuid.UUID
+	DepartmentID uuid.UUID
+	MessageKey   string
+	FromAddress  string
+	Subject      string
+	Outcome      string
+	Reason       string
+	TicketID     uuid.NullUUID
+	ReceivedAt   time.Time
+}
+
 type InstanceSetting struct {
 	ID                  int64
 	Timezone            string
@@ -164,6 +177,28 @@ type InstanceSetting struct {
 	SmtpPassword        []byte
 	EmailFromName       string
 	EmailFromAddress    string
+}
+
+type Mailbox struct {
+	ID               uuid.UUID
+	DepartmentID     uuid.UUID
+	Address          string
+	Host             string
+	Port             int64
+	Security         string
+	Username         string
+	Password         []byte
+	Folder           string
+	Active           bool
+	CreateRequesters bool
+	RequireAuth      bool
+	AuthservID       string
+	UidValidity      int64
+	LastUid          int64
+	LastPolledAt     *time.Time
+	LastError        string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 type Membership struct {

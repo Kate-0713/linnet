@@ -17,6 +17,7 @@ import (
 	"github.com/kate-0713/linnet/internal/auth"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
+	"github.com/kate-0713/linnet/internal/inbound"
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/openapi"
 	"github.com/kate-0713/linnet/internal/rbac"
@@ -47,6 +48,7 @@ type Deps struct {
 	SLA         *sla.Service
 	Notify      *notify.Service
 	Tokens      *tokens.Service
+	Inbound     *inbound.Service
 	// Version is the release, for the OpenAPI document.
 	Version     string
 	Idempotency *idempotency.Service
@@ -77,6 +79,7 @@ func routesFor(d Deps) (*router, *Sessions) {
 	whh := &webhooksHandlers{svc: d.Notify, log: d.Log}
 	emh := &emailHandlers{svc: d.Notify, log: d.Log}
 	tkh := &tokensHandlers{svc: d.Tokens, log: d.Log}
+	mbh := &mailboxHandlers{svc: d.Inbound, log: d.Log}
 	// Department routes: Authz resolves the caller's permissions in {dept}
 	// and requires the minimum for the route; the service makes the finer
 	// checks (own versus any ticket, notes, assignment).
@@ -161,6 +164,11 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/email", emh.getDept, op{Summary: "The department's requester email settings", Resp: deptEmailJSON{}})
 	rt.dept(rbac.DeptAdmin, "PATCH /api/v1/departments/{dept}/email", emh.updateDept, op{Summary: "Turn requester email on or off; set its From", Body: departmentEmailRequest{}, Resp: deptEmailJSON{}})
 	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/email/test", emh.testDept, op{Summary: "Send a test email to yourself", Resp: deliveryTestJSON{}})
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/mailbox", mbh.get, op{Summary: "The department's incoming mail (email to tickets)", Resp: mailboxJSON{}})
+	rt.dept(rbac.DeptAdmin, "PUT /api/v1/departments/{dept}/mailbox", mbh.put, op{Summary: "Set up or change the department's incoming mail", Description: "Mail already in the folder is never imported: only mail arriving after the first check.", Body: mailboxRequest{}, Resp: mailboxJSON{}})
+	rt.dept(rbac.DeptAdmin, "DELETE /api/v1/departments/{dept}/mailbox", mbh.remove, op{Summary: "Stop reading the department's mailbox and forget its settings"})
+	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/mailbox/test", mbh.test, op{Summary: "Connect, sign in and open the folder", Resp: deliveryTestJSON{}})
+	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/mailbox/messages", mbh.messages, op{Summary: "Recently read mail and what happened to it (newest 50)", Resp: listOf(inboundMessageJSON{})})
 	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/group-mappings", dh.mappings, op{Summary: "Directory group mappings", Resp: listOf(mappingJSON{})})
 	rt.dept(rbac.DeptAdmin, "POST /api/v1/departments/{dept}/group-mappings", dh.createMapping, op{Summary: "Map a directory group to a role", Body: groupMappingRequest{}, Resp: mappingJSON{}, Status: http.StatusCreated})
 	rt.dept(rbac.DeptAdmin, "GET /api/v1/departments/{dept}/group-mappings/providers", dh.mappingProviders, op{Summary: "Sign-in providers groups can come from", Resp: listOf(mappingProviderJSON{})})
@@ -171,8 +179,8 @@ func routesFor(d Deps) (*router, *Sessions) {
 	rt.signedIn("GET /api/v1/settings", sh.get, op{Summary: "Instance settings everyone needs (the time zone)", Resp: settingsJSON{}})
 	rt.admin("PATCH /api/v1/settings", sh.update, op{Summary: "Change instance settings", Body: settingsRequest{}, Resp: settingsJSON{}})
 	// Not in GET /settings: it describes the internal network.
-	rt.admin("GET /api/v1/settings/private-destinations", sh.privateDestinations, op{Summary: "Private networks webhooks may reach", Resp: privateDestinationsJSON{}})
-	rt.admin("PUT /api/v1/settings/private-destinations", sh.setPrivateDestinations, op{Summary: "Set the private networks webhooks may reach", Body: privateDestinationsRequest{}, Resp: privateDestinationsJSON{}})
+	rt.admin("GET /api/v1/settings/private-destinations", sh.privateDestinations, op{Summary: "Private networks webhooks and mailboxes may reach", Resp: privateDestinationsJSON{}})
+	rt.admin("PUT /api/v1/settings/private-destinations", sh.setPrivateDestinations, op{Summary: "Set the private networks webhooks and mailboxes may reach", Body: privateDestinationsRequest{}, Resp: privateDestinationsJSON{}})
 	// The SMTP server: system admins only, and the password never leaves.
 	rt.admin("GET /api/v1/settings/email", emh.get, op{Summary: "The SMTP server", Resp: emailSettingsJSON{}})
 	rt.admin("PATCH /api/v1/settings/email", emh.update, op{Summary: "Change the SMTP server", Description: "password: \"\" removes it; it's never returned.", Body: emailSettingsRequest{}, Resp: emailSettingsJSON{}})

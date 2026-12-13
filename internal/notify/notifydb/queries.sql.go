@@ -58,6 +58,18 @@ func (q *Queries) DepartmentEmail(ctx context.Context, id uuid.UUID) (Department
 	return i, err
 }
 
+const departmentMailbox = `-- name: DepartmentMailbox :one
+SELECT address FROM mailboxes WHERE department_id = ?1 AND active
+`
+
+// The address replies go to when email-to-ticket is on (ADR 25).
+func (q *Queries) DepartmentMailbox(ctx context.Context, departmentID uuid.UUID) (string, error) {
+	row := q.db.QueryRowContext(ctx, departmentMailbox, departmentID)
+	var address string
+	err := row.Scan(&address)
+	return address, err
+}
+
 const departmentSlug = `-- name: DepartmentSlug :one
 SELECT slug FROM departments WHERE id = ?1
 `

@@ -124,6 +124,20 @@ test('a department admin turns requester email on with its own From', async () =
 	await expect(admin.getByText('Saved.')).toBeVisible();
 });
 
+test('a department admin is told a mailbox host is on a private network', async () => {
+	await admin.goto('/it/settings/email');
+	const incoming = admin.getByRole('region', { name: 'Incoming mail' });
+	await expect(incoming.getByText('Only mail that arrives after saving is read')).toBeVisible();
+	await expect(incoming.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+	await incoming.getByLabel('Address').fill('it@acme.test');
+	await incoming.getByLabel('IMAP server').fill('192.168.1.10');
+	await incoming.getByLabel('Username').fill('it');
+	await incoming.getByLabel('Password').fill('secret');
+	await incoming.getByRole('button', { name: 'Save incoming mail' }).click();
+	await expect(incoming.getByText('is on a private network')).toBeVisible();
+	await expect(admin.getByRole('heading', { name: 'Recent mail' })).toHaveCount(0);
+});
+
 test('the requester is emailed a reply and the resolution, not a note', async () => {
 	await rory.goto('/it/tickets/new');
 	await rory.getByLabel('Title').fill('Monitor flickers');
@@ -159,6 +173,7 @@ test('the requester is emailed a reply and the resolution, not a note', async ()
 test('technicians can’t change email settings', async () => {
 	await tess.goto('/it/settings/email');
 	await expect(tess.getByRole('heading', { name: 'Email to requesters' })).toHaveCount(0);
+	await expect(tess.getByRole('heading', { name: 'Incoming mail' })).toHaveCount(0);
 });
 
 test('no unexpected console errors', () => {

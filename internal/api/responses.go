@@ -32,7 +32,7 @@ type recoveryCodesJSON struct {
 }
 
 type privateDestinationsJSON struct {
-	PrivateDestinations []string `json:"private_destinations" doc:"CIDR ranges webhooks may reach on private networks"`
+	PrivateDestinations []string `json:"private_destinations" doc:"CIDR ranges webhooks and mailboxes may reach on private networks"`
 }
 
 type schedulePreviewJSON struct {

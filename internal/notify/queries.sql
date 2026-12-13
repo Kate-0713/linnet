@@ -81,3 +81,7 @@ WHERE u.id = @user_id AND u.active AND u.email IS NOT NULL
 
 -- name: UserEmail :one
 SELECT email FROM users WHERE id = @id AND active;
+
+-- name: DepartmentMailbox :one
+-- The address replies go to when email-to-ticket is on (ADR 25).
+SELECT address FROM mailboxes WHERE department_id = @department_id AND active;

@@ -307,6 +307,34 @@ func TestRequesterEmails(t *testing.T) {
 	}
 }
 
+// With email-to-ticket on, replies go to the department's mailbox and the
+// footer says so; an inactive mailbox doesn't count.
+func TestRequesterEmailsReplyTo(t *testing.T) {
+	t.Parallel()
+	for _, active := range []bool{true, false} {
+		w := newMailWorld(t)
+		if _, err := w.db.ExecContext(ctx, `INSERT INTO mailboxes (id, department_id, address, host, port, security, username, password, active)
+			VALUES (?, ?, 'it-desk@example.org', 'imap.example.org', 993, 'tls', 'u', x'00', ?)`, uuid.Must(uuid.NewV7()), w.it, active); err != nil {
+			t.Fatal(err)
+		}
+		tk := w.ticket()
+		w.message(tk, w.tech, "On it", tickets.Public)
+		w.run()
+		got := w.smtp.sent()
+		if len(got) != 1 {
+			t.Fatalf("%d emails", len(got))
+		}
+		rt := got[0].msg.Header.Get("Reply-To")
+		replyable := strings.Contains(got[0].text, "Reply to this email") && strings.Contains(got[0].html, "Reply to this email")
+		if active && (rt != "<it-desk@example.org>" || !replyable) {
+			t.Errorf("active: Reply-To %q, footer:\n%s", rt, got[0].text)
+		}
+		if !active && (rt != "" || replyable) {
+			t.Errorf("inactive: Reply-To %q, footer:\n%s", rt, got[0].text)
+		}
+	}
+}
+
 func TestEmailOffAndGone(t *testing.T) {
 	t.Parallel()
 	w := newMailWorld(t)

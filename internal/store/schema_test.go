@@ -129,8 +129,8 @@ func TestSchemaConventions(t *testing.T) {
 		}
 	})
 
-	if len(tables) != 37 {
-		t.Errorf("%d tables, want 37", len(tables))
+	if len(tables) != 39 {
+		t.Errorf("%d tables, want 39", len(tables))
 	}
 }
 

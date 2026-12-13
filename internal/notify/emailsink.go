@@ -204,8 +204,17 @@ func (k emailSink) Deliver(ctx context.Context, target string, e outbox.Event) e
 	if s := k.s; s.base != nil {
 		v.Link = s.base.JoinPath(d.Slug, "tickets", v.Key).String()
 	}
+	// With email-to-ticket on, replies go to the department's mailbox.
+	replyTo, err := k.s.q.DepartmentMailbox(ctx, dept)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		replyTo = ""
+	case err != nil:
+		return err
+	}
+	v.Replyable = replyTo != ""
 	dom := domainOf(cfg.FromAddress)
-	m := outgoing{
+	m := outgoing{ReplyTo: replyTo,
 		From: mail.Address{Name: cfg.FromName, Address: cfg.FromAddress}, To: to,
 		Subject: subjectFor(v), MessageID: e.ID.String() + "@" + dom,
 		Thread: "ticket-" + p.Data.Ticket.ID.String() + "@" + dom, Date: k.s.now(),

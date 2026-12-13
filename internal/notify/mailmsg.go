@@ -19,6 +19,7 @@ import (
 // outgoing is one email.
 type outgoing struct {
 	From, To  mail.Address
+	ReplyTo   string // the department's mailbox, if email-to-ticket is on
 	Subject   string
 	MessageID string // without brackets
 	Thread    string // the ticket's thread ID, without brackets; "" for none
@@ -36,6 +37,9 @@ func (m outgoing) bytes() ([]byte, error) {
 	to := mail.Address{Name: cleanHeader(m.To.Name), Address: m.To.Address}
 	h("From", from.String())
 	h("To", to.String())
+	if m.ReplyTo != "" {
+		h("Reply-To", (&mail.Address{Address: m.ReplyTo}).String())
+	}
 	h("Subject", mime.QEncoding.Encode("utf-8", cleanHeader(m.Subject)))
 	h("Date", m.Date.Format(time.RFC1123Z))
 	h("Message-ID", "<"+cleanHeader(m.MessageID)+">")
@@ -96,6 +100,7 @@ type emailView struct {
 	Files      int
 	Link       string
 	CloseDays  int64
+	Replyable  bool // the department reads replies (email-to-ticket)
 }
 
 var htmlMail = template.Must(template.New("mail").Parse(`<!DOCTYPE html>
@@ -113,7 +118,7 @@ var htmlMail = template.Must(template.New("mail").Parse(`<!DOCTYPE html>
 <p>This is a test email from Linnet. If you can read it, email to requesters works.</p>
 {{- end}}
 {{- if .Link}}<p><a href="{{.Link}}">Open {{.Key}} in Linnet</a></p>{{end}}
-<p style="color: #777; font-size: 13px">{{.Dept}}. This message was sent automatically; to reply, use the link above.</p>
+<p style="color: #777; font-size: 13px">{{.Dept}}. {{if .Replyable}}Reply to this email to add to the ticket, or use the link above.{{else}}This message was sent automatically; to reply, use the link above.{{end}}</p>
 </body></html>
 `))
 
@@ -145,7 +150,11 @@ func textMail(v emailView) string {
 	if v.Link != "" {
 		fmt.Fprintf(&b, "\nOpen %s in Linnet: %s\n", v.Key, v.Link)
 	}
-	fmt.Fprintf(&b, "\n-- \n%s. This message was sent automatically; to reply, use the link above.\n", v.Dept)
+	if v.Replyable {
+		fmt.Fprintf(&b, "\n-- \n%s. Reply to this email to add to the ticket, or use the link above.\n", v.Dept)
+	} else {
+		fmt.Fprintf(&b, "\n-- \n%s. This message was sent automatically; to reply, use the link above.\n", v.Dept)
+	}
 	return b.String()
 }
 

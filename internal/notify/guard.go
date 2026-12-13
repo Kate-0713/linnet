@@ -76,15 +76,13 @@ const (
 	maxResponseRead = 4 << 10
 )
 
-// testRoots lets tests trust an httptest TLS server; nil otherwise.
-var testRoots = func() *tls.Config { return nil }
-
-// newClient returns an HTTP client that only connects to allowed
-// addresses, ignores proxy settings (a proxy would hide the destination)
-// and never follows redirects (a redirect could point anywhere).
-func newClient(allow []netip.Prefix) *http.Client {
-	d := &net.Dialer{
-		Timeout: connectTimeout,
+// Dialer connects only to allowed addresses: the resolved address of
+// every connection is checked, so a name can't point somewhere private
+// (DNS rebinding). For anything a department admin gives an address for
+// (webhooks, Matrix, IMAP mailboxes).
+func Dialer(allow []netip.Prefix, timeout time.Duration) *net.Dialer {
+	return &net.Dialer{
+		Timeout: timeout,
 		Control: func(network, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil {
@@ -96,6 +94,20 @@ func newClient(allow []netip.Prefix) *http.Client {
 			return nil
 		},
 	}
+}
+
+// LiteralAllowed reports whether host, if it's an IP literal or localhost,
+// may be reached; names are checked when dialled.
+func LiteralAllowed(host string, allow []netip.Prefix) bool { return literalAllowed(host, allow) }
+
+// testRoots lets tests trust an httptest TLS server; nil otherwise.
+var testRoots = func() *tls.Config { return nil }
+
+// newClient returns an HTTP client that only connects to allowed
+// addresses, ignores proxy settings (a proxy would hide the destination)
+// and never follows redirects (a redirect could point anywhere).
+func newClient(allow []netip.Prefix) *http.Client {
+	d := Dialer(allow, connectTimeout)
 	tr := &http.Transport{
 		Proxy:                  nil,
 		DialContext:            d.DialContext,

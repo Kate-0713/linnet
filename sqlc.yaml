@@ -45,6 +45,7 @@ sql:
           # Not UUIDs.
           - column: instance_settings.id
             go_type: int64
+          - {column: mailboxes.authserv_id, go_type: string}
 
           # Nullable IDs.
           - {column: account_tokens.created_by, go_type: {import: github.com/google/uuid, type: NullUUID}}
@@ -112,6 +113,11 @@ sql:
           - {column: webhooks.internal, go_type: bool}
           - {column: webhooks.active, go_type: bool}
           - {column: departments.email_enabled, go_type: bool}
+          - {column: mailboxes.active, go_type: bool}
+          - {column: mailboxes.create_requesters, go_type: bool}
+          - {column: mailboxes.require_auth, go_type: bool}
+          - {column: mailboxes.last_polled_at, go_type: {type: time.Time, pointer: true}}
+          - {column: inbound_messages.ticket_id, go_type: {import: github.com/google/uuid, type: NullUUID}}
           - {column: idempotency_keys.replayable, go_type: bool}
           - {column: api_tokens.scopes, go_type: github.com/kate-0713/linnet/internal/store.StringList}
           - {column: api_tokens.expires_at, go_type: {type: time.Time, pointer: true}}
@@ -256,5 +262,14 @@ sql:
       go:
         package: idempotencydb
         out: internal/idempotency/idempotencydb
+        emit_pointers_for_null_types: true
+        overrides: *overrides
+  - engine: sqlite
+    schema: internal/store/migrations
+    queries: internal/inbound/queries.sql
+    gen:
+      go:
+        package: inbounddb
+        out: internal/inbound/inbounddb
         emit_pointers_for_null_types: true
         overrides: *overrides

@@ -37,6 +37,7 @@ import (
 	"github.com/kate-0713/linnet/internal/config"
 	"github.com/kate-0713/linnet/internal/departments"
 	"github.com/kate-0713/linnet/internal/idempotency"
+	"github.com/kate-0713/linnet/internal/inbound"
 	"github.com/kate-0713/linnet/internal/notify"
 	"github.com/kate-0713/linnet/internal/outbox"
 	"github.com/kate-0713/linnet/internal/rbac"
@@ -168,6 +169,11 @@ func run(args []string, log *slog.Logger) error {
 	for _, s := range append(notifySvc.Sinks(), notifySvc.EmailSink()) {
 		dispatcher.Register(s)
 	}
+	// Email to tickets (ADR 25): reads each department's mailbox every minute.
+	depSvc := departments.NewService(db, nil)
+	inboundSvc := inbound.NewService(db, box, settingsSvc.PrivateDestinations,
+		inbound.Deps{Tickets: ticketSvc, Accounts: accSvc, Members: depSvc, Perms: rbacStore}, nil)
+	go inboundSvc.Run(ctx, time.Minute)
 	outboxDone := make(chan struct{})
 	go func() {
 		defer close(outboxDone)
@@ -188,7 +194,8 @@ func run(args []string, log *slog.Logger) error {
 		RBAC:          rbacStore,
 		Accounts:      accSvc,
 		Tickets:       ticketSvc,
-		Departments:   departments.NewService(db, nil),
+		Departments:   depSvc,
+		Inbound:       inboundSvc,
 		Settings:      settingsSvc,
 		Recurring:     recurringSvc,
 		SSO:           ssoSvc,
